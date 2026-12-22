@@ -38,12 +38,15 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release --locked \
     && cp target/release/osbmanager /usr/local/bin/osbmanager
 
-# Default osbplugin source. `--build-context osbplugin=<dir>` replaces it.
-FROM alpine/git:latest AS osbplugin
+# Default osbplugin source: a clone whose files sit at the root of this stage,
+# like a `--build-context osbplugin=<dir>` checkout, which replaces it.
+FROM alpine/git:latest AS osbplugin-clone
 ARG OSBPLUGIN_REPO
 ARG OSBPLUGIN_REF
 RUN git clone --depth 1 --branch "${OSBPLUGIN_REF}" "${OSBPLUGIN_REPO}" /osbplugin
-WORKDIR /osbplugin
+
+FROM scratch AS osbplugin
+COPY --from=osbplugin-clone /osbplugin/ /
 
 FROM node:24-bookworm-slim AS plugin
 WORKDIR /opt/osbplugin

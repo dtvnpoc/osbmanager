@@ -1,0 +1,6 @@
+.git
+target
+data
+ui/node_modules
+ui/dist
+deploy/.env

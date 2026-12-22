@@ -1,0 +1,458 @@
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ButtonHTMLAttributes,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react'
+import { LuSearch, LuX } from 'react-icons/lu'
+import { isTouchDevice } from './format'
+
+/* ---------- icons (Lucide line icons through react-icons) ---------- */
+
+export const ICON = { size: 16, className: 'osb-ico' }
+export const ICON_SMALL = { size: 14, className: 'osb-ico' }
+
+/* ---------- buttons ---------- */
+
+type ButtonVariant = 'primary' | 'ghost' | 'outline' | 'danger'
+
+type BtnProps = ButtonHTMLAttributes<HTMLButtonElement> & {
+  variant?: ButtonVariant
+  size?: 'xs' | 'sm'
+  icon?: ReactNode
+  loading?: boolean
+  collapseLabel?: boolean
+}
+
+/** One button for the whole UI, so every state has an explicit OpenCode-style color. */
+export function Btn({
+  variant = 'ghost',
+  size = 'sm',
+  icon,
+  loading,
+  collapseLabel,
+  className,
+  disabled,
+  type = 'button',
+  children,
+  ...rest
+}: BtnProps) {
+  const classes = [
+    'osb-btn',
+    `osb-btn-${variant}`,
+    size === 'xs' ? 'osb-btn-xs' : '',
+    collapseLabel ? 'osb-btn-collapse' : '',
+    loading ? 'osb-btn-loading' : '',
+    className ?? '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+
+  return (
+    <button type={type} className={classes} disabled={disabled || loading} {...rest}>
+      {loading ? <Spinner /> : icon}
+      {children !== undefined && children !== null ? (
+        <span className="osb-btn-label">{children}</span>
+      ) : null}
+    </button>
+  )
+}
+
+export function IconBtn({
+  label,
+  active,
+  onClick,
+  className,
+  children,
+}: {
+  label: string
+  active?: boolean
+  onClick: () => void
+  className?: string
+  children: ReactNode
+}) {
+  return (
+    <button
+      type="button"
+      className={'osb-iconbtn' + (active ? ' is-active' : '') + (className ? ' ' + className : '')}
+      title={label}
+      aria-label={label}
+      onClick={onClick}
+    >
+      {children}
+    </button>
+  )
+}
+
+/** Two-step inline confirmation: first click arms, second click confirms. */
+export function ConfirmButton({
+  label,
+  confirmLabel,
+  onConfirm,
+  disabled,
+  tone = 'danger',
+}: {
+  label: string
+  confirmLabel: string
+  onConfirm: () => void
+  disabled?: boolean
+  tone?: 'danger' | 'primary'
+}) {
+  const [armed, setArmed] = useState(false)
+
+  if (!armed) {
+    return (
+      <Btn size="xs" variant="outline" disabled={disabled} onClick={() => setArmed(true)}>
+        {label}
+      </Btn>
+    )
+  }
+
+  return (
+    <span className="osb-confirm">
+      <Btn
+        size="xs"
+        variant={tone}
+        disabled={disabled}
+        onClick={() => {
+          setArmed(false)
+          onConfirm()
+        }}
+      >
+        {confirmLabel}
+      </Btn>
+      <Btn size="xs" variant="ghost" onClick={() => setArmed(false)}>
+        Cancel
+      </Btn>
+    </span>
+  )
+}
+
+/* ---------- small display pieces ---------- */
+
+export function Spinner() {
+  return <span className="osb-spin" aria-hidden />
+}
+
+export function Notice({
+  tone,
+  title,
+  fade,
+  children,
+}: {
+  tone: 'error' | 'success' | 'warning' | 'info'
+  title?: string
+  /** Fades out on its own. Only for passing confirmations such as "Prompt sent". */
+  fade?: boolean
+  children: ReactNode
+}) {
+  return (
+    <div
+      className={'osb-notice osb-notice-' + tone + (fade ? ' osb-notice-fade' : '')}
+      role={tone === 'error' ? 'alert' : 'status'}
+    >
+      {title ? <strong>{title}</strong> : null}
+      <span>{children}</span>
+    </div>
+  )
+}
+
+export function Empty({ children }: { children: ReactNode }) {
+  return <div className="osb-empty">{children}</div>
+}
+
+export function StatusDot({ on }: { on: boolean }) {
+  return <span className={on ? 'osb-dot osb-dot-on' : 'osb-dot'} aria-hidden />
+}
+
+export function Count({ value, tone = 'neutral' }: { value: number; tone?: 'neutral' | 'alert' }) {
+  return <span className={'osb-count osb-count-' + tone}>{value}</span>
+}
+
+export function Tag({
+  tone = 'neutral',
+  children,
+}: {
+  tone?: 'neutral' | 'ok' | 'bad' | 'warn'
+  children: ReactNode
+}) {
+  return <span className={'osb-tag osb-tag-' + tone}>{children}</span>
+}
+
+export function Page({
+  title,
+  hint,
+  children,
+}: {
+  title: string
+  hint?: ReactNode
+  children: ReactNode
+}) {
+  return (
+    <div className="osb-scroll">
+      <div className="osb-page">
+        <header className="osb-page-head">
+          <h1>{title}</h1>
+          {hint ? <p>{hint}</p> : null}
+        </header>
+        {children}
+      </div>
+    </div>
+  )
+}
+
+export function Block({
+  id,
+  title,
+  hint,
+  children,
+}: {
+  id?: string
+  title: string
+  hint?: ReactNode
+  children: ReactNode
+}) {
+  return (
+    <section className="osb-block" id={id}>
+      <div className="osb-block-head">
+        <h2>{title}</h2>
+        {hint ? <p>{hint}</p> : null}
+      </div>
+      {children}
+    </section>
+  )
+}
+
+/* ---------- popups: popover on desktop, sheet on mobile ---------- */
+
+export type PopupPlacement = 'above' | 'center' | 'dropdown'
+
+export function Popup({
+  placement,
+  title,
+  onClose,
+  className,
+  children,
+}: {
+  placement: PopupPlacement
+  title?: string
+  onClose: () => void
+  className?: string
+  children: ReactNode
+}) {
+  useEffect(() => {
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation()
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
+  return (
+    <>
+      <div className={'osb-pop-backdrop osb-pop-backdrop-' + placement} onMouseDown={onClose} />
+      <div
+        className={'osb-pop osb-pop-' + placement + (className ? ' ' + className : '')}
+        role="dialog"
+        aria-label={title}
+      >
+        {title ? (
+          <div className="osb-pop-head">
+            <span>{title}</span>
+            <button type="button" className="osb-pop-close" aria-label="Close" onClick={onClose}>
+              <LuX {...ICON_SMALL} />
+            </button>
+          </div>
+        ) : null}
+        {children}
+      </div>
+    </>
+  )
+}
+
+/* ---------- option list shared by the slash menu, pickers and the palette ---------- */
+
+export type PickItem = {
+  id: string
+  /** Plain text used for searching. */
+  label: string
+  title?: ReactNode
+  description?: string
+  right?: ReactNode
+  icon?: ReactNode
+  group?: string
+  active?: boolean
+  disabled?: boolean
+  onSelect: () => void
+}
+
+export function OptionList({
+  items,
+  index,
+  onHover,
+  onPick,
+  empty = 'No results',
+}: {
+  items: PickItem[]
+  index: number
+  onHover: (index: number) => void
+  onPick: (item: PickItem) => void
+  empty?: string
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const row = ref.current?.querySelector<HTMLElement>(`[data-index="${index}"]`)
+    row?.scrollIntoView({ block: 'nearest' })
+  }, [index])
+
+  if (items.length === 0) {
+    return <div className="osb-opt-empty">{empty}</div>
+  }
+
+  let lastGroup: string | undefined
+
+  return (
+    <div className="osb-opts" role="listbox" ref={ref}>
+      {items.map((item, i) => {
+        const header =
+          item.group && item.group !== lastGroup ? (
+            <div className="osb-opt-group">{item.group}</div>
+          ) : null
+        lastGroup = item.group
+
+        const classes = [
+          'osb-opt',
+          i === index ? 'is-hover' : '',
+          item.active ? 'is-active' : '',
+          item.disabled ? 'is-disabled' : '',
+        ]
+          .filter(Boolean)
+          .join(' ')
+
+        return (
+          <Fragment key={item.id}>
+            {header}
+            <div
+              role="option"
+              aria-selected={i === index}
+              aria-disabled={item.disabled || undefined}
+              data-index={i}
+              className={classes}
+              onMouseMove={() => onHover(i)}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => onPick(item)}
+            >
+              {item.icon}
+              <span className="osb-opt-title">{item.title ?? item.label}</span>
+              {item.description ? <span className="osb-opt-desc">{item.description}</span> : null}
+              {item.right ? <span className="osb-opt-right">{item.right}</span> : null}
+            </div>
+          </Fragment>
+        )
+      })}
+    </div>
+  )
+}
+
+function matches(item: PickItem, needle: string) {
+  return (
+    item.label.toLowerCase().includes(needle) ||
+    (item.description ?? '').toLowerCase().includes(needle) ||
+    (item.group ?? '').toLowerCase().includes(needle)
+  )
+}
+
+/** A searchable list in a popup. Arrow keys move, Enter picks, Esc closes. */
+export function Picker({
+  title,
+  placement,
+  items,
+  searchable = true,
+  placeholder = 'Search…',
+  empty,
+  className,
+  onClose,
+}: {
+  title: string
+  placement: PopupPlacement
+  items: PickItem[]
+  searchable?: boolean
+  placeholder?: string
+  empty?: string
+  className?: string
+  onClose: () => void
+}) {
+  const [query, setQuery] = useState('')
+  const [index, setIndex] = useState(() =>
+    Math.max(
+      0,
+      items.findIndex((item) => item.active),
+    ),
+  )
+  const listRef = useRef<HTMLDivElement>(null)
+
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase()
+    return needle ? items.filter((item) => matches(item, needle)) : items
+  }, [items, query])
+
+  useEffect(() => {
+    if (query) setIndex(0)
+  }, [query])
+
+  useEffect(() => {
+    if (!searchable) listRef.current?.focus()
+  }, [searchable])
+
+  const pick = (item: PickItem | undefined) => {
+    if (!item || item.disabled) return
+    item.onSelect()
+  }
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      setIndex((current) => Math.min(filtered.length - 1, current + 1))
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      setIndex((current) => Math.max(0, current - 1))
+    } else if (event.key === 'Enter') {
+      event.preventDefault()
+      pick(filtered[index])
+    }
+  }
+
+  return (
+    <Popup placement={placement} title={title} onClose={onClose} className={className}>
+      <div className="osb-picker" ref={listRef} tabIndex={-1} onKeyDown={onKeyDown}>
+        {searchable ? (
+          <label className="osb-pop-search">
+            <LuSearch {...ICON_SMALL} />
+            <input
+              autoFocus={!isTouchDevice()}
+              placeholder={placeholder}
+              aria-label={placeholder}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          </label>
+        ) : null}
+        <OptionList
+          items={filtered}
+          index={Math.min(index, Math.max(0, filtered.length - 1))}
+          onHover={setIndex}
+          onPick={pick}
+          empty={empty}
+        />
+      </div>
+    </Popup>
+  )
+}

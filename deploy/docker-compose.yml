@@ -1,0 +1,37 @@
+# OSB Manager: one container runs the server, the web UI, and a private Docker
+# engine for sandbox workspaces.
+#
+#   cp deploy/.env.example deploy/.env
+#   docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --build
+#
+# The UI is published on loopback only. Put an HTTPS reverse proxy or a
+# Cloudflare Tunnel in front of it and set OSB_PUBLIC_URL to that origin.
+#
+# The container is privileged so it can run its own Docker engine. Treat it as
+# trusted infrastructure on a dedicated host.
+
+name: osbmanager
+
+services:
+  osbmanager:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    privileged: true
+    environment:
+      OSB_PUBLIC_URL: ${OSB_PUBLIC_URL:?set OSB_PUBLIC_URL}
+      OSB_ADMIN_EMAIL: ${OSB_ADMIN_EMAIL:-}
+      OSB_ADMIN_PASSWORD: ${OSB_ADMIN_PASSWORD:-}
+      OSB_SANDBOX_ROOT: ${OSB_SANDBOX_ROOT:-/sandbox}
+    volumes:
+      - osb-data:/data
+      - osb-sandboxes:${OSB_SANDBOX_ROOT:-/sandbox}
+      - osb-docker:/var/lib/docker
+    ports:
+      - "127.0.0.1:8080:8080"
+    restart: unless-stopped
+
+volumes:
+  osb-data:
+  osb-sandboxes:
+  osb-docker:

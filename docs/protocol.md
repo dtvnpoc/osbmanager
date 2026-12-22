@@ -1,0 +1,258 @@
+# OSB Manager protocol (OpenCode 2.6.7)
+
+OSB Manager is a control plane for one trusted administrator and the
+OpenCode clients they enroll. Clients run
+[osbplugin](https://github.com/dtvnpoc/osbplugin) and always connect out to
+the manager; the manager never opens a connection to a client.
+
+```
+browser ──HTTPS──▶ manager ◀──WSS── osbplugin (inside OpenCode)
+                      │
+                      └── private Docker engine ──▶ sandbox containers
+                                                     (OpenCode + osbplugin)
+```
+
+## Authentication
+
+### Administrator
+
+- The browser authenticates with email and password. Passwords are hashed with
+  Argon2. Sessions are opaque 32-byte bearer tokens stored as SHA-256 digests
+  and expire after 12 hours.
+- First start: if `OSB_ADMIN_EMAIL` and `OSB_ADMIN_PASSWORD` are set, that
+  account is created. Otherwise the manager prints a one-time setup code to
+  stderr (`First-start setup code: ...`) and the web UI asks for it together
+  with the new email and password. The code is consumed on success.
+- Every `/api` route except setup and login requires an admin session. Client
+  tokens never grant admin access.
+
+### Clients (OAuth 2.0 device authorization, RFC 8628)
+
+The device flow needs only outbound HTTPS from the OpenCode machine and the
+administrator's browser, so it works behind Cloudflare Tunnel or any HTTPS
+reverse proxy.
+
+1. The plugin calls `POST /oauth/device/code` with `client_id=osbplugin`,
+   `name` and `location`.
+2. OpenCode shows `verification_uri_complete` and `user_code`
+   (TUI dialog or `/osb-auth`).
+3. The administrator opens the link, compares the code, and approves or denies
+   the device in the manager UI.
+4. The plugin polls `POST /oauth/token` until it receives a client token. The
+   token is issued exactly once and stored only as a digest on the manager.
+
+Device codes expire after 10 minutes. Polling faster than `interval` returns
+`slow_down`.
+
+## HTTP API
+
+JSON bodies. Errors are `{ "error": "description" }`. Identifiers are UUIDs.
+Authenticated routes take `Authorization: Bearer <token>`.
+
+### Setup and session
+
+| Method | Path          | Body                             | Response           |
+| ------ | ------------- | -------------------------------- | ------------------ |
+| GET    | `/api/setup`  |                                  | `{ required }`     |
+| POST   | `/api/setup`  | `{ email, password, bootstrap }` | `{ token, email }` |
+| POST   | `/api/login`  | `{ email, password }`            | `{ token, email }` |
+| POST   | `/api/logout` |                                  | 204                |
+| GET    | `/api/me`     |                                  | `{ email }`        |
+
+### Device enrollment
+
+| Method | Path                   | Body                                                                              | Response                                                                                        |
+| ------ | ---------------------- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| POST   | `/oauth/device/code`   | `client_id, name, location` (form or JSON)                                        | `{ device_code, user_code, verification_uri, verification_uri_complete, expires_in, interval }` |
+| POST   | `/oauth/token`         | `grant_type=urn:ietf:params:oauth:grant-type:device_code, device_code, client_id` | `{ access_token, token_type, client_id }` or `{ error }`                                        |
+| GET    | `/api/devices/pending` |                                                                                   | `[{ user_code, name, location }]`                                                               |
+| POST   | `/api/devices/approve` | `{ user_code }`                                                                   | 204                                                                                             |
+| POST   | `/api/devices/deny`    | `{ user_code }`                                                                   | 204                                                                                             |
+
+Token errors: `authorization_pending`, `slow_down`, `access_denied`,
+`expired_token`, `invalid_request`, `invalid_client`,
+`unsupported_grant_type`. Unknown and already used device codes return
+`expired_token`.
+
+### Clients
+
+| Method | Path                     | Body                 | Response                                                         |
+| ------ | ------------------------ | -------------------- | ---------------------------------------------------------------- |
+| GET    | `/api/clients`           |                      | `[{ id, name, location, online, applied_revision, sync_error }]` |
+| DELETE | `/api/clients/{id}`      |                      | 204, revokes the token and closes the socket                     |
+| POST   | `/api/clients/{id}/sync` |                      | 204, resends the current settings                                |
+| POST   | `/api/clients/{id}/rpc`  | `{ method, params }` | `{ result }`                                                     |
+
+### Remote control RPC
+
+RPC is a fixed allowlist. There is no shell, file, PTY, or raw HTTP proxy.
+The manager checks every method and the exact set of parameter keys before
+forwarding. Calls time out after 30 seconds (120 seconds for `sessions.btw`
+and `sessions.rename`, which run a model request on the client) and are never
+retried automatically. Calls to offline clients fail immediately.
+
+| Method              | Params                                         | Result                           | Web UI           |
+| ------------------- | ---------------------------------------------- | -------------------------------- | ---------------- |
+| `projects.list`     | `{}`                                           | `[{ id, name, directory }]`      |                  |
+| `sessions.list`     | `{}`                                           | `[SessionSummary]`               |                  |
+| `sessions.get`      | `{ sessionID }`                                | `SessionInfo`                    | `/usage`         |
+| `sessions.create`   | `{ title? }`                                   | `SessionSummary`                 | `/new`           |
+| `sessions.delete`   | `{ sessionID }`                                | `{}`                             |                  |
+| `sessions.messages` | `{ sessionID }`                                | `[Message]` (last 200)           |                  |
+| `sessions.prompt`   | `{ sessionID, text, delivery? }`               | `{ id }`                         |                  |
+| `sessions.command`  | `{ sessionID, name, text? }`                   | `{}`                             | `/init` etc.     |
+| `sessions.btw`      | `{ sessionID, text }`                          | `{ text, cost }`                 | `/btw`           |
+| `sessions.compact`  | `{ sessionID }`                                | `{}`                             | `/compact`       |
+| `sessions.rename`   | `{ sessionID, title? }`                        | `{ title }`                      | `/rename`        |
+| `sessions.agent`    | `{ sessionID, agent }`                         | `{}`                             | `/agent`         |
+| `sessions.model`    | `{ sessionID, providerID, modelID, variant? }` | `{}`                             | `/model`         |
+| `sessions.move`     | `{ sessionID, directory }`                     | `{}`                             | `/cd`            |
+| `sessions.export`   | `{ sessionID }`                                | `{ session, messages }`          | `/export`        |
+| `sessions.abort`    | `{ sessionID }`                                | `{}`                             | Stop             |
+| `permissions.list`  | `{ sessionID }`                                | `[{ id, action, resources }]`    |                  |
+| `permissions.reply` | `{ sessionID, requestID, decision }`           | `{}`                             |                  |
+| `forms.list`        | `{ sessionID }`                                | `[{ id, title, fields }]`        |                  |
+| `forms.reply`       | `{ sessionID, formID, answer }`                | `{}`                             |                  |
+| `forms.cancel`      | `{ sessionID, formID }`                        | `{}`                             |                  |
+| `catalog.get`       | `{}`                                           | `Catalog`                        | `/model`, `/mcp` |
+| `config.reload`     | `{}`                                           | `{}`                             | `/reload`        |
+| `plugins.list`      | `{}`                                           | `[PluginSummary]`                | Plugins page     |
+| `plugins.gui`       | `{ id }`                                       | `GuiBundle`                      | GUI plugin host  |
+| `plugins.rpc`       | `{ rpcID, method, input? }`                    | `{ ok, output }`/`{ ok, error }` | GUI plugin host  |
+
+- `decision` is `once`, `always` or `reject`. `delivery` is `steer` or
+  `queue` and only matters while the session is busy.
+- `/btw` uses `session.generate`: a one-shot answer from the session context
+  that is not added to the transcript. `/rename` without a title generates one
+  the same way.
+- `SessionSummary` is `{ id, title, directory, updated, busy }`. `SessionInfo`
+  adds `agent`, `model`, `cost` and `tokens`.
+- `Message` is a compact projection: `{ id, role, time, text, reasoning?,
+tools?, agent?, model?, error?, pending? }`. Roles are `user`, `assistant`,
+  `synthetic`, `system`, `shell`, `skill` and `compaction`. Long text and tool
+  output are truncated.
+- `Catalog` lists primary agents, enabled chat models, the default model,
+  server commands, skills and MCP server status.
+- Responses larger than about 2 MB fail with `response_too_large` instead of
+  breaking the socket.
+- `PluginSummary` is `{ id, source, target?, version?, features, status,
+error? }` for every non-builtin plugin except osbplugin. `features` has
+  `server`, `tui`, `rpc` and `gui` flags.
+- `GuiBundle` is `{ id, revision, directory, manifest, files }`: the
+  `./gui-experimental` folder of an active GUI plugin, read from where OpenCode
+  installed it. Symlinks are skipped; at most 200 files and 2 MB.
+- `plugins.rpc` calls another plugin's RPC method (`ctx.rpc`). Plugin errors
+  come back as `{ ok: false, error }`. Plugin ids match
+  `^[a-z0-9][a-z0-9._-]{0,63}$`; `osbplugin` itself is refused.
+
+OpenCode remains the source of truth for sessions; the UI polls these
+methods. `/terminal` is not available remotely.
+
+### GUI plugins
+
+The web UI hosts OpenCode GUI plugins (Psychoscript, contract 1.23 and
+earlier), such as WakaCode's title bar item, without plugin-specific code:
+
+- Each plugin runs in its own module Web Worker. Its TypeScript/JSX is
+  compiled there with sucrase. Network globals (`fetch`, `WebSocket`,
+  `importScripts`, ...) are removed before plugin code runs, and the worker
+  never sees the admin token.
+- The worker posts UI trees to the page, which validates them (node and depth
+  limits, no raw HTML, `data:` images only, http(s) links only) and renders
+  them as React components.
+- `Server.RpcAsync` maps to `plugins.rpc` on the same client and requires the
+  `server-rpc` capability. Raw HTTP (`Server.RequestAsync`) is not available.
+- Supported places: `titlebar.end`, `sidebar.header`, `sidebar.section`,
+  `sidebar.footer`, `session.header`, `composer.before`, `composer.toolbar`
+  and `home.main`. Dialogs open as modals (bottom sheets on mobile). Plugin
+  commands with a `slash` name join the `/` menu and the Ctrl+K palette.
+- Unsupported services and `Add*` APIs log one warning and do nothing.
+- TUI plugins render in the terminal UI only. Their commands cannot be
+  triggered remotely. Server plugin commands appear through `catalog.get`.
+
+### Settings
+
+| Method | Path            | Body                               | Response                                    |
+| ------ | --------------- | ---------------------------------- | ------------------------------------------- |
+| GET    | `/api/settings` |                                    | `{ revision, files, credentials }`          |
+| PUT    | `/api/settings` | `{ revision, files, credentials }` | new snapshot, or 409 if `revision` is stale |
+
+- `files` is `[{ path, content }]`. Paths are relative to the OpenCode config
+  directory and end in `.json` or `.jsonc`, for example `opencode.json`,
+  `oh-my-opencode-slim.json` or `plugins/name/settings.json`. Absolute paths,
+  `..`, `auth.json` and `osb*` paths are rejected.
+- `credentials` is `[{ provider, key }]`, applied through OpenCode's
+  integration API (`ctx.integration.connect.key`). OpenCode's credential
+  database and OAuth refresh tokens are never copied.
+
+### Sandboxes
+
+| Method | Path                        | Body       | Response                            |
+| ------ | --------------------------- | ---------- | ----------------------------------- |
+| GET    | `/api/sandboxes`            |            | `[{ id, name, status, client_id }]` |
+| POST   | `/api/sandboxes`            | `{ name }` | sandbox                             |
+| POST   | `/api/sandboxes/{id}/start` |            | sandbox                             |
+| POST   | `/api/sandboxes/{id}/stop`  |            | sandbox                             |
+| DELETE | `/api/sandboxes/{id}`       |            | 204                                 |
+
+## Client WebSocket
+
+`GET /ws/client` with `Authorization: Bearer <client token>`. The manager
+derives the client identity from the token. A new socket for the same client
+replaces the old one.
+
+| Direction        | Message                                                                        |
+| ---------------- | ------------------------------------------------------------------------------ |
+| manager → client | `{ type: "settings", revision, files, credentials }` on connect, save and sync |
+| client → manager | `{ type: "settings_applied", revision, error }` after applying a snapshot      |
+| manager → client | `{ type: "request", id, method, params }`                                      |
+| client → manager | `{ type: "response", id, result }` or `{ type: "response", id, error }`        |
+
+The plugin reconnects with exponential backoff (1 s up to 60 s).
+
+## Settings sync on the client
+
+Sync is opt-in: plugin option `sync: true`, installer flag `--sync`, or
+`OSB_SYNC_CONFIG=1`. For each snapshot the plugin:
+
+1. Validates every path and refuses symlinks and hard links.
+2. Writes `<file>.osb-backup-<timestamp>` before replacing an existing file.
+3. Replaces the whole file. In `opencode.json(c)` the osbplugin entry is kept so
+   a snapshot cannot disconnect the client.
+4. Applies provider keys through the integration API.
+5. Reports `settings_applied` with the revision or a short error.
+
+Removing a file from the snapshot does not delete it on clients. To roll
+back, copy the newest `.osb-backup-*` file over the managed file. OpenCode's
+config watcher or `/reload` picks up changes; plugins that read their own
+JSON files may need a reload.
+
+## Sandboxes
+
+Sandboxes are persistent OpenCode workspaces running in the manager
+container's private Docker engine (`OSB_DOCKER_ENABLED=1`).
+
+- The manager talks to the engine through the Docker Engine API on its unix
+  socket (`DOCKER_HOST=unix://...`, default `/var/run/docker.sock`). It never
+  runs the `docker` CLI. On start it waits for the engine, negotiates the API
+  version, creates the sandbox network (`OSB_SANDBOX_NETWORK`, bridge, no
+  inter-container traffic) and builds the sandbox image from
+  `OSB_SANDBOX_IMAGE_CONTEXT` if it is missing. Sandboxes reach the manager as
+  `osb-manager`, which resolves to the network gateway.
+- Layout: `$OSB_SANDBOX_ROOT/<uuid>/{workspace,config,data}` plus a
+  `.osb-sandbox` marker. The directory survives stop and start.
+- Each sandbox gets its own client token and runs the sandbox image with
+  `OSB_MANAGER_URL`, `OSB_CLIENT_TOKEN`, `OSB_WORKSPACE` and, for the internal
+  HTTP address, `OSB_TRUST_INTERNAL_HTTP=1`. The plugin enrolls from these
+  variables without the device flow.
+- Containers run as uid 1000 with all capabilities dropped and
+  `no-new-privileges`, publish no ports, and never see a Docker socket.
+- Delete removes the container, revokes the client token, and removes the
+  sandbox directory only if it is a canonical UUID directory with a matching
+  marker.
+
+## Transport security
+
+The plugin refuses plain `http://` hosts except `localhost`, `127.0.0.1`,
+`[::1]`, or when `OSB_TRUST_INTERNAL_HTTP=1` (sandboxes only). Terminate TLS at a
+reverse proxy or Cloudflare Tunnel and set `OSB_PUBLIC_URL` to that origin.

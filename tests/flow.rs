@@ -1,0 +1,375 @@
+//! End-to-end test of the manager over real HTTP and WebSocket connections:
+//! admin login, OAuth device enrollment, client socket, settings push and
+//! acknowledgement, remote RPC round trip, and revocation.
+
+use futures_util::{SinkExt, StreamExt};
+use osbmanager::{
+    routes,
+    state::{AppConfig, AppState},
+};
+use serde_json::{json, Value};
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
+
+const EMAIL: &str = "admin@example.com";
+const PASSWORD: &str = "correct horse battery staple";
+
+struct Harness {
+    base: String,
+    http: reqwest::Client,
+    _dir: tempfile::TempDir,
+}
+
+impl Harness {
+    async fn start() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+
+        let config = AppConfig {
+            public_url: base.clone(),
+            sandbox_root: dir.path().join("sandbox"),
+            sandbox_manager_url: base.clone(),
+            sandbox_image: "unused".into(),
+            sandbox_add_host: None,
+            sandbox_network: None,
+            docker_enabled: false,
+        };
+        let state = AppState::open(
+            &dir.path().join("manager.duckdb"),
+            Some(EMAIL.into()),
+            Some(PASSWORD.into()),
+            config,
+        )
+        .unwrap();
+
+        let app = routes::router().with_state(state);
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        Self {
+            base,
+            http: reqwest::Client::new(),
+            _dir: dir,
+        }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base)
+    }
+
+    async fn login(&self) -> String {
+        let response: Value = self
+            .http
+            .post(self.url("/api/login"))
+            .json(&json!({ "email": EMAIL, "password": PASSWORD }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        response["token"].as_str().unwrap().to_owned()
+    }
+
+    async fn token_poll(&self, device_code: &str) -> (reqwest::StatusCode, Value) {
+        let response = self
+            .http
+            .post(self.url("/oauth/token"))
+            .form(&[
+                ("client_id", "osbplugin"),
+                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+                ("device_code", device_code),
+            ])
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        (status, response.json().await.unwrap())
+    }
+}
+
+#[tokio::test]
+async fn admin_routes_require_a_session() {
+    let harness = Harness::start().await;
+
+    let status = harness
+        .http
+        .get(harness.url("/api/clients"))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, 401);
+
+    let setup: Value = harness
+        .http
+        .get(harness.url("/api/setup"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(setup["required"], false);
+
+    let wrong = harness
+        .http
+        .post(harness.url("/api/login"))
+        .json(&json!({ "email": EMAIL, "password": "not the password" }))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(wrong, 401);
+}
+
+#[tokio::test]
+async fn device_enrollment_websocket_rpc_and_revocation() {
+    let harness = Harness::start().await;
+    let admin = harness.login().await;
+
+    // The plugin starts a device authorization request.
+    let device: Value = harness
+        .http
+        .post(harness.url("/oauth/device/code"))
+        .form(&[
+            ("client_id", "osbplugin"),
+            ("name", "laptop"),
+            ("location", "/home/me/project"),
+        ])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let device_code = device["device_code"].as_str().unwrap().to_owned();
+    let user_code = device["user_code"].as_str().unwrap().to_owned();
+    assert!(device["verification_uri_complete"]
+        .as_str()
+        .unwrap()
+        .ends_with(&format!("?user_code={user_code}")));
+
+    // Polling before approval is pending.
+    let (status, body) = harness.token_poll(&device_code).await;
+    assert_eq!(status, 400);
+    assert_eq!(body["error"], "authorization_pending");
+
+    // The admin sees the request with its real name and location.
+    let pending: Value = harness
+        .http
+        .get(harness.url("/api/devices/pending"))
+        .bearer_auth(&admin)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(pending[0]["name"], "laptop");
+    assert_eq!(pending[0]["location"], "/home/me/project");
+
+    let approved = harness
+        .http
+        .post(harness.url("/api/devices/approve"))
+        .bearer_auth(&admin)
+        .json(&json!({ "user_code": user_code }))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(approved, 204);
+
+    // Respect the polling interval, then receive a token exactly once.
+    tokio::time::sleep(Duration::from_millis(5_100)).await;
+    let (status, issued) = harness.token_poll(&device_code).await;
+    assert_eq!(status, 200, "{issued}");
+    let client_token = issued["access_token"].as_str().unwrap().to_owned();
+    let client_id = issued["client_id"].as_str().unwrap().to_owned();
+
+    let (status, reused) = harness.token_poll(&device_code).await;
+    assert_eq!(status, 400);
+    assert_eq!(reused["error"], "expired_token");
+
+    // A client token must not grant admin access.
+    let forbidden = harness
+        .http
+        .get(harness.url("/api/clients"))
+        .bearer_auth(&client_token)
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(forbidden, 401);
+
+    // The plugin connects outbound and receives the current settings.
+    let mut request = format!("{}/ws/client", harness.base.replace("http", "ws"))
+        .into_client_request()
+        .unwrap();
+    request.headers_mut().insert(
+        "authorization",
+        format!("Bearer {client_token}").parse().unwrap(),
+    );
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+
+    let first = next_json(&mut socket).await;
+    assert_eq!(first["type"], "settings");
+    assert_eq!(first["revision"], 0);
+
+    // Saving settings pushes a new revision to the connected client.
+    let saved = harness
+        .http
+        .put(harness.url("/api/settings"))
+        .bearer_auth(&admin)
+        .json(&json!({
+            "revision": 0,
+            "files": [{ "path": "oh-my-opencode-slim.json", "content": "{\"preset\":\"team\"}" }],
+            "credentials": []
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(saved.status(), 200);
+
+    let pushed = next_json(&mut socket).await;
+    assert_eq!(pushed["type"], "settings");
+    assert_eq!(pushed["revision"], 1);
+    assert_eq!(pushed["files"][0]["path"], "oh-my-opencode-slim.json");
+
+    socket
+        .send(Message::Text(
+            json!({ "type": "settings_applied", "revision": 1, "error": null })
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+
+    // A stale save is rejected.
+    let stale = harness
+        .http
+        .put(harness.url("/api/settings"))
+        .bearer_auth(&admin)
+        .json(&json!({ "revision": 0, "files": [], "credentials": [] }))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(stale, 409);
+
+    // Remote RPC is forwarded to the client and its answer returned.
+    let rpc_http = harness.http.clone();
+    let rpc_url = harness.url(&format!("/api/clients/{client_id}/rpc"));
+    let rpc_admin = admin.clone();
+    let rpc = tokio::spawn(async move {
+        rpc_http
+            .post(rpc_url)
+            .bearer_auth(rpc_admin)
+            .json(&json!({ "method": "sessions.list", "params": {} }))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    });
+
+    let forwarded = next_json(&mut socket).await;
+    assert_eq!(forwarded["type"], "request");
+    assert_eq!(forwarded["method"], "sessions.list");
+    socket
+        .send(Message::Text(
+            json!({
+                "type": "response",
+                "id": forwarded["id"],
+                "result": [{ "id": "ses_1", "title": "Fix login", "directory": "/home/me/project" }]
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+    let answer = rpc.await.unwrap();
+    assert_eq!(answer["result"][0]["title"], "Fix login");
+
+    // Unsupported methods never reach the client.
+    let rejected = harness
+        .http
+        .post(harness.url(&format!("/api/clients/{client_id}/rpc")))
+        .bearer_auth(&admin)
+        .json(&json!({ "method": "shell.exec", "params": {} }))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(rejected, 400);
+
+    // The client list reflects the connection and the applied revision.
+    let clients: Value = harness
+        .http
+        .get(harness.url("/api/clients"))
+        .bearer_auth(&admin)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(clients[0]["online"], true);
+    assert_eq!(clients[0]["applied_revision"], 1);
+
+    // Revocation closes the socket and invalidates the token.
+    let revoked = harness
+        .http
+        .delete(harness.url(&format!("/api/clients/{client_id}")))
+        .bearer_auth(&admin)
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(revoked, 204);
+
+    let closed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match socket.next().await {
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+                Some(Ok(_)) => continue,
+            }
+        }
+    })
+    .await;
+    assert!(closed.is_ok(), "socket stayed open after revocation");
+
+    let mut retry = format!("{}/ws/client", harness.base.replace("http", "ws"))
+        .into_client_request()
+        .unwrap();
+    retry.headers_mut().insert(
+        "authorization",
+        format!("Bearer {client_token}").parse().unwrap(),
+    );
+    assert!(tokio_tungstenite::connect_async(retry).await.is_err());
+}
+
+async fn next_json<S>(socket: &mut S) -> Value
+where
+    S: StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+{
+    let frame = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match socket
+                .next()
+                .await
+                .expect("socket closed")
+                .expect("socket error")
+            {
+                Message::Text(text) => break serde_json::from_str::<Value>(&text).unwrap(),
+                _ => continue,
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for a frame");
+    frame
+}

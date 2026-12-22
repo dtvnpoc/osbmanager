@@ -1,0 +1,74 @@
+use crate::{ApiError, Result};
+use duckdb::Connection;
+use std::{
+    path::Path,
+    sync::{Arc, Mutex, MutexGuard},
+};
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS admin (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    email TEXT NOT NULL,
+    password_hash TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS admin_sessions (
+    token_hash TEXT PRIMARY KEY,
+    expires_at BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS clients (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    location TEXT NOT NULL,
+    token_hash TEXT UNIQUE NOT NULL,
+    applied_revision BIGINT,
+    sync_error TEXT
+);
+
+CREATE TABLE IF NOT EXISTS device_grants (
+    device_code_hash TEXT PRIMARY KEY,
+    user_code TEXT UNIQUE NOT NULL,
+    name TEXT NOT NULL,
+    location TEXT NOT NULL,
+    expires_at BIGINT NOT NULL,
+    last_poll_at BIGINT NOT NULL DEFAULT 0,
+    interval_seconds BIGINT NOT NULL DEFAULT 5,
+    decision BIGINT NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    snapshot TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sandboxes (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    client_id TEXT,
+    container_name TEXT UNIQUE NOT NULL,
+    state TEXT NOT NULL,
+    created_at BIGINT NOT NULL
+);
+"#;
+
+#[derive(Clone)]
+pub struct Database {
+    connection: Arc<Mutex<Connection>>,
+}
+
+impl Database {
+    pub fn open(path: &Path) -> std::result::Result<Self, duckdb::Error> {
+        let connection = Connection::open(path)?;
+        connection.execute_batch(SCHEMA)?;
+        Ok(Self {
+            connection: Arc::new(Mutex::new(connection)),
+        })
+    }
+
+    pub fn lock(&self) -> Result<MutexGuard<'_, Connection>> {
+        self.connection
+            .lock()
+            .map_err(|_| ApiError::internal("Database lock poisoned"))
+    }
+}

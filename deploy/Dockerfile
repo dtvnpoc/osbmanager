@@ -23,9 +23,9 @@ RUN npm ci
 COPY ui/ ./
 RUN npm run build
 
-# Built on Alpine so the binary links against musl like the final image.
-# Dynamic linking keeps the bundled DuckDB C++ code on the system libstdc++.
-FROM rust:1-alpine AS server
+# Built on the same Alpine release as docker:29-dind so the dynamically linked
+# binary finds a matching musl and libstdc++ (used by the bundled DuckDB).
+FROM rust:1-alpine3.25 AS server
 RUN apk add --no-cache build-base
 ARG CARGO_BUILD_JOBS=2
 ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS} \
@@ -54,6 +54,9 @@ COPY --from=osbplugin bin ./bin
 RUN rm -f src/*.test.ts
 
 FROM docker:29-dind
+LABEL org.opencontainers.image.title="OSB Manager" \
+      org.opencontainers.image.description="Control plane for OpenCode V2 with a private Docker engine for sandboxes" \
+      org.opencontainers.image.source="https://github.com/dtvnpoc/osbmanager"
 RUN apk add --no-cache ca-certificates tini libstdc++ libgcc \
     # The manager uses the Engine API over the socket; no docker CLI needed.
     && rm -rf /usr/local/bin/docker /usr/local/bin/docker-compose \

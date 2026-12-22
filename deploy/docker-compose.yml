@@ -1,8 +1,11 @@
 # OSB Manager: one container runs the server, the web UI, and a private Docker
 # engine for sandbox workspaces.
 #
-#   cp deploy/.env.example deploy/.env
-#   docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --build
+#   cp .env.example .env        # set OSB_PUBLIC_URL (and optionally the admin)
+#   docker compose up -d
+#
+# The prebuilt image comes from GitHub Container Registry. To build it from
+# this checkout instead: docker compose up -d --build
 #
 # The UI is published on loopback only. Put an HTTPS reverse proxy or a
 # Cloudflare Tunnel in front of it and set OSB_PUBLIC_URL to that origin.
@@ -14,6 +17,7 @@ name: osbmanager
 
 services:
   osbmanager:
+    image: ${OSB_IMAGE:-ghcr.io/dtvnpoc/osbmanager:latest}
     build:
       context: ..
       dockerfile: deploy/Dockerfile
@@ -22,13 +26,12 @@ services:
       OSB_PUBLIC_URL: ${OSB_PUBLIC_URL:?set OSB_PUBLIC_URL}
       OSB_ADMIN_EMAIL: ${OSB_ADMIN_EMAIL:-}
       OSB_ADMIN_PASSWORD: ${OSB_ADMIN_PASSWORD:-}
-      OSB_SANDBOX_ROOT: ${OSB_SANDBOX_ROOT:-/sandbox}
     volumes:
       - osb-data:/data
-      - osb-sandboxes:${OSB_SANDBOX_ROOT:-/sandbox}
+      - osb-sandboxes:/sandbox
       - osb-docker:/var/lib/docker
     ports:
-      - "127.0.0.1:8080:8080"
+      - '${OSB_LISTEN:-127.0.0.1:8080}:8080'
     restart: unless-stopped
 
 volumes:

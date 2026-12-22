@@ -16,33 +16,34 @@ ports, and the manager never connects back.
 | `deploy/` | Single-container image with a private Docker engine for sandboxes |
 | `docs/`   | [Protocol and trust model](docs/protocol.md)                      |
 
-## Run with Docker
+## Deploy
+
+The image is published to GitHub Container Registry as
+`ghcr.io/dtvnpoc/osbmanager` (`latest`, release versions and `sha-<commit>`,
+for amd64 and arm64). See [docs/deploy.md](docs/deploy.md) for the full guide:
+requirements, HTTPS with Cloudflare Tunnel or Caddy, updates, backups and
+troubleshooting.
+
+Quick start on a Linux host with Docker:
 
 ```sh
-cp deploy/.env.example deploy/.env      # set OSB_PUBLIC_URL
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --build
-docker compose -f deploy/docker-compose.yml logs osbmanager | grep "setup code"
+mkdir osbmanager && cd osbmanager
+curl -fsSLO https://raw.githubusercontent.com/dtvnpoc/osbmanager/main/deploy/docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/dtvnpoc/osbmanager/main/deploy/.env.example -o .env
+nano .env                                   # set OSB_PUBLIC_URL
+docker compose up -d
+docker compose logs -f osbmanager           # setup code, first-start progress
 ```
-
-Open the UI, enter the setup code, and create the admin account. To skip the
-code, set `OSB_ADMIN_EMAIL` and `OSB_ADMIN_PASSWORD` in `deploy/.env`.
 
 The container is privileged because it runs its own Docker engine for
-sandboxes. It listens on `127.0.0.1:8080`. Expose it through an HTTPS reverse
-proxy or Cloudflare Tunnel, for example:
+sandboxes. On first start the manager builds the sandbox image (OpenCode 2.6.7
+with osbplugin) through that engine's API, which takes a few minutes.
+
+To build the image yourself (osbplugin is fetched from GitHub, or pass a local
+checkout):
 
 ```sh
-cloudflared tunnel --url http://127.0.0.1:8080
-```
-
-and set `OSB_PUBLIC_URL` to the public origin. On first start the manager
-builds the sandbox image (OpenCode 2.6.7 with osbplugin) through the Docker
-Engine API of its private engine; the image ships no `docker` CLI.
-
-The image build fetches osbplugin from GitHub (`OSBPLUGIN_REF`, default
-`main`). To build with a local checkout next to this repository:
-
-```sh
+docker build -f deploy/Dockerfile -t osbmanager .
 docker build -f deploy/Dockerfile --build-context osbplugin=../osbplugin -t osbmanager .
 ```
 

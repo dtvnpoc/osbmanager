@@ -67,10 +67,12 @@ publish removes files that are not in the revision. Secrets written inline
 are readable by all workers. Each worker has its own credential database,
 but receives the logins you share through OSB. Treat backups as sensitive.
 
-Compose gives each worker its own bridge with the manager, which is reachable
-at `http://osb-manager:8080`. Leave the manager's Docker-assigned hostname
-unchanged. Workers retain outbound internet access for model APIs. The public
-URL and Cloudflare Tunnel are only for browsers and external clients.
+The manager detects its own container and gives each worker a private bridge
+that both join. Workers reach the manager at `http://osb-manager:8080`, an
+alias the manager sets on that bridge. The service name, `container_name` and
+`hostname` can be anything. Workers retain outbound internet access for model
+APIs. The public URL and Cloudflare Tunnel are only for browsers and external
+clients.
 
 ## 3. Start it
 

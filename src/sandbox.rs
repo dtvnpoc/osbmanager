@@ -19,13 +19,11 @@ const CONTAINER_HOME: &str = "/home/node";
 /// individual bridges outlive the Compose service.
 pub async fn reconnect(state: &AppState) -> Result<()> {
     let rows = stored_sandboxes(state)?;
-    let engine = engine(state).await?;
+    let engine = engine().await?;
     for row in rows.iter().filter(|r| r.host_root.is_some()) {
         row.check_root(state)?;
-        if let Some(network) = network_name(state, &row.id) {
-            if let Err(e) = engine.attach(&network, &row.id, row.client()?).await {
-                eprintln!("Could not reattach sandbox {}: {}", row.id, e.message());
-            }
+        if let Err(e) = attach(state, &engine, &row.id, row.client()?).await {
+            eprintln!("Could not reattach sandbox {}: {}", row.id, e.message());
         }
     }
     publish_if_needed(state).await
@@ -71,7 +69,7 @@ pub(crate) async fn publish(state: &AppState) -> Result<i64> {
     let (revision, archive) = tokio::task::spawn_blocking(move || source.sandbox_archive())
         .await
         .map_err(|_| ApiError::internal("Could not stage settings"))??;
-    engine(state)
+    engine()
         .await?
         .storage(
             &state.config.sandbox_image,
@@ -110,7 +108,7 @@ async fn list_sandboxes(
     headers: HeaderMap,
 ) -> Result<Json<Vec<SandboxSummary>>> {
     state.authorize_admin(&headers)?;
-    let runtime = match engine(&state).await {
+    let runtime = match engine().await {
         Ok(engine) => engine.sandbox_states().await.ok(),
         Err(_) => None,
     };
@@ -144,7 +142,7 @@ async fn create_sandbox(
     Json(request): Json<CreateSandbox>,
 ) -> Result<Json<SandboxSummary>> {
     state.authorize_admin(&headers)?;
-    let engine = engine(&state).await?;
+    let engine = engine().await?;
     let name = validate_name(&request.name)?;
     let _guard = state.sandbox_lock.lock().await;
 
@@ -162,9 +160,7 @@ async fn create_sandbox(
             .storage(image, root, StorageAction::Create(&id))
             .await?;
         created = true;
-        if let Some(network) = &spec.network {
-            engine.attach(network, &id, &client_id).await?;
-        }
+        attach(&state, &engine, &id, &client_id).await?;
         {
             let conn = state.db.lock()?;
             conn.execute(
@@ -181,9 +177,9 @@ async fn create_sandbox(
     if let Err(error) = result {
         let _ = state.revoke_client(&client_id);
         if created {
-            if let Some(network) = &spec.network {
-                let _ = engine.detach(network, &id, &client_id).await;
-            }
+            let _ = engine
+                .detach(&network_name(&state, &id), &id, &client_id)
+                .await;
             let _ = engine
                 .storage(image, root, StorageAction::Remove(&id))
                 .await;
@@ -232,7 +228,7 @@ async fn change_state(
     action: Action,
 ) -> Result<Json<SandboxSummary>> {
     state.authorize_admin(&headers)?;
-    let engine = engine(&state).await?;
+    let engine = engine().await?;
     let _guard = state.sandbox_lock.lock().await;
     let row = find_sandbox(&state, &id)?;
     let client = row.client()?;
@@ -244,9 +240,7 @@ async fn change_state(
         Action::Start => {
             row.check_root(&state)?;
             publish(&state).await?;
-            if let Some(network) = network_name(&state, &id) {
-                engine.attach(&network, &id, client).await?;
-            }
+            attach(&state, &engine, &id, client).await?;
             engine.start(&container).await?
         }
         Action::Stop => engine.stop(&container).await?,
@@ -272,7 +266,7 @@ async fn delete_sandbox(
     Path(id): Path<String>,
 ) -> Result<StatusCode> {
     state.authorize_admin(&headers)?;
-    let engine = engine(&state).await?;
+    let engine = engine().await?;
     let _guard = state.sandbox_lock.lock().await;
     let row = find_sandbox(&state, &id)?;
     row.check_root(&state)?;
@@ -281,9 +275,9 @@ async fn delete_sandbox(
         engine.remove(&container).await?;
     }
     state.revoke_client(client)?;
-    if let Some(network) = network_name(&state, &id) {
-        engine.detach(&network, &id, client).await?;
-    }
+    engine
+        .detach(&network_name(&state, &id), &id, client)
+        .await?;
     engine
         .storage(
             &state.config.sandbox_image,
@@ -366,13 +360,13 @@ fn find_sandbox(state: &AppState, id: &str) -> Result<StoredSandbox> {
     .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Sandbox not found"))
 }
 
-async fn engine(state: &AppState) -> Result<Engine> {
-    if !state.config.docker_enabled {
-        return Err(ApiError::unavailable(
-            "Docker sandboxes are disabled; set OSB_DOCKER_ENABLED=1",
-        ));
-    }
-    Engine::connect().await
+/// Sandboxes are available whenever the Docker socket is reachable.
+async fn engine() -> Result<Engine> {
+    Engine::connect().await.map_err(|_| {
+        ApiError::unavailable(
+            "Docker is not reachable. Mount /var/run/docker.sock to use sandboxes",
+        )
+    })
 }
 
 fn validate_name(name: &str) -> Result<String> {
@@ -403,12 +397,20 @@ fn container_name(id: &str) -> String {
     format!("osb-sandbox-{id}")
 }
 
-fn network_name(state: &AppState, id: &str) -> Option<String> {
-    state
-        .config
-        .sandbox_network
-        .as_ref()
-        .map(|prefix| format!("{prefix}-{id}"))
+fn network_name(state: &AppState, id: &str) -> String {
+    format!("{}-{id}", state.config.sandbox_network)
+}
+
+/// Joins the manager to the sandbox's own bridge. A manager running on the
+/// host has no bridge to join; its workers use the default network.
+async fn attach(state: &AppState, engine: &Engine, id: &str, client: &str) -> Result<()> {
+    match &state.config.manager_container {
+        Some(manager) => {
+            let network = network_name(state, id);
+            engine.attach(manager, &network, id, client).await
+        }
+        None => Ok(()),
+    }
 }
 
 fn sandbox_spec(
@@ -439,7 +441,11 @@ fn sandbox_spec(
         home: CONTAINER_HOME.to_owned(),
         env,
         extra_hosts: state.config.sandbox_add_host.clone().into_iter().collect(),
-        network: network_name(state, id),
+        network: state
+            .config
+            .manager_container
+            .as_ref()
+            .map(|_| network_name(state, id)),
     }
 }
 
@@ -456,8 +462,8 @@ mod tests {
             sandbox_manager_url: "http://osb-manager:8080".into(),
             sandbox_image: "test-worker".into(),
             sandbox_add_host: None,
-            sandbox_network: Some("osb-sandboxes".into()),
-            docker_enabled: true,
+            sandbox_network: "osb-sandboxes".into(),
+            manager_container: Some("a".repeat(64)),
         };
         let state = AppState::open(&dir.path().join("test.duckdb"), None, None, config).unwrap();
         let a = sandbox_spec(&state, "a", "worker-a", "client-a", "token-a");

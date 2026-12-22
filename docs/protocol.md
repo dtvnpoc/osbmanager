@@ -215,16 +215,22 @@ conflict resolution.
 
 ## Sandboxes
 
-Sandboxes are sibling containers on the host Docker Engine (`OSB_DOCKER_ENABLED=1`).
+Sandboxes are sibling containers on the host Docker Engine. They are enabled
+whenever the manager can reach the engine socket.
 
 - The manager talks to the engine through the Docker Engine API on its unix
   socket (`DOCKER_HOST=unix://...`, default `/var/run/docker.sock`). It never
   runs the `docker` CLI. It negotiates the API version and builds the worker
   image from `OSB_SANDBOX_IMAGE_CONTEXT` if missing.
-- In Compose, each worker joins a separate `<OSB_SANDBOX_NETWORK>-<uuid>`
-  bridge alongside the manager. Docker DNS resolves `osb-manager` on that
-  bridge. The manager reattaches after recreation and checks ownership labels
-  before managing existing containers and networks.
+- When the manager runs in a container, it finds its own container ID from
+  the `/etc/hostname` bind mount in `/proc/self/mountinfo`, so the container
+  name and hostname do not matter. Each worker joins a separate
+  `<OSB_SANDBOX_NETWORK>-<uuid>` bridge (default prefix `osb-sandboxes`)
+  alongside the manager, which joins under the alias `osb-manager`. Workers
+  get `http://osb-manager:<OSB_BIND port>`. The manager reattaches after
+  recreation and checks ownership labels before managing existing containers
+  and networks. A manager on the host (or with host networking) uses the
+  engine's default bridge and gives workers `OSB_PUBLIC_URL`.
 - The host path `$OSB_SANDBOX_DIR/<uuid>/` contains `workspace/`, `data/`
   and a root-owned `.osb-sandbox` marker. A short-lived, networkless helper
   manages those paths. Neither the manager nor workers mount the entire tree.

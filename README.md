@@ -43,8 +43,9 @@ access still gives the manager host-level control.** Use a dedicated host.
 
 `OSB_SANDBOX_DIR` is an absolute directory on that host, not a manager mount.
 Workers share its `config/` read-only and have separate workspaces and OpenCode
-data. Each worker connects to `http://osb-manager:8080` on its own Docker
-bridge, not through the public URL. See [deployment and migration](docs/deploy.md).
+data. The manager detects its own container, whatever it is named, and each
+worker connects to it at `http://osb-manager:8080` on its own Docker bridge,
+not through the public URL. See [deployment and migration](docs/deploy.md).
 
 To build the image yourself (osbplugin is fetched from GitHub, or pass a local
 checkout):
@@ -75,14 +76,15 @@ The server listens on `127.0.0.1:8080` by default.
 | `OSB_UI_DIR`                | `ui/dist`                                   | Built web UI                                   |
 | `OSB_ADMIN_EMAIL`           |                                             | Create this admin on first start               |
 | `OSB_ADMIN_PASSWORD`        |                                             | Password for that admin                        |
-| `OSB_DOCKER_ENABLED`        | off                                         | `1` enables sandboxes                          |
 | `OSB_SANDBOX_DIR`           | `/sandbox`                                  | Dedicated sandbox directory on the Docker host |
 | `OSB_SANDBOX_IMAGE`         | `osb-opencode-sandbox:2.6.7-osb0.2.0-host1` | Sandbox image                                  |
-| `OSB_SANDBOX_MANAGER_URL`   | `http://osb-manager:8080`                   | Manager origin seen by workers                 |
-| `OSB_SANDBOX_NETWORK`       | `osb-sandboxes` in Compose                  | Per-worker bridge name prefix                  |
+| `OSB_SANDBOX_NETWORK`       | `osb-sandboxes`                             | Per-worker bridge name prefix                  |
 | `OSB_SANDBOX_ADD_HOST`      | unset                                       | Optional `name:ip` entry for workers           |
 | `OSB_SANDBOX_IMAGE_CONTEXT` |                                             | Build context used if the image is missing     |
 | `DOCKER_HOST`               | `/var/run/docker.sock`                      | Engine API socket (`unix://` or `npipe://`)    |
+
+Sandboxes are enabled whenever the Docker socket is reachable. A manager run
+from source on the host gives workers `OSB_PUBLIC_URL` as the manager address.
 
 ## Connect an OpenCode client
 

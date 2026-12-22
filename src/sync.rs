@@ -331,14 +331,12 @@ impl AppState {
             .persist(&mut conn, &prev.manifest, next, &logins)?;
         self.bridge.publish_settings(&settings);
         drop(conn);
-        if self.config.docker_enabled {
-            let state = self.clone();
-            tokio::spawn(async move {
-                if let Err(e) = crate::sandbox::publish_if_needed(&state).await {
-                    eprintln!("Shared sandbox settings update failed: {}", e.message());
-                }
-            });
-        }
+        let state = self.clone();
+        tokio::spawn(async move {
+            if let Err(e) = crate::sandbox::publish_if_needed(&state).await {
+                eprintln!("Shared sandbox settings update failed: {}", e.message());
+            }
+        });
         Ok(Json(dashboard))
     }
 }

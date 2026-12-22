@@ -74,10 +74,7 @@ ENV OSB_BIND=0.0.0.0:8080 \
     OSB_DATA_DIR=/data \
     OSB_UI_DIR=/app/ui \
     OSB_SANDBOX_IMAGE=osb-opencode-sandbox:2.6.7-osb0.2.0-host1 \
-    OSB_SANDBOX_IMAGE_CONTEXT=/app/sandbox-image \
-    OSB_SANDBOX_NETWORK=osb-sandboxes \
-    OSB_SANDBOX_MANAGER_URL=http://osb-manager:8080 \
-    DOCKER_HOST=unix:///var/run/docker.sock
+    OSB_SANDBOX_IMAGE_CONTEXT=/app/sandbox-image
 
 VOLUME ["/data"]
 EXPOSE 8080

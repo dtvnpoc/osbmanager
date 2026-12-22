@@ -20,13 +20,17 @@ pub struct AppConfig {
     pub public_url: String,
     /// Absolute path on the Linux Docker host, not the manager's filesystem.
     pub sandbox_root: String,
+    /// Manager origin seen by workers: the bridge alias inside a container,
+    /// otherwise the public URL.
     pub sandbox_manager_url: String,
     pub sandbox_image: String,
     /// Optional `host:ip` entry for sandbox containers.
     pub sandbox_add_host: Option<String>,
-    /// Prefix of the per-sandbox bridges. `None` uses the engine default bridge.
-    pub sandbox_network: Option<String>,
-    pub docker_enabled: bool,
+    /// Prefix of the per-sandbox bridges, used when the manager is a container.
+    pub sandbox_network: String,
+    /// Docker ID of the manager's container. `None` when it runs on the host,
+    /// and workers then use the engine's default bridge.
+    pub manager_container: Option<String>,
 }
 
 #[derive(Serialize)]

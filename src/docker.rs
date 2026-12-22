@@ -29,6 +29,53 @@ pub const LABEL_MANAGED: &str = "osb.managed";
 pub const LABEL_SANDBOX: &str = "osb.sandbox";
 pub const LABEL_CLIENT: &str = "osb.client";
 
+/// Name of the manager on every sandbox bridge. The manager sets it when it
+/// joins, so its container name and hostname can be anything.
+pub const MANAGER_ALIAS: &str = "osb-manager";
+
+/// The manager's own container when it can join sandbox bridges, or `None`
+/// when it runs on the host.
+///
+/// Docker and Podman bind-mount `/etc/hostname` from a per-container
+/// directory, so this does not depend on the container name or hostname.
+/// If that mount is not visible, a Docker container still gets its ID as the
+/// default hostname. Host and shared network modes cannot join a bridge, so
+/// they count as host.
+pub async fn manager_container() -> Option<String> {
+    let id = std::fs::read_to_string("/proc/self/mountinfo")
+        .ok()
+        .and_then(|mounts| container_id(&mounts))
+        .or_else(|| {
+            let in_docker = Path::new("/.dockerenv").exists();
+            in_docker.then(|| std::env::var("HOSTNAME").ok()).flatten()
+        })?;
+    let Ok(engine) = Engine::connect().await else {
+        // Docker may come up later; a container ID from the mount is enough.
+        return (id.len() == 64).then_some(id);
+    };
+    let info = engine.docker.inspect_container(&id, None).await.ok()?;
+    let mode = info.host_config.and_then(|host| host.network_mode);
+    let shared = mode.is_some_and(|m| m == "host" || m.starts_with("container:"));
+    if shared {
+        return None;
+    }
+    info.id
+}
+
+fn container_id(mountinfo: &str) -> Option<String> {
+    mountinfo.lines().find_map(|line| {
+        // Fields 4 and 5 are the mount source and the mount point.
+        let fields: Vec<&str> = line.split(' ').collect();
+        if fields.get(4) != Some(&"/etc/hostname") {
+            return None;
+        }
+        let (_, rest) = fields.get(3)?.rsplit_once("containers/")?;
+        let id = rest.split('/').next()?;
+        let is_id = id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit());
+        is_id.then(|| id.to_owned())
+    })
+}
+
 /// Docker resolves bind sources on the daemon host, not in the manager.
 pub fn host_directory(value: &str) -> std::result::Result<String, &'static str> {
     let path = value.trim_end_matches('/');
@@ -135,10 +182,15 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// One bridge per sandbox: the manager is the only other endpoint. The
-    /// manager's Docker-assigned hostname is its short ID in Compose.
-    pub async fn attach(&self, name: &str, sandbox: &str, client: &str) -> Result<()> {
-        let manager = manager_id()?;
+    /// One bridge per sandbox: the manager container is the only other
+    /// endpoint and joins it as [`MANAGER_ALIAS`].
+    pub async fn attach(
+        &self,
+        manager: &str,
+        name: &str,
+        sandbox: &str,
+        client: &str,
+    ) -> Result<()> {
         let network = match self.docker.inspect_network(name, None).await {
             Ok(network) => {
                 if network.driver.as_deref() != Some("bridge")
@@ -155,7 +207,7 @@ impl Engine {
                 if network
                     .containers
                     .as_ref()
-                    .is_some_and(|c| c.keys().any(|id| id.starts_with(&manager)))
+                    .is_some_and(|c| c.keys().any(|id| id.starts_with(manager)))
                 {
                     return Ok(());
                 }
@@ -184,9 +236,9 @@ impl Engine {
             .connect_network(
                 &network,
                 NetworkConnectRequest {
-                    container: manager,
+                    container: manager.into(),
                     endpoint_config: Some(EndpointSettings {
-                        aliases: Some(vec!["osb-manager".into()]),
+                        aliases: Some(vec![MANAGER_ALIAS.into()]),
                         ..Default::default()
                     }),
                 },
@@ -216,17 +268,14 @@ impl Engine {
         let id = network
             .id
             .ok_or_else(|| ApiError::internal("Missing Docker network ID"))?;
-        let manager = manager_id()?;
-        if network
-            .containers
-            .as_ref()
-            .is_some_and(|c| c.keys().any(|id| id.starts_with(&manager)))
-        {
+        // The worker is gone, so this is normally only the manager, whichever
+        // container it is now.
+        for container in network.containers.unwrap_or_default().into_keys() {
             self.docker
                 .disconnect_network(
                     &id,
                     NetworkDisconnectRequest {
-                        container: manager,
+                        container,
                         force: Some(false),
                     },
                 )
@@ -509,13 +558,6 @@ fn bind(source: String, target: &str) -> Mount {
     }
 }
 
-fn manager_id() -> Result<String> {
-    std::env::var("HOSTNAME")
-        .ok()
-        .filter(|v| matches!(v.len(), 12 | 64) && v.bytes().all(|b| b.is_ascii_hexdigit()))
-        .ok_or_else(|| ApiError::unavailable("Keep the default Docker hostname on OSB Manager"))
-}
-
 fn sandbox_labels(id: &str, client: &str) -> HashMap<String, String> {
     HashMap::from([
         (LABEL_MANAGED.into(), "true".into()),
@@ -635,6 +677,25 @@ mod tests {
         assert!(owned_by(&labels, "worker", "client"));
         assert!(!owned_by(&labels, "worker", "other"));
         assert!(!owned_by(&HashMap::new(), "worker", "client"));
+    }
+
+    #[test]
+    fn own_container_id_comes_from_the_hostname_mount() {
+        let id = "81839ba0ebd2a55f5e439ed80bbbe042fd8157cfbb32e5fa57e310d8c31adeb3";
+        let docker = format!(
+            "254 246 0:61 / /dev rw - tmpfs tmpfs rw\n\
+             255 246 8:48 /var/lib/docker/containers/{id}/hostname /etc/hostname rw - ext4 /dev/sdd rw"
+        );
+        assert_eq!(container_id(&docker).as_deref(), Some(id));
+        let podman = format!(
+            "1 2 0:1 /storage/overlay-containers/{id}/userdata/hostname /etc/hostname rw - tmpfs t rw"
+        );
+        assert_eq!(container_id(&podman).as_deref(), Some(id));
+        assert_eq!(container_id("1 2 8:1 / / rw - ext4 /dev/sda1 rw"), None);
+        assert_eq!(
+            container_id("1 2 8:1 /containers/short/hostname /etc/hostname rw - ext4 x rw"),
+            None
+        );
     }
 
     #[test]

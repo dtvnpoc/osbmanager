@@ -33,8 +33,8 @@ impl Harness {
             sandbox_manager_url: base.clone(),
             sandbox_image: "unused".into(),
             sandbox_add_host: None,
-            sandbox_network: None,
-            docker_enabled: false,
+            sandbox_network: "osb-sandboxes".into(),
+            manager_container: None,
         };
         let state = AppState::open(
             &dir.path().join("manager.duckdb"),

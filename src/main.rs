@@ -28,20 +28,25 @@ async fn main() -> Result<(), BoxError> {
         std::fs::set_permissions(&data_dir, std::fs::Permissions::from_mode(0o700))?;
     }
 
+    // In a container, workers reach the manager on their own bridge under a
+    // fixed alias, whatever the container is named. On the host they use the
+    // public URL.
+    let manager_container = docker::manager_container().await;
+    let sandbox_manager_url = match &manager_container {
+        Some(_) => format!("http://{}:{}", docker::MANAGER_ALIAS, bind.port()),
+        None => public_url.clone(),
+    };
     let config = AppConfig {
-        sandbox_manager_url: parse_origin(&env_or(
-            "OSB_SANDBOX_MANAGER_URL",
-            "http://osb-manager:8080",
-        ))?,
         public_url,
         sandbox_root: docker::host_directory(&env_or("OSB_SANDBOX_DIR", "/sandbox"))?,
+        sandbox_manager_url,
         sandbox_image: env_or(
             "OSB_SANDBOX_IMAGE",
             "osb-opencode-sandbox:2.6.7-osb0.2.0-host1",
         ),
         sandbox_add_host: env_opt("OSB_SANDBOX_ADD_HOST"),
-        sandbox_network: env_opt("OSB_SANDBOX_NETWORK"),
-        docker_enabled: env::var("OSB_DOCKER_ENABLED").as_deref() == Ok("1"),
+        sandbox_network: env_or("OSB_SANDBOX_NETWORK", "osb-sandboxes"),
+        manager_container,
     };
     let state = AppState::open(
         &data_dir.join("manager.duckdb"),
@@ -49,9 +54,7 @@ async fn main() -> Result<(), BoxError> {
         env_opt("OSB_ADMIN_PASSWORD"),
         config,
     )?;
-    if state.config.docker_enabled {
-        prepare_docker(&state).await;
-    }
+    prepare_docker(&state).await;
 
     let spa = ServeDir::new(&ui_dir).not_found_service(ServeFile::new(ui_dir.join("index.html")));
     let app = routes::router()
@@ -78,9 +81,24 @@ fn env_opt(name: &str) -> Option<String> {
 }
 
 /// Prepare the worker image and reattach after a Compose recreation.
-/// Failures are logged and leave sandboxes unavailable; the rest of the
-/// manager keeps working.
+/// Without a Docker socket, sandboxes are simply unavailable; failures are
+/// logged and the rest of the manager keeps working.
 async fn prepare_docker(state: &AppState) {
+    if docker::Engine::connect().await.is_err() {
+        eprintln!("Docker is not reachable; sandboxes are disabled");
+        return;
+    }
+    match &state.config.manager_container {
+        Some(id) => eprintln!(
+            "Sandboxes reach this container ({}) at {}",
+            &id[..12],
+            state.config.sandbox_manager_url
+        ),
+        None => eprintln!(
+            "Sandboxes reach the manager at {}",
+            state.config.sandbox_manager_url
+        ),
+    }
     let image_context = env_opt("OSB_SANDBOX_IMAGE_CONTEXT").map(PathBuf::from);
     let result = docker::bootstrap(docker::Bootstrap {
         image: &state.config.sandbox_image,

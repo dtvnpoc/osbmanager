@@ -24,11 +24,7 @@ services:
       - no-new-privileges:true
     environment:
       OSB_PUBLIC_URL: ${OSB_PUBLIC_URL:?set OSB_PUBLIC_URL}
-      DOCKER_HOST: unix:///var/run/docker.sock
-      OSB_DOCKER_ENABLED: '1'
       OSB_SANDBOX_DIR: ${OSB_SANDBOX_DIR:-/sandbox}
-      OSB_SANDBOX_MANAGER_URL: http://osb-manager:8080
-      OSB_SANDBOX_NETWORK: osb-sandboxes
       OSB_ADMIN_EMAIL: ${OSB_ADMIN_EMAIL:-}
       OSB_ADMIN_PASSWORD: ${OSB_ADMIN_PASSWORD:-}
       OSB_SECRET_KEY: ${OSB_SECRET_KEY:-}

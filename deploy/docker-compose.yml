@@ -35,11 +35,7 @@ services:
       OSB_GITHUB_TOKEN: ${OSB_GITHUB_TOKEN:-}
     volumes:
       - osb-data:/data
-      - type: bind
-        source: /var/run/docker.sock
-        target: /var/run/docker.sock
-        bind:
-          create_host_path: false
+      - /var/run/docker.sock:/var/run/docker.sock
     ports:
       - '${OSB_LISTEN:-127.0.0.1:8080}:8080'
     restart: unless-stopped

@@ -1,6 +1,6 @@
 [package]
 name = "osbmanager"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 
 [dependencies]
@@ -9,6 +9,11 @@ axum = { version = "0.8", features = ["ws"] }
 # Docker Engine API over the local unix socket (or named pipe on Windows).
 bollard = { version = "0.22", default-features = false, features = ["pipe"] }
 bytes = "1"
+base64 = "0.22"
+chacha20poly1305 = "0.10"
+flate2 = "1"
+globset = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 duckdb = { version = "=1.20001.0", features = ["bundled"] }
 futures-util = "0.3"
 hex = "0.4"
@@ -27,4 +32,3 @@ uuid = { version = "1", features = ["v4"] }
 [dev-dependencies]
 tempfile = "3"
 tokio-tungstenite = "0.29"
-reqwest = { version = "0.12", default-features = false, features = ["json"] }

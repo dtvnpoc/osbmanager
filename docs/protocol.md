@@ -172,18 +172,10 @@ earlier), such as WakaCode's title bar item, without plugin-specific code:
 
 ### Settings
 
-| Method | Path            | Body                               | Response                                    |
-| ------ | --------------- | ---------------------------------- | ------------------------------------------- |
-| GET    | `/api/settings` |                                    | `{ revision, files, credentials }`          |
-| PUT    | `/api/settings` | `{ revision, files, credentials }` | new snapshot, or 409 if `revision` is stale |
-
-- `files` is `[{ path, content }]`. Paths are relative to the OpenCode config
-  directory and end in `.json` or `.jsonc`, for example `opencode.json`,
-  `oh-my-opencode-slim.json` or `plugins/name/settings.json`. Absolute paths,
-  `..`, `auth.json` and `osb*` paths are rejected.
-- `credentials` is `[{ provider, key }]`, applied through OpenCode's
-  integration API (`ctx.integration.connect.key`). OpenCode's credential
-  database and OAuth refresh tokens are never copied.
+See [Settings sync](sync.md) for `/api/sync`, profiles, revision history,
+GitHub skills, conflicts and login import. The old `/api/settings` snapshot
+endpoint was removed in 0.2. The three internal `sync.*` methods are not
+available through the generic client RPC route.
 
 ### Sandboxes
 
@@ -201,31 +193,25 @@ earlier), such as WakaCode's title bar item, without plugin-specific code:
 derives the client identity from the token. A new socket for the same client
 replaces the old one.
 
-| Direction        | Message                                                                        |
-| ---------------- | ------------------------------------------------------------------------------ |
-| manager → client | `{ type: "settings", revision, files, credentials }` on connect, save and sync |
-| client → manager | `{ type: "settings_applied", revision, error }` after applying a snapshot      |
-| manager → client | `{ type: "request", id, method, params }`                                      |
-| client → manager | `{ type: "response", id, result }` or `{ type: "response", id, error }`        |
+| Direction        | Message                                                                                         |
+| ---------------- | ----------------------------------------------------------------------------------------------- |
+| manager → client | `{ type: "settings", revision, patterns, files, credentials, force }` on connect, save and sync |
+| client → manager | `{ type: "settings_applied", revision, error, conflicts }` after applying a snapshot            |
+| manager → client | `{ type: "request", id, method, params }`                                                       |
+| client → manager | `{ type: "response", id, result }` or `{ type: "response", id, error }`                         |
 
 The plugin reconnects with exponential backoff (1 s up to 60 s).
 
 ## Settings sync on the client
 
-Sync is opt-in: plugin option `sync: true`, installer flag `--sync`, or
-`OSB_SYNC_CONFIG=1`. For each snapshot the plugin:
+`--sync` enables file and skill sync. `--sync --sync-auth` also enables
+provider and remote MCP login transfer for this manager. Both are enabled
+for newly created sandboxes. Trust the administrator and every enrolled
+machine: configuration can execute code, and a machine that controls its
+client token can claim sync capabilities. Revoke untrusted devices.
 
-1. Validates every path and refuses symlinks and hard links.
-2. Writes `<file>.osb-backup-<timestamp>` before replacing an existing file.
-3. Replaces the whole file. In `opencode.json(c)` the osbplugin entry is kept so
-   a snapshot cannot disconnect the client.
-4. Applies provider keys through the integration API.
-5. Reports `settings_applied` with the revision or a short error.
-
-Removing a file from the snapshot does not delete it on clients. To roll
-back, copy the newest `.osb-backup-*` file over the managed file. OpenCode's
-config watcher or `/reload` picks up changes; plugins that read their own
-JSON files may need a reload.
+See [sync.md](sync.md) for enrollment headers, transfer limits, backups and
+conflict resolution.
 
 ## Sandboxes
 

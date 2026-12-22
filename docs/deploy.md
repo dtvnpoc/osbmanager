@@ -33,18 +33,26 @@ chmod 600 .env
 
 ## 2. Configure `.env`
 
-| Variable             | Example                             | Notes                                         |
-| -------------------- | ----------------------------------- | --------------------------------------------- |
-| `OSB_PUBLIC_URL`     | `https://osb.example.com`           | Required. Origin users and clients open       |
-| `OSB_ADMIN_EMAIL`    | `you@example.com`                   | Optional. Creates the admin on first start    |
-| `OSB_ADMIN_PASSWORD` | a long random password              | Optional. Remove it from `.env` after setup   |
-| `OSB_IMAGE`          | `ghcr.io/dtvnpoc/osbmanager:latest` | Pin `:0.1.0` or `:sha-abc1234` for production |
-| `OSB_LISTEN`         | `127.0.0.1:8080`                    | Host address of the UI; keep it on loopback   |
+| Variable             | Example                             | Notes                                                  |
+| -------------------- | ----------------------------------- | ------------------------------------------------------ |
+| `OSB_PUBLIC_URL`     | `https://osb.example.com`           | Required. Origin users and clients open                |
+| `OSB_ADMIN_EMAIL`    | `you@example.com`                   | Optional. Creates the admin on first start             |
+| `OSB_ADMIN_PASSWORD` | a long random password              | Optional. Remove it from `.env` after setup            |
+| `OSB_IMAGE`          | `ghcr.io/dtvnpoc/osbmanager:latest` | Pin `:0.2.0` or `:sha-abc1234` for production          |
+| `OSB_LISTEN`         | `127.0.0.1:8080`                    | Host address of the UI; keep it on loopback            |
+| `OSB_SECRET_KEY`     | 64 hex digits                       | Optional external key; see Backups                     |
+| `OSB_GITHUB_TOKEN`   | read-only GitHub token              | Optional for private skill repos and higher API limits |
 
 Without `OSB_ADMIN_EMAIL`/`OSB_ADMIN_PASSWORD`, the manager prints a one-time
 setup code in its log and the browser asks for it.
 
 ## 3. Start it
+
+If GHCR returns `denied` or `unauthorized`, log in with an account that can
+read the package: `docker login ghcr.io -u YOUR_GITHUB_USERNAME`. Supply a
+classic PAT with `read:packages` at the password prompt. Alternatively use
+`git clone https://github.com/dtvnpoc/osbmanager.git`, configure `.env` in
+its `deploy` directory and run `docker compose up -d --build` there.
 
 ```sh
 docker compose pull
@@ -55,7 +63,7 @@ docker compose logs -f osbmanager
 The first start takes a few minutes. Wait for these lines:
 
 ```
-Building sandbox image osb-opencode-sandbox:2.6.7 (first start only)...
+Building sandbox image osb-opencode-sandbox:2.6.7-osb0.2.0 (first start only)...
 Manager listening on http://0.0.0.0:8080
 First-start setup code: ...        (only without OSB_ADMIN_*)
 ```
@@ -111,7 +119,11 @@ example to `1h`).
    npx github:dtvnpoc/osbplugin install --host https://osb.example.com
    ```
 
-   Add `--sync` to let the manager push settings and provider keys there.
+   Add `--sync` for settings and skills. Also add `--sync-auth` on trusted
+   machines that should share provider and remote MCP credentials. Under
+   **Settings → Logins**, preview and commit accounts from one machine.
+   New sandboxes receive these accounts automatically. Shared OAuth refresh
+   tokens can cause sign-outs. See [Settings sync](sync.md).
 
 3. Restart OpenCode, choose **Authorize**, and approve the code under
    **Devices** in the manager.
@@ -131,6 +143,12 @@ when the bundled OpenCode version changes. Existing sandboxes keep running on
 the image they were created with until you recreate them.
 
 ## Backups
+
+The data volume includes encrypted file blobs and login values. Protect the
+backup as a secret: it also contains the generated `secret.key` unless you
+set `OSB_SECRET_KEY` (64 hex digits) separately. In that case, back up the
+external key separately and restore it before starting the manager. Do not
+change the key on an existing installation without migrating its data.
 
 | Volume                     | Contents                                         |
 | -------------------------- | ------------------------------------------------ |
@@ -167,7 +185,7 @@ git clone https://github.com/dtvnpoc/osbmanager && cd osbmanager
 docker build -f deploy/Dockerfile -t osbmanager .
 ```
 
-osbplugin is fetched from GitHub (`--build-arg OSBPLUGIN_REF=<branch or tag>`).
+osbplugin is fetched from GitHub at `v0.2.0` (`--build-arg OSBPLUGIN_REF=<branch or tag>`).
 To bundle a local checkout instead:
 
 ```sh
@@ -189,4 +207,4 @@ runners and pushes a multi-arch manifest to `ghcr.io/dtvnpoc/osbmanager`:
 | Pull request   | amd64 build only, nothing is pushed |
 | Manual run     | Choose the osbplugin ref to bundle  |
 
-To release: `git tag v0.1.0 && git push origin v0.1.0`.
+To release: `git tag v0.2.0 && git push origin v0.2.0`.

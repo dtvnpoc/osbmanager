@@ -21,15 +21,16 @@ export async function request<T>(
     headers.Authorization = `Bearer ${token}`
   }
 
-  if (body !== undefined) {
+  const raw = body instanceof Blob
+  if (body !== undefined && !raw) {
     headers['Content-Type'] = 'application/json'
   }
 
   const response = await fetch(path, {
     method,
     headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(35_000),
+    body: raw ? body : body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(path.startsWith('/api/sync/') ? 150_000 : 35_000),
   })
 
   if (!response.ok) {
@@ -41,6 +42,7 @@ export async function request<T>(
     return undefined as T
   }
 
+  if (method === 'GET' && path.startsWith('/api/sync/blobs/')) return (await response.blob()) as T
   return (await response.json()) as T
 }
 

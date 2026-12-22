@@ -26,6 +26,8 @@ services:
       OSB_PUBLIC_URL: ${OSB_PUBLIC_URL:?set OSB_PUBLIC_URL}
       OSB_ADMIN_EMAIL: ${OSB_ADMIN_EMAIL:-}
       OSB_ADMIN_PASSWORD: ${OSB_ADMIN_PASSWORD:-}
+      OSB_SECRET_KEY: ${OSB_SECRET_KEY:-}
+      OSB_GITHUB_TOKEN: ${OSB_GITHUB_TOKEN:-}
     volumes:
       - osb-data:/data
       - osb-sandboxes:/sandbox

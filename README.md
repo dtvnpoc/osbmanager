@@ -60,22 +60,22 @@ OSB_UI_DIR=ui/dist OSB_DATA_DIR=./data cargo run
 
 The server listens on `127.0.0.1:8080` by default.
 
-| Variable                    | Default                      | Purpose                                     |
-| --------------------------- | ---------------------------- | ------------------------------------------- |
-| `OSB_BIND`                  | `127.0.0.1:8080`             | Listen address                              |
-| `OSB_PUBLIC_URL`            | `http://127.0.0.1:8080`      | Origin used in device links                 |
-| `OSB_DATA_DIR`              | `data`                       | DuckDB database directory                   |
-| `OSB_UI_DIR`                | `ui/dist`                    | Built web UI                                |
-| `OSB_ADMIN_EMAIL`           |                              | Create this admin on first start            |
-| `OSB_ADMIN_PASSWORD`        |                              | Password for that admin                     |
-| `OSB_DOCKER_ENABLED`        | off                          | `1` enables sandboxes                       |
-| `OSB_SANDBOX_ROOT`          | `/sandbox`                   | Root of `<uuid>/{workspace,config,data}`    |
-| `OSB_SANDBOX_IMAGE`         | `osb-opencode-sandbox:2.6.7` | Sandbox image                               |
-| `OSB_SANDBOX_MANAGER_URL`   | `OSB_PUBLIC_URL`             | Manager URL as seen from sandboxes          |
-| `OSB_SANDBOX_NETWORK`       | engine default               | Docker network for sandboxes (created)      |
-| `OSB_SANDBOX_ADD_HOST`      | `osb-manager:<gateway>`      | `name:ip` host entry for sandboxes          |
-| `OSB_SANDBOX_IMAGE_CONTEXT` |                              | Build context used if the image is missing  |
-| `DOCKER_HOST`               | `/var/run/docker.sock`       | Engine API socket (`unix://` or `npipe://`) |
+| Variable                    | Default                               | Purpose                                     |
+| --------------------------- | ------------------------------------- | ------------------------------------------- |
+| `OSB_BIND`                  | `127.0.0.1:8080`                      | Listen address                              |
+| `OSB_PUBLIC_URL`            | `http://127.0.0.1:8080`               | Origin used in device links                 |
+| `OSB_DATA_DIR`              | `data`                                | DuckDB database directory                   |
+| `OSB_UI_DIR`                | `ui/dist`                             | Built web UI                                |
+| `OSB_ADMIN_EMAIL`           |                                       | Create this admin on first start            |
+| `OSB_ADMIN_PASSWORD`        |                                       | Password for that admin                     |
+| `OSB_DOCKER_ENABLED`        | off                                   | `1` enables sandboxes                       |
+| `OSB_SANDBOX_ROOT`          | `/sandbox`                            | Root of `<uuid>/{workspace,config,data}`    |
+| `OSB_SANDBOX_IMAGE`         | `osb-opencode-sandbox:2.6.7-osb0.2.0` | Sandbox image                               |
+| `OSB_SANDBOX_MANAGER_URL`   | `OSB_PUBLIC_URL`                      | Manager URL as seen from sandboxes          |
+| `OSB_SANDBOX_NETWORK`       | engine default                        | Docker network for sandboxes (created)      |
+| `OSB_SANDBOX_ADD_HOST`      | `osb-manager:<gateway>`               | `name:ip` host entry for sandboxes          |
+| `OSB_SANDBOX_IMAGE_CONTEXT` |                                       | Build context used if the image is missing  |
+| `DOCKER_HOST`               | `/var/run/docker.sock`                | Engine API socket (`unix://` or `npipe://`) |
 
 ## Connect an OpenCode client
 
@@ -83,14 +83,27 @@ The server listens on `127.0.0.1:8080` by default.
 npx github:dtvnpoc/osbplugin install --host https://manager.example.com
 ```
 
-Add `--sync` to let the manager replace managed config files and provider
-keys on that machine. Restart OpenCode. When the plugin is not yet
+Add `--sync` for managed files and skills. On trusted machines, add
+`--sync-auth` as well for provider and remote MCP login transfer. Restart OpenCode. When the plugin is not yet
 authorized, the TUI shows an **Authorize** dialog with a link and code; run
 `/osb-auth` to open it again. Approve the device in the manager. The **Connect**
 page in the UI shows the same steps with your manager's URL filled in.
 
 See the [osbplugin README](https://github.com/dtvnpoc/osbplugin) for plugin
 details.
+
+## Settings
+
+Under **Settings → Skills**, paste `npx skills add https://github.com/mattpocock/skills --skill improve-codebase-architecture`,
+choose **Find skills**, review the selection and install. The manager pins a GitHub
+commit. Clients install its files on the next push or connection, without running
+the pasted command. Use `@improve-codebase-architecture` to invoke this skill.
+
+**Overview** lets you pull default files and custom paths such as
+`oh-my-opencode-slim.jsonc`, review conflicts and commit changes. **Plugins**
+and **MCP servers** edit the global configuration. **Logins** imports credentials
+from one machine. **History** restores files, skills and profiles, not credentials.
+See [the sync guide](docs/sync.md) for limits, backup and upgrade details.
 
 ## Security model
 
@@ -100,7 +113,10 @@ This is built for one trusted administrator and machines they trust.
   you choose to distribute. A compromised client can read them.
 - The administrator can distribute plugin and MCP configuration, which runs
   code on clients.
-- OAuth refresh tokens and OpenCode's credential database are never synced.
+- Login sync includes OAuth refresh tokens. Sharing can invalidate other sessions.
+  File blobs and login values are encrypted at rest; protect `/data/secret.key`
+  or supply `OSB_SECRET_KEY` externally. Inline config secrets are still visible
+  in the Files editor and revision history. Prefer environment references.
 - The privileged manager container is not a multi-tenant boundary. Run it on
   a dedicated host.
 - Use HTTPS for anything beyond localhost. The plugin refuses plain HTTP to

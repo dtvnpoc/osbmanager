@@ -20,7 +20,7 @@ on:
     inputs:
       osbplugin_ref:
         description: osbplugin branch or tag to bundle into the sandbox image
-        default: main
+        default: v0.2.0
 
 concurrency:
   group: docker-${{ github.ref }}
@@ -28,7 +28,7 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io
-  OSBPLUGIN_REF: ${{ inputs.osbplugin_ref || 'main' }}
+  OSBPLUGIN_REF: ${{ inputs.osbplugin_ref || 'v0.2.0' }}
 
 jobs:
   build:

@@ -1,0 +1,138 @@
+.sync,
+.sync fieldset,
+.sync .osb-block,
+.sync .entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sync fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  gap: 20px;
+}
+.sync nav,
+.sync .row,
+.sync form {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.sync nav {
+  border-bottom: 1px solid var(--line);
+  gap: 4px;
+}
+.sync nav > button:not(.osb-btn) {
+  padding: 9px 10px;
+  cursor: pointer;
+  color: var(--muted);
+  border-bottom: 2px solid transparent;
+}
+.sync nav > button[aria-current='page'] {
+  color: var(--text);
+  border-color: var(--text);
+}
+.sync nav > button:hover {
+  background: var(--hover);
+}
+.sync nav .osb-btn {
+  margin-left: auto;
+}
+.sync .entry {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  gap: 6px;
+}
+.sync .row > span:first-child,
+.sync .row > label:first-child,
+.sync .row > code:first-child {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.sync .groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 12px;
+}
+.sync label {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  min-width: 0;
+}
+.sync small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.sync input:not([type='checkbox']),
+.sync select,
+.sync textarea {
+  border: 1px solid var(--card-border);
+  background: var(--field);
+  color: var(--text);
+  padding: 8px 10px;
+  font: inherit;
+  border-radius: 6px;
+  min-width: 0;
+  width: 100%;
+  flex: 1 1 160px;
+}
+.sync input[type='checkbox'] {
+  flex-shrink: 0;
+  accent-color: var(--text);
+}
+.sync textarea,
+.sync pre,
+.sync code {
+  font: 12px/1.55 var(--mono);
+}
+.sync pre,
+.sync .candidates {
+  white-space: pre-wrap;
+  overflow: auto;
+  max-height: 340px;
+  background: var(--bg);
+  padding: 12px;
+  border-radius: 6px;
+  tab-size: 2;
+}
+.sync .candidates label {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.sync .comparison .add {
+  color: var(--ok);
+}
+.sync .comparison .del {
+  color: var(--bad);
+}
+.sync .osb-btn-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.sync .osb-btn {
+  max-width: 100%;
+  height: auto;
+  min-height: 30px;
+}
+@media (max-width: 560px) {
+  .sync nav > button:not(.osb-btn) {
+    padding: 7px;
+  }
+  .sync .row > span:first-child {
+    flex-basis: 100%;
+  }
+  .sync .osb-block {
+    padding: 12px;
+  }
+  .sync form > input:not([type='checkbox']) {
+    flex-basis: 100%;
+  }
+}

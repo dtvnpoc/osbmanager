@@ -2,7 +2,8 @@ use crate::{
     auth::{self, ADMIN_SESSION_SECONDS},
     bridge::ClientBridge,
     db::Database,
-    settings::Settings,
+    settings::FileStamp,
+    sync::SyncStore,
     ApiError, Result,
 };
 use axum::http::{HeaderMap, StatusCode};
@@ -27,8 +28,13 @@ pub struct AppConfig {
     pub docker_enabled: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 pub struct ClientSummary {
+    pub sync: Option<bool>,
+    pub sync_auth: bool,
+    pub plugin_version: Option<String>,
+    pub synced_at: Option<i64>,
+    pub conflicts: Vec<FileStamp>,
     pub id: String,
     pub name: String,
     pub location: String,
@@ -39,6 +45,7 @@ pub struct ClientSummary {
 
 #[derive(Clone)]
 pub struct AppState {
+    pub(crate) sync: Arc<SyncStore>,
     pub db: Database,
     pub bridge: ClientBridge,
     pub config: AppConfig,
@@ -55,13 +62,12 @@ impl AppState {
         config: AppConfig,
     ) -> std::result::Result<Self, Box<dyn std::error::Error>> {
         let db = Database::open(path)?;
+        let sync = Arc::new(SyncStore::open(
+            &db,
+            path.parent().unwrap_or(Path::new(".")),
+        )?);
         let setup_code_hash = {
             let conn = db.lock().map_err(|error| error.message().to_owned())?;
-            conn.execute(
-                "INSERT INTO settings (id, snapshot) VALUES (1, ?1) ON CONFLICT DO NOTHING",
-                [serde_json::to_string(&Settings::default())?],
-            )?;
-
             let has_admin: bool =
                 conn.query_row("SELECT EXISTS (SELECT 1 FROM admin)", [], |row| row.get(0))?;
             if has_admin {
@@ -82,6 +88,7 @@ impl AppState {
         };
 
         Ok(Self {
+            sync,
             db,
             bridge: ClientBridge::default(),
             config,
@@ -229,13 +236,21 @@ impl AppState {
     pub fn list_clients(&self) -> Result<Vec<ClientSummary>> {
         let conn = self.db.lock()?;
         let mut statement = conn.prepare(
-            "SELECT id, name, location, applied_revision, sync_error
+            "SELECT id, name, location, applied_revision, sync_error, conflicts, synced_at
              FROM clients ORDER BY name, id",
         )?;
         let rows = statement.query_map([], |row| {
             let id: String = row.get(0)?;
+            let caps = self.bridge.capabilities(&id);
+            let conflicts: Option<String> = row.get(5)?;
             Ok(ClientSummary {
-                online: self.bridge.is_online(&id),
+                online: caps.is_some(),
+                sync: caps.as_ref().map(|c| c.sync),
+                sync_auth: caps.as_ref().is_some_and(|c| c.auth),
+                plugin_version: caps.and_then(|c| c.version),
+                conflicts: serde_json::from_str(conflicts.as_deref().unwrap_or("[]"))
+                    .unwrap_or_default(),
+                synced_at: row.get(6)?,
                 id,
                 name: row.get(1)?,
                 location: row.get(2)?,
@@ -246,60 +261,41 @@ impl AppState {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
-    pub fn settings(&self) -> Result<Settings> {
-        let conn = self.db.lock()?;
-        load_settings(&conn)
-    }
-
-    pub fn save_settings(&self, mut settings: Settings) -> Result<Settings> {
-        settings.validate()?;
-        let conn = self.db.lock()?;
-        let current = load_settings(&conn)?;
-        if settings.revision != current.revision {
-            return Err(ApiError::new(
-                StatusCode::CONFLICT,
-                "Settings changed; refresh before saving",
-            ));
-        }
-
-        settings.revision += 1;
-        conn.execute(
-            "UPDATE settings SET snapshot = ?1 WHERE id = 1",
-            [serde_json::to_string(&settings)
-                .map_err(|_| ApiError::bad_request("Invalid settings"))?],
-        )?;
-        drop(conn);
-        self.bridge.publish_settings(&settings);
-        Ok(settings)
-    }
-
-    pub fn sync_client(&self, client_id: &str) -> Result<()> {
-        self.bridge.sync_client(client_id, self.settings()?)
-    }
-
     pub fn record_settings_result(
         &self,
         client_id: &str,
         generation: &str,
         revision: i64,
         error: Option<&str>,
+        conflicts: Vec<FileStamp>,
     ) -> Result<()> {
         if self.bridge.current_generation(client_id).as_deref() != Some(generation) {
             return Ok(());
         }
 
         let conn = self.db.lock()?;
-        if let Some(error) = error {
-            conn.execute(
-                "UPDATE clients SET sync_error = ?1 WHERE id = ?2",
-                params![error, client_id],
-            )?;
-        } else {
-            conn.execute(
-                "UPDATE clients SET applied_revision = ?1, sync_error = NULL WHERE id = ?2",
-                params![revision, client_id],
-            )?;
+        if revision != crate::sync::head_number(&conn)?
+            || conflicts.len() > 3000
+            || conflicts.iter().any(|f| {
+                !crate::settings::is_safe_config_path(&f.path)
+                    || !crate::settings::digest_valid(&f.sha256)
+            })
+        {
+            return Ok(());
         }
+        let conflicts = serde_json::to_string(&conflicts)
+            .map_err(|_| ApiError::internal("Invalid conflicts"))?;
+        conn.execute(
+            "UPDATE clients SET applied_revision=COALESCE(?1,applied_revision),
+             sync_error=?2, conflicts=?3, synced_at=?4 WHERE id=?5",
+            params![
+                error.is_none().then_some(revision),
+                error,
+                conflicts,
+                auth::now(),
+                client_id
+            ],
+        )?;
         Ok(())
     }
 
@@ -350,14 +346,6 @@ impl AppState {
         )?;
         Ok(token)
     }
-}
-
-pub fn load_settings(conn: &duckdb::Connection) -> Result<Settings> {
-    let snapshot: String =
-        conn.query_row("SELECT snapshot FROM settings WHERE id = 1", [], |row| {
-            row.get(0)
-        })?;
-    serde_json::from_str(&snapshot).map_err(|_| ApiError::internal("Stored settings are invalid"))
 }
 
 pub fn insert_client(

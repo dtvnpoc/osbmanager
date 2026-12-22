@@ -17,10 +17,18 @@ const LONG_RPC_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Clone)]
 pub struct PeerHandle {
+    pub capabilities: Capabilities,
     pub generation: String,
     pub outbound: mpsc::Sender<Value>,
     pub settings: watch::Sender<Settings>,
     pub close: watch::Sender<bool>,
+}
+
+#[derive(Clone, Default)]
+pub struct Capabilities {
+    pub sync: bool,
+    pub auth: bool,
+    pub version: Option<String>,
 }
 
 struct PendingRequest {
@@ -36,6 +44,13 @@ pub struct ClientBridge {
 }
 
 impl ClientBridge {
+    pub fn capabilities(&self, id: &str) -> Option<Capabilities> {
+        self.peers
+            .lock()
+            .ok()?
+            .get(id)
+            .map(|p| p.capabilities.clone())
+    }
     pub fn is_online(&self, client_id: &str) -> bool {
         self.peers
             .lock()
@@ -90,7 +105,7 @@ impl ClientBridge {
 
     pub fn publish_settings(&self, settings: &Settings) {
         if let Ok(peers) = self.peers.lock() {
-            for peer in peers.values() {
+            for peer in peers.values().filter(|p| p.capabilities.sync) {
                 peer.settings.send_replace(settings.clone());
             }
         }
@@ -101,6 +116,9 @@ impl ClientBridge {
         let peer = peers
             .get(client_id)
             .ok_or_else(|| ApiError::unavailable("Client offline"))?;
+        if !peer.capabilities.sync {
+            return Err(ApiError::bad_request("Enable --sync on this machine first"));
+        }
         peer.settings.send_replace(settings);
         Ok(())
     }
@@ -116,6 +134,12 @@ impl ClientBridge {
                 .get(client_id)
                 .ok_or_else(|| ApiError::unavailable("Client offline"))?;
             let mut pending = self.pending.lock().expect("pending request lock poisoned");
+            if method.starts_with("sync.")
+                && (!peer.capabilities.sync
+                    || method == "sync.credentials" && !peer.capabilities.auth)
+            {
+                return Err(ApiError::bad_request("Sync is not enabled on this machine"));
+            }
             let client_pending = pending
                 .values()
                 .filter(|request| request.client_id == client_id)
@@ -219,7 +243,9 @@ impl Drop for PendingCleanup {
 /// request on the client (`/btw`, generated titles) get more time.
 pub fn rpc_timeout(method: &str) -> Duration {
     match method {
-        "sessions.btw" | "sessions.rename" => LONG_RPC_TIMEOUT,
+        "sessions.btw" | "sessions.rename" | "sync.scan" | "sync.read" | "sync.credentials" => {
+            LONG_RPC_TIMEOUT
+        }
         _ => RPC_TIMEOUT,
     }
 }

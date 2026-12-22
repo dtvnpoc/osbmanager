@@ -7,15 +7,52 @@ export type Client = {
   online: boolean
   applied_revision: number | null
   sync_error: string | null
+  sync: boolean | null
+  sync_auth: boolean
+  plugin_version: string | null
+  conflicts: FileStamp[]
+  synced_at: number | null
 }
 
-export type SettingsFile = { path: string; content: string }
-export type Credential = { provider: string; key: string }
+export type FileStamp = { path: string; sha256: string; size: number }
+export type SettingsFile = FileStamp & { binary: boolean }
+export type Credential = {
+  id: string
+  integration_id: string
+  integration_name: string | null
+  label: string
+  active: boolean
+  kind: string
+  updated_at: number
+  source: string
+}
+export type Profile = { defaults: string[]; custom: string[] }
+export type Skill = {
+  id: string
+  repo: string
+  ref: string
+  commit: string
+  path: string
+  description: string | null
+  size: number
+  files: SettingsFile[]
+}
+export type SyncApi = <T>(
+  path: string,
+  method?: import('./api').Method,
+  body?: unknown,
+) => Promise<T>
 
 export type Settings = {
   revision: number
   files: SettingsFile[]
-  credentials: Credential[]
+  logins: Credential[]
+  profile: Profile
+  groups: { id: string; label: string; patterns: string[] }[]
+  skills: Skill[]
+  created_at: number | null
+  source: string
+  message: string
 }
 
 export type Device = { user_code: string; name: string; location: string }
@@ -154,7 +191,8 @@ export type ManagerViewProps = {
   onPrompt: (text: string, delivery?: Delivery) => Promise<boolean>
   onAbort: () => void
   onPermission: (requestID: string, decision: 'once' | 'always' | 'reject') => void
-  onSaveSettings: (settings: Settings) => void
+  syncApi: SyncApi
+  onSettings: (settings: Settings) => void
   onSync: (id: string) => void
   onRevoke: (id: string) => void
   onApprove: (code: string) => void

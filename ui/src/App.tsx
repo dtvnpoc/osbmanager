@@ -153,7 +153,7 @@ export default function App() {
     setSandboxes(nextSandboxes)
 
     if (includeSettings) {
-      const nextSettings = await request<Settings>(requestToken, '/api/settings')
+      const nextSettings = await request<Settings>(requestToken, '/api/sync')
       if (tokenRef.current === requestToken) {
         setSettings(nextSettings)
       }
@@ -852,13 +852,8 @@ export default function App() {
             setPermissions((current) => current.filter((permission) => permission.id !== requestID))
           }, 'Permission answered')
         }
-        onSaveSettings={(nextSettings) =>
-          void perform(async () => {
-            const saved = await api<Settings>('/api/settings', 'PUT', nextSettings)
-            setSettings(saved)
-            await refresh(token)
-          }, 'Settings saved')
-        }
+        syncApi={api}
+        onSettings={setSettings}
         onSync={(id) =>
           void perform(async () => {
             await api(`/api/clients/${encodeURIComponent(id)}/sync`, 'POST')

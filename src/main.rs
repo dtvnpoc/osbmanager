@@ -33,7 +33,7 @@ async fn main() -> Result<(), BoxError> {
             .unwrap_or_else(|_| public_url.clone()),
         public_url,
         sandbox_root: PathBuf::from(env_or("OSB_SANDBOX_ROOT", "/sandbox")),
-        sandbox_image: env_or("OSB_SANDBOX_IMAGE", "osb-opencode-sandbox:2.6.7"),
+        sandbox_image: env_or("OSB_SANDBOX_IMAGE", "osb-opencode-sandbox:2.6.7-osb0.2.0"),
         sandbox_add_host: env_opt("OSB_SANDBOX_ADD_HOST"),
         sandbox_network: env_opt("OSB_SANDBOX_NETWORK"),
         docker_enabled: env::var("OSB_DOCKER_ENABLED").as_deref() == Ok("1"),
@@ -43,8 +43,8 @@ async fn main() -> Result<(), BoxError> {
     }
     let state = AppState::open(
         &data_dir.join("manager.duckdb"),
-        env::var("OSB_ADMIN_EMAIL").ok(),
-        env::var("OSB_ADMIN_PASSWORD").ok(),
+        env_opt("OSB_ADMIN_EMAIL"),
+        env_opt("OSB_ADMIN_PASSWORD"),
         config,
     )?;
 

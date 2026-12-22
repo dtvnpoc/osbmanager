@@ -291,6 +291,7 @@ fn sandbox_spec(
         format!("OSB_CLIENT_TOKEN={token}"),
         "OSB_WORKSPACE=/workspace".to_owned(),
         "OSB_SYNC_CONFIG=1".to_owned(),
+        "OSB_SYNC_AUTH=1".to_owned(),
     ];
     if manager_url.starts_with("http://") {
         env.push("OSB_TRUST_INTERNAL_HTTP=1".to_owned());

@@ -1,7 +1,6 @@
 use crate::{
     auth,
-    bridge::{validate_rpc, PeerHandle},
-    settings::Settings,
+    bridge::{validate_rpc, Capabilities, PeerHandle},
     state::{insert_client, AppState, ClientSummary},
     ApiError, Result,
 };
@@ -43,9 +42,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/devices/deny", post(deny_device))
         .route("/api/clients", get(clients))
         .route("/api/clients/{id}", delete(revoke_client))
-        .route("/api/clients/{id}/sync", post(sync_client))
+        .merge(crate::sync::routes())
         .route("/api/clients/{id}/rpc", post(client_rpc))
-        .route("/api/settings", get(settings).put(save_settings))
         .route("/ws/client", get(client_socket))
         .merge(crate::sandbox::routes())
 }
@@ -358,30 +356,6 @@ async fn revoke_client(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn sync_client(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> Result<StatusCode> {
-    state.authorize_admin(&headers)?;
-    state.sync_client(&id)?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-async fn settings(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Settings>> {
-    state.authorize_admin(&headers)?;
-    Ok(Json(state.settings()?))
-}
-
-async fn save_settings(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(settings): Json<Settings>,
-) -> Result<Json<Settings>> {
-    state.authorize_admin(&headers)?;
-    Ok(Json(state.save_settings(settings)?))
-}
-
 #[derive(Deserialize)]
 struct RpcRequest {
     method: String,
@@ -409,10 +383,22 @@ async fn client_socket(
     upgrade: WebSocketUpgrade,
 ) -> Result<Response> {
     let (client_id, token_hash) = state.client_for(&headers)?;
+    let sync = headers.get("x-osb-sync").is_some_and(|h| h == "1");
+    let capabilities = Capabilities {
+        sync,
+        auth: sync && headers.get("x-osb-sync-auth").is_some_and(|h| h == "1"),
+        version: headers
+            .get("x-osb-plugin")
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| v.len() <= 64)
+            .map(str::to_owned),
+    };
     Ok(upgrade
         .max_message_size(2 * 1024 * 1024)
         .max_frame_size(2 * 1024 * 1024)
-        .on_upgrade(move |socket| run_client_socket(state, client_id, token_hash, socket))
+        .on_upgrade(move |socket| {
+            run_client_socket(state, client_id, token_hash, socket, capabilities)
+        })
         .into_response())
 }
 
@@ -421,6 +407,7 @@ async fn run_client_socket(
     client_id: String,
     token_hash: String,
     mut socket: WebSocket,
+    capabilities: Capabilities,
 ) {
     if !state
         .client_token_is_current(&client_id, &token_hash)
@@ -428,17 +415,15 @@ async fn run_client_socket(
     {
         return;
     }
-    let Ok(initial_settings) = state.settings() else {
-        return;
-    };
 
     let generation = uuid::Uuid::new_v4().to_string();
     let (outbound_tx, mut outbound_rx) = mpsc::channel(32);
-    let (settings_tx, mut settings_rx) = watch::channel(initial_settings.clone());
+    let (settings_tx, mut settings_rx) = watch::channel(crate::settings::Settings::default());
     let (close_tx, mut close_rx) = watch::channel(false);
     state.bridge.register(
         client_id.clone(),
         PeerHandle {
+            capabilities: capabilities.clone(),
             generation: generation.clone(),
             outbound: outbound_tx,
             settings: settings_tx,
@@ -446,13 +431,14 @@ async fn run_client_socket(
         },
     );
 
-    let mut current_revision = initial_settings.revision;
+    let mut current_revision = -1;
     let mut heartbeat = time::interval(Duration::from_secs(15));
     let mut last_seen = Instant::now();
 
-    if send_json(&mut socket, initial_settings.websocket_frame())
-        .await
-        .is_ok()
+    if state
+        .client_token_is_current(&client_id, &token_hash)
+        .unwrap_or(false)
+        && (!capabilities.sync || state.push_sync(&client_id, vec![], None).is_ok())
     {
         loop {
             tokio::select! {
@@ -470,7 +456,7 @@ async fn run_client_socket(
                     }
                     let settings = settings_rx.borrow_and_update().clone();
                     current_revision = settings.revision;
-                    if send_json(&mut socket, settings.websocket_frame()).await.is_err() {
+                    if send_json(&mut socket, settings.websocket_frame(capabilities.auth)).await.is_err() {
                         break;
                     }
                 }
@@ -523,12 +509,30 @@ fn handle_client_frame(
             if frame.get("revision").and_then(Value::as_i64) != Some(current_revision) {
                 return;
             }
-            let error = if frame.get("error").is_some_and(Value::is_null) {
-                None
-            } else {
-                Some("Client could not apply settings; check the client log")
+            let error = match frame.get("error") {
+                Some(Value::Null) => None,
+                Some(Value::String(e))
+                    if matches!(
+                        e.as_str(),
+                        "credentials_unavailable" | "credentials_failed" | "blob_fetch_failed"
+                    ) =>
+                {
+                    Some(e.as_str())
+                }
+                _ => Some("Client could not apply settings; check the client log"),
             };
-            let _ = state.record_settings_result(client_id, generation, current_revision, error);
+            let Ok(conflicts) =
+                serde_json::from_value(frame.get("conflicts").cloned().unwrap_or(json!([])))
+            else {
+                return;
+            };
+            let _ = state.record_settings_result(
+                client_id,
+                generation,
+                current_revision,
+                error,
+                conflicts,
+            );
         }
         _ => {}
     }

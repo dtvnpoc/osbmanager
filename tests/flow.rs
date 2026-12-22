@@ -207,6 +207,12 @@ async fn device_enrollment_websocket_rpc_and_revocation() {
     let mut request = format!("{}/ws/client", harness.base.replace("http", "ws"))
         .into_client_request()
         .unwrap();
+    request
+        .headers_mut()
+        .insert("x-osb-sync", "1".parse().unwrap());
+    request
+        .headers_mut()
+        .insert("x-osb-plugin", "0.2.0".parse().unwrap());
     request.headers_mut().insert(
         "authorization",
         format!("Bearer {client_token}").parse().unwrap(),
@@ -218,24 +224,64 @@ async fn device_enrollment_websocket_rpc_and_revocation() {
     assert_eq!(first["revision"], 0);
 
     // Saving settings pushes a new revision to the connected client.
+    let upload: Value = harness
+        .http
+        .post(harness.url("/api/sync/blobs"))
+        .bearer_auth(&admin)
+        .body("{\"preset\":\"team\"}")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let hash = upload["sha256"].as_str().unwrap();
+    let blob_url = harness.url(&format!("/api/sync/blobs/{hash}"));
+    assert_eq!(
+        harness
+            .http
+            .get(&blob_url)
+            .bearer_auth(&client_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
     let saved = harness
         .http
-        .put(harness.url("/api/settings"))
+        .post(harness.url("/api/sync/commit"))
         .bearer_auth(&admin)
         .json(&json!({
-            "revision": 0,
-            "files": [{ "path": "oh-my-opencode-slim.json", "content": "{\"preset\":\"team\"}" }],
-            "credentials": []
+            "base_revision": 0,"message":"Sync plugin settings",
+            "profile":{"defaults":[],"custom":["oh-my-opencode-slim.jsonc"]},
+            "files": [{ "path": "oh-my-opencode-slim.jsonc", "sha256":hash }],
+            "logins":{"keys":[{"integration_id":"demo","key":"synthetic-secret"}]}
         }))
         .send()
         .await
         .unwrap();
     assert_eq!(saved.status(), 200);
+    assert!(!saved.text().await.unwrap().contains("synthetic-secret"));
 
     let pushed = next_json(&mut socket).await;
     assert_eq!(pushed["type"], "settings");
     assert_eq!(pushed["revision"], 1);
-    assert_eq!(pushed["files"][0]["path"], "oh-my-opencode-slim.json");
+    assert_eq!(pushed["files"][0]["path"], "oh-my-opencode-slim.jsonc");
+    assert_eq!(pushed["credentials"], json!([]));
+    assert_eq!(
+        harness
+            .http
+            .get(&blob_url)
+            .bearer_auth(&client_token)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+        "{\"preset\":\"team\"}"
+    );
 
     socket
         .send(Message::Text(
@@ -249,9 +295,9 @@ async fn device_enrollment_websocket_rpc_and_revocation() {
     // A stale save is rejected.
     let stale = harness
         .http
-        .put(harness.url("/api/settings"))
+        .post(harness.url("/api/sync/commit"))
         .bearer_auth(&admin)
-        .json(&json!({ "revision": 0, "files": [], "credentials": [] }))
+        .json(&json!({ "base_revision":0,"message":"stale", "profile":{"defaults":[],"custom":[]},"files": [] }))
         .send()
         .await
         .unwrap()
@@ -319,6 +365,57 @@ async fn device_enrollment_websocket_rpc_and_revocation() {
         .unwrap();
     assert_eq!(clients[0]["online"], true);
     assert_eq!(clients[0]["applied_revision"], 1);
+    assert_eq!(clients[0]["sync_auth"], false);
+    assert_eq!(clients[0]["sync"], true);
+    for method in ["sync.credentials", "sync.scan", "sync.read"] {
+        let response = harness
+            .http
+            .post(harness.url(&format!("/api/clients/{client_id}/rpc")))
+            .bearer_auth(&admin)
+            .json(&json!({"method":method,"params":{}}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 400);
+    }
+    let detail: Value = harness
+        .http
+        .get(harness.url("/api/sync/history/1"))
+        .bearer_auth(&admin)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(detail["changes"][0]["status"], "added");
+    assert!(!detail.to_string().contains("synthetic-secret"));
+    let restored: Value = harness
+        .http
+        .post(harness.url("/api/sync/history/0/restore"))
+        .bearer_auth(&admin)
+        .json(&json!({"base_revision":1}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(restored["revision"], 2);
+    assert_eq!(restored["files"], json!([]));
+    assert_eq!(restored["logins"][0]["kind"], "key");
+    assert_eq!(next_json(&mut socket).await["revision"], 2);
+    assert_eq!(
+        harness
+            .http
+            .get(&blob_url)
+            .bearer_auth(&client_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
 
     // Revocation closes the socket and invalidates the token.
     let revoked = harness

@@ -42,6 +42,18 @@ CREATE TABLE IF NOT EXISTS settings (
     snapshot TEXT NOT NULL
 );
 
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS conflicts TEXT DEFAULT '[]';
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS synced_at BIGINT;
+CREATE TABLE IF NOT EXISTS sync_revisions (
+    revision BIGINT PRIMARY KEY,
+    detail TEXT NOT NULL,
+    summary TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sync_logins (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    sealed BLOB NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS sandboxes (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,

@@ -10,25 +10,105 @@ use bollard::{
     body_full,
     errors::Error as DockerError,
     models::{
-        ContainerCreateBody, HostConfig, Mount, MountType, NetworkCreateRequest, RestartPolicy,
+        ContainerCreateBody, EndpointSettings, HostConfig, Mount, MountBindOptions, MountType,
+        NetworkConnectRequest, NetworkCreateRequest, NetworkDisconnectRequest, RestartPolicy,
         RestartPolicyNameEnum,
     },
     query_parameters::{
         BuildImageOptionsBuilder, CreateContainerOptionsBuilder, InspectImageOptions,
         ListContainersOptionsBuilder, RemoveContainerOptionsBuilder, StopContainerOptionsBuilder,
+        UploadToContainerOptionsBuilder,
     },
     Docker, API_DEFAULT_VERSION,
 };
 use futures_util::StreamExt;
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-};
+use std::{collections::HashMap, path::Path};
 
 /// Label carried by every container this manager creates.
 pub const LABEL_MANAGED: &str = "osb.managed";
 pub const LABEL_SANDBOX: &str = "osb.sandbox";
 pub const LABEL_CLIENT: &str = "osb.client";
+
+/// Docker resolves bind sources on the daemon host, not in the manager.
+pub fn host_directory(value: &str) -> std::result::Result<String, &'static str> {
+    let path = value.trim_end_matches('/');
+    if !path.starts_with('/')
+        || path.contains('\\')
+        || path.chars().any(char::is_control)
+        || path[1..]
+            .split('/')
+            .any(|part| matches!(part, "" | "." | ".."))
+        || [
+            "/proc",
+            "/sys",
+            "/dev",
+            "/run",
+            "/var/run",
+            "/var/lib/docker",
+            "/etc",
+        ]
+        .iter()
+        .any(|prefix| path == *prefix || path.starts_with(&format!("{prefix}/")))
+    {
+        return Err("OSB_SANDBOX_DIR must be a dedicated absolute Linux host directory");
+    }
+    Ok(path.into())
+}
+
+fn owned_by(labels: &HashMap<String, String>, sandbox: &str, client: &str) -> bool {
+    !client.is_empty()
+        && [
+            (LABEL_MANAGED, "true"),
+            (LABEL_SANDBOX, sandbox),
+            (LABEL_CLIENT, client),
+        ]
+        .iter()
+        .all(|(key, value)| labels.get(*key).is_some_and(|v| v == value))
+}
+
+pub enum StorageAction<'a> {
+    Create(&'a str),
+    Remove(&'a str),
+    Publish(Vec<u8>),
+}
+
+fn storage_body(
+    image: &str,
+    root: &str,
+    action: &StorageAction<'_>,
+) -> Result<ContainerCreateBody> {
+    let root = host_directory(root).map_err(ApiError::bad_request)?;
+    let (verb, id) = match action {
+        StorageAction::Create(id) => ("create", crate::sandbox::validate_id(id)?),
+        StorageAction::Remove(id) => ("remove", crate::sandbox::validate_id(id)?),
+        StorageAction::Publish(_) => ("publish", ""),
+    };
+    let host_config = HostConfig {
+        mounts: Some(vec![bind(root, "/storage")]),
+        network_mode: Some("none".into()),
+        // Docker's archive upload needs a writable, disposable container layer.
+        readonly_rootfs: Some(verb != "publish"),
+        cap_drop: Some(vec!["ALL".into()]),
+        cap_add: Some(vec!["CHOWN".into(), "DAC_OVERRIDE".into(), "FOWNER".into()]),
+        security_opt: Some(vec!["no-new-privileges".into()]),
+        pids_limit: Some(64),
+        memory: Some(256 * 1024 * 1024),
+        ..Default::default()
+    };
+    Ok(ContainerCreateBody {
+        image: Some(image.into()),
+        user: Some("0:0".into()),
+        working_dir: Some("/".into()),
+        entrypoint: Some(vec![
+            "/usr/local/bin/node".into(),
+            "-e".into(),
+            include_str!("sandbox-storage.cjs").into(),
+        ]),
+        cmd: Some(vec![verb.into(), id.into()]),
+        host_config: Some(host_config),
+        ..Default::default()
+    })
+}
 
 const REQUEST_TIMEOUT_SECONDS: u64 = 120;
 const STOP_TIMEOUT_SECONDS: i32 = 20;
@@ -42,7 +122,7 @@ pub struct SandboxSpec {
     pub container: String,
     pub client_id: String,
     pub image: String,
-    pub directory: PathBuf,
+    pub root: String,
     pub home: String,
     pub env: Vec<String>,
     pub extra_hosts: Vec<String>,
@@ -55,6 +135,106 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// One bridge per sandbox: the manager is the only other endpoint. The
+    /// manager's Docker-assigned hostname is its short ID in Compose.
+    pub async fn attach(&self, name: &str, sandbox: &str, client: &str) -> Result<()> {
+        let manager = manager_id()?;
+        let network = match self.docker.inspect_network(name, None).await {
+            Ok(network) => {
+                if network.driver.as_deref() != Some("bridge")
+                    || !network
+                        .labels
+                        .as_ref()
+                        .is_some_and(|l| owned_by(l, sandbox, client))
+                {
+                    return Err(ApiError::new(
+                        StatusCode::CONFLICT,
+                        "Refusing unrelated Docker network",
+                    ));
+                }
+                if network
+                    .containers
+                    .as_ref()
+                    .is_some_and(|c| c.keys().any(|id| id.starts_with(&manager)))
+                {
+                    return Ok(());
+                }
+                network
+                    .id
+                    .ok_or_else(|| ApiError::internal("Missing Docker network ID"))?
+            }
+            Err(DockerError::DockerResponseServerError {
+                status_code: 404, ..
+            }) => {
+                let request = NetworkCreateRequest {
+                    name: name.into(),
+                    driver: Some("bridge".into()),
+                    labels: Some(sandbox_labels(sandbox, client)),
+                    ..Default::default()
+                };
+                self.docker
+                    .create_network(request)
+                    .await
+                    .map_err(engine_error)?
+                    .id
+            }
+            Err(e) => return Err(engine_error(e)),
+        };
+        self.docker
+            .connect_network(
+                &network,
+                NetworkConnectRequest {
+                    container: manager,
+                    endpoint_config: Some(EndpointSettings {
+                        aliases: Some(vec!["osb-manager".into()]),
+                        ..Default::default()
+                    }),
+                },
+            )
+            .await
+            .map_err(engine_error)
+    }
+
+    pub async fn detach(&self, name: &str, sandbox: &str, client: &str) -> Result<()> {
+        let network = match self.docker.inspect_network(name, None).await {
+            Ok(n) => n,
+            Err(DockerError::DockerResponseServerError {
+                status_code: 404, ..
+            }) => return Ok(()),
+            Err(e) => return Err(engine_error(e)),
+        };
+        if !network
+            .labels
+            .as_ref()
+            .is_some_and(|l| owned_by(l, sandbox, client))
+        {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "Refusing unrelated Docker network",
+            ));
+        }
+        let id = network
+            .id
+            .ok_or_else(|| ApiError::internal("Missing Docker network ID"))?;
+        let manager = manager_id()?;
+        if network
+            .containers
+            .as_ref()
+            .is_some_and(|c| c.keys().any(|id| id.starts_with(&manager)))
+        {
+            self.docker
+                .disconnect_network(
+                    &id,
+                    NetworkDisconnectRequest {
+                        container: manager,
+                        force: Some(false),
+                    },
+                )
+                .await
+                .map_err(engine_error)?;
+        }
+        self.docker.remove_network(&id).await.map_err(engine_error)
+    }
     /// Connects to `DOCKER_HOST` when it names a unix socket or pipe,
     /// otherwise to the platform default socket. Nothing is sent yet.
     fn open() -> Result<Docker> {
@@ -78,64 +258,6 @@ impl Engine {
             .await
             .map_err(engine_error)?;
         Ok(Self { docker })
-    }
-
-    /// Waits until the engine answers, then connects. The engine may still be
-    /// starting when it runs next to the manager in the same container.
-    pub async fn connect_when_ready(attempts: u32) -> Result<Self> {
-        let mut attempt = 1;
-        loop {
-            match Self::connect().await {
-                Ok(engine) => return Ok(engine),
-                Err(error) if attempt >= attempts => return Err(error),
-                Err(_) => {
-                    attempt += 1;
-                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                }
-            }
-        }
-    }
-
-    /// Creates the sandbox bridge network if needed (containers on it cannot
-    /// reach each other) and returns its gateway address, which is how
-    /// sandboxes reach a manager running next to the engine.
-    pub async fn ensure_network(&self, name: &str) -> Result<Option<String>> {
-        let missing = match self.docker.inspect_network(name, None).await {
-            Ok(_) => false,
-            Err(DockerError::DockerResponseServerError {
-                status_code: 404, ..
-            }) => true,
-            Err(error) => return Err(engine_error(error)),
-        };
-        if missing {
-            let request = NetworkCreateRequest {
-                name: name.to_owned(),
-                driver: Some("bridge".to_owned()),
-                options: Some(HashMap::from([(
-                    "com.docker.network.bridge.enable_icc".to_owned(),
-                    "false".to_owned(),
-                )])),
-                labels: Some(HashMap::from([(
-                    LABEL_MANAGED.to_owned(),
-                    "true".to_owned(),
-                )])),
-                ..Default::default()
-            };
-            self.docker
-                .create_network(request)
-                .await
-                .map_err(engine_error)?;
-        }
-
-        let network = self
-            .docker
-            .inspect_network(name, None)
-            .await
-            .map_err(engine_error)?;
-        Ok(network
-            .ipam
-            .and_then(|ipam| ipam.config)
-            .and_then(|configs| configs.into_iter().find_map(|config| config.gateway)))
     }
 
     pub async fn image_exists(&self, image: &str) -> Result<bool> {
@@ -193,11 +315,84 @@ impl Engine {
         let options = CreateContainerOptionsBuilder::new()
             .name(&spec.container)
             .build();
-        self.docker
+        let created = self
+            .docker
             .create_container(Some(options), sandbox_body(spec))
             .await
             .map_err(engine_error)?;
-        self.start(&spec.container).await
+        if let Err(error) = self.start(&created.id).await {
+            let _ = self.remove(&created.id).await;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Resolve a stored name to a Docker ID before acting. A name may have
+    /// been reused by another host workload since the sandbox was created.
+    pub async fn managed_id(
+        &self,
+        name: &str,
+        sandbox: &str,
+        client: &str,
+    ) -> Result<Option<String>> {
+        let info = match self.docker.inspect_container(name, None).await {
+            Ok(info) => info,
+            Err(DockerError::DockerResponseServerError {
+                status_code: 404, ..
+            }) => return Ok(None),
+            Err(e) => return Err(engine_error(e)),
+        };
+        let labels = info.config.and_then(|c| c.labels).unwrap_or_default();
+        if !owned_by(&labels, sandbox, client) {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "Container does not belong to this sandbox",
+            ));
+        }
+        info.id
+            .map(Some)
+            .ok_or_else(|| ApiError::internal("Missing Docker container ID"))
+    }
+
+    /// Only this short-lived helper sees the host root. It does not inherit
+    /// the worker's entrypoint, tokens, network or Docker socket.
+    pub async fn storage(&self, image: &str, root: &str, action: StorageAction<'_>) -> Result<()> {
+        let body = storage_body(image, root, &action)?;
+        let helper = self
+            .docker
+            .create_container(None, body)
+            .await
+            .map_err(engine_error)?;
+        let result = async {
+            if let StorageAction::Publish(archive) = action {
+                let options = UploadToContainerOptionsBuilder::new().path("/tmp").build();
+                self.docker
+                    .upload_to_container(&helper.id, Some(options), body_full(archive.into()))
+                    .await
+                    .map_err(engine_error)?;
+            }
+            self.start(&helper.id).await?;
+            match self.docker.wait_container(&helper.id, None).next().await {
+                Some(Ok(exit)) if exit.status_code == 0 => Ok(()),
+                Some(Err(DockerError::DockerContainerWaitError { code, .. })) => {
+                    eprintln!("Sandbox storage helper failed, exit {code}");
+                    Err(ApiError::unavailable(
+                        "Sandbox storage check failed. Check host directory ownership, permissions and sandbox marker",
+                    ))
+                }
+                Some(Err(e)) => Err(engine_error(e)),
+                _ => Err(ApiError::unavailable("Sandbox storage helper did not complete")),
+            }
+        }
+        .await;
+        if let Err(e) = self.remove(&helper.id).await {
+            eprintln!(
+                "Could not remove sandbox storage helper {}: {}",
+                helper.id,
+                e.message()
+            );
+        }
+        result
     }
 
     pub async fn start(&self, container: &str) -> Result<()> {
@@ -264,19 +459,11 @@ pub struct Bootstrap<'a> {
     pub image: &'a str,
     /// Directory with the sandbox image Dockerfile, used when the image is missing.
     pub image_context: Option<&'a Path>,
-    pub network: Option<&'a str>,
 }
 
-/// Waits for the engine, creates the sandbox network and builds the sandbox
-/// image if it is missing. Returns the network gateway address, through which
-/// sandboxes reach a manager running next to the engine.
-pub async fn bootstrap(settings: Bootstrap<'_>) -> Result<Option<String>> {
-    let engine = Engine::connect_when_ready(60).await?;
-
-    let gateway = match settings.network {
-        Some(network) => engine.ensure_network(network).await?,
-        None => None,
-    };
+/// Builds the sandbox image on the host if missing.
+pub async fn bootstrap(settings: Bootstrap<'_>) -> Result<()> {
+    let engine = Engine::connect().await?;
 
     if !engine.image_exists(settings.image).await? {
         let Some(context) = settings.image_context else {
@@ -284,7 +471,7 @@ pub async fn bootstrap(settings: Bootstrap<'_>) -> Result<Option<String>> {
                 "Sandbox image {} is missing and OSB_SANDBOX_IMAGE_CONTEXT is not set",
                 settings.image
             );
-            return Ok(gateway);
+            return Ok(());
         };
         eprintln!(
             "Building sandbox image {} (first start only)...",
@@ -292,7 +479,7 @@ pub async fn bootstrap(settings: Bootstrap<'_>) -> Result<Option<String>> {
         );
         engine.build_image(settings.image, context).await?;
     }
-    Ok(gateway)
+    Ok(())
 }
 
 /// Packs a build context directory into an uncompressed tar archive.
@@ -308,34 +495,52 @@ fn pack_context(directory: &Path) -> Result<Vec<u8>> {
         })
 }
 
-fn bind(source: PathBuf, target: &str) -> Mount {
+fn bind(source: String, target: &str) -> Mount {
     Mount {
         typ: Some(MountType::BIND),
-        source: Some(source.display().to_string()),
+        source: Some(source),
+        bind_options: Some(MountBindOptions {
+            non_recursive: Some(true),
+            ..Default::default()
+        }),
         target: Some(target.to_owned()),
         read_only: Some(false),
         ..Default::default()
     }
 }
 
+fn manager_id() -> Result<String> {
+    std::env::var("HOSTNAME")
+        .ok()
+        .filter(|v| matches!(v.len(), 12 | 64) && v.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| ApiError::unavailable("Keep the default Docker hostname on OSB Manager"))
+}
+
+fn sandbox_labels(id: &str, client: &str) -> HashMap<String, String> {
+    HashMap::from([
+        (LABEL_MANAGED.into(), "true".into()),
+        (LABEL_SANDBOX.into(), id.into()),
+        (LABEL_CLIENT.into(), client.into()),
+    ])
+}
+
 /// Container settings: unprivileged user, all capabilities dropped, no new
 /// privileges, resource limits, no published ports and no Docker socket.
 fn sandbox_body(spec: &SandboxSpec) -> ContainerCreateBody {
-    let labels = HashMap::from([
-        (LABEL_MANAGED.to_owned(), "true".to_owned()),
-        (LABEL_SANDBOX.to_owned(), spec.id.clone()),
-        (LABEL_CLIENT.to_owned(), spec.client_id.clone()),
-    ]);
+    let directory = format!("{}/{}", spec.root, spec.id);
+    let mut shared = bind(
+        format!("{}/config", spec.root),
+        &format!("{}/.config/opencode", spec.home),
+    );
+    shared.read_only = Some(true);
+    let labels = sandbox_labels(&spec.id, &spec.client_id);
 
     let host_config = HostConfig {
         mounts: Some(vec![
-            bind(spec.directory.join("workspace"), "/workspace"),
+            bind(format!("{directory}/workspace"), "/workspace"),
+            shared,
             bind(
-                spec.directory.join("config"),
-                &format!("{}/.config/opencode", spec.home),
-            ),
-            bind(
-                spec.directory.join("data"),
+                format!("{directory}/data"),
                 &format!("{}/.local/share/opencode", spec.home),
             ),
         ]),
@@ -403,12 +608,51 @@ mod tests {
             container: "osb-sandbox-2f1d1e0a-7c9b-4a43-a7f4-0e8b8c6d5a10".into(),
             client_id: "client".into(),
             image: "osb-opencode-sandbox:2.6.7".into(),
-            directory: PathBuf::from("/sandbox/2f1d1e0a-7c9b-4a43-a7f4-0e8b8c6d5a10"),
+            root: "/sandbox".into(),
             home: "/home/node".into(),
             env: vec!["OSB_WORKSPACE=/workspace".into()],
             extra_hosts: vec![],
             network: Some("osb-sandboxes".into()),
         }
+    }
+
+    #[test]
+    fn host_paths_and_management_labels_are_checked() {
+        assert_eq!(host_directory("/srv/osb/").unwrap(), "/srv/osb");
+        for path in [
+            "",
+            "/",
+            "../host",
+            "/var/lib/docker",
+            "/etc/osb",
+            "/a/../b",
+            "//bad",
+            "/run/docker.sock",
+        ] {
+            assert!(host_directory(path).is_err(), "{path}");
+        }
+        let labels = sandbox_labels("worker", "client");
+        assert!(owned_by(&labels, "worker", "client"));
+        assert!(!owned_by(&labels, "worker", "other"));
+        assert!(!owned_by(&HashMap::new(), "worker", "client"));
+    }
+
+    #[test]
+    fn storage_helper_is_networkless_and_restricted_to_host_root() {
+        let helper =
+            storage_body("worker", "/srv/osb", &StorageAction::Create(&spec().id)).unwrap();
+        let host = helper.host_config.unwrap();
+        assert_eq!(helper.env, None);
+        assert_eq!(host.network_mode.as_deref(), Some("none"));
+        assert_eq!(host.privileged, None);
+        let mounts = host.mounts.unwrap();
+        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts[0].source.as_deref(), Some("/srv/osb"));
+        assert_eq!(
+            mounts[0].bind_options.as_ref().unwrap().non_recursive,
+            Some(true)
+        );
+        assert!(storage_body("worker", "/srv/osb", &StorageAction::Remove("../config")).is_err());
     }
 
     #[test]
@@ -439,9 +683,10 @@ mod tests {
             .collect();
 
         assert_eq!(mounts.len(), 3);
-        assert!(sources
-            .iter()
-            .all(|source| source.starts_with("/sandbox/2f1d1e0a")));
+        assert_eq!(sources[1], "/sandbox/config");
+        assert_eq!(mounts[1].read_only, Some(true));
+        assert!(sources[0].starts_with("/sandbox/2f1d1e0a"));
+        assert!(sources[2].starts_with("/sandbox/2f1d1e0a"));
         assert!(!sources.iter().any(|source| source.contains("docker.sock")));
     }
 }

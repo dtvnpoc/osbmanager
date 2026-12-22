@@ -28,25 +28,30 @@ async fn main() -> Result<(), BoxError> {
         std::fs::set_permissions(&data_dir, std::fs::Permissions::from_mode(0o700))?;
     }
 
-    let mut config = AppConfig {
-        sandbox_manager_url: env::var("OSB_SANDBOX_MANAGER_URL")
-            .unwrap_or_else(|_| public_url.clone()),
+    let config = AppConfig {
+        sandbox_manager_url: parse_origin(&env_or(
+            "OSB_SANDBOX_MANAGER_URL",
+            "http://osb-manager:8080",
+        ))?,
         public_url,
-        sandbox_root: PathBuf::from(env_or("OSB_SANDBOX_ROOT", "/sandbox")),
-        sandbox_image: env_or("OSB_SANDBOX_IMAGE", "osb-opencode-sandbox:2.6.7-osb0.2.0"),
+        sandbox_root: docker::host_directory(&env_or("OSB_SANDBOX_DIR", "/sandbox"))?,
+        sandbox_image: env_or(
+            "OSB_SANDBOX_IMAGE",
+            "osb-opencode-sandbox:2.6.7-osb0.2.0-host1",
+        ),
         sandbox_add_host: env_opt("OSB_SANDBOX_ADD_HOST"),
         sandbox_network: env_opt("OSB_SANDBOX_NETWORK"),
         docker_enabled: env::var("OSB_DOCKER_ENABLED").as_deref() == Ok("1"),
     };
-    if config.docker_enabled {
-        prepare_docker(&mut config).await;
-    }
     let state = AppState::open(
         &data_dir.join("manager.duckdb"),
         env_opt("OSB_ADMIN_EMAIL"),
         env_opt("OSB_ADMIN_PASSWORD"),
         config,
     )?;
+    if state.config.docker_enabled {
+        prepare_docker(&state).await;
+    }
 
     let spa = ServeDir::new(&ui_dir).not_found_service(ServeFile::new(ui_dir.join("index.html")));
     let app = routes::router()
@@ -72,25 +77,21 @@ fn env_opt(name: &str) -> Option<String> {
     env::var(name).ok().filter(|value| !value.is_empty())
 }
 
-/// Prepares the sandbox network and image through the Docker Engine API.
+/// Prepare the worker image and reattach after a Compose recreation.
 /// Failures are logged and leave sandboxes unavailable; the rest of the
 /// manager keeps working.
-async fn prepare_docker(config: &mut AppConfig) {
+async fn prepare_docker(state: &AppState) {
     let image_context = env_opt("OSB_SANDBOX_IMAGE_CONTEXT").map(PathBuf::from);
     let result = docker::bootstrap(docker::Bootstrap {
-        image: &config.sandbox_image,
+        image: &state.config.sandbox_image,
         image_context: image_context.as_deref(),
-        network: config.sandbox_network.as_deref(),
     })
     .await;
 
-    match result {
-        Ok(Some(gateway)) if config.sandbox_add_host.is_none() => {
-            // Sandboxes reach the manager through the network gateway.
-            config.sandbox_add_host = Some(format!("osb-manager:{gateway}"));
-        }
-        Ok(_) => {}
-        Err(error) => eprintln!("Docker engine setup failed: {}", error.message()),
+    if let Err(error) = result {
+        eprintln!("Docker engine setup failed: {}", error.message());
+    } else if let Err(error) = osbmanager::sandbox::reconnect(state).await {
+        eprintln!("Sandbox setup failed: {}", error.message());
     }
 }
 

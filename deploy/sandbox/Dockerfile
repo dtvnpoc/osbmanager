@@ -1,4 +1,4 @@
-# Sandbox worker image. Built by the manager container's own Docker engine
+# Sandbox worker image. Built by the host Docker Engine
 # from /app/sandbox-image, which contains this file, entrypoint.sh, and a
 # production copy of osbplugin.
 

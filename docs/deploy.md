@@ -1,17 +1,16 @@
 # Deploying OSB Manager
 
-OSB Manager runs as a single container: the Rust server, the web UI and a
-private Docker engine for sandbox workspaces. OpenCode clients connect to it
-over HTTPS, so the only thing it needs from the network is one public HTTPS
-origin.
+OSB Manager runs the Rust server and web UI in one container. It uses the
+host Docker Engine for workers. External OpenCode clients use the public HTTPS
+origin. Sandboxes use Docker DNS and never need the public route to connect.
 
 ## Requirements
 
 - A Linux host (VM or bare metal) with Docker Engine 24+ and the Compose
   plugin. amd64 and arm64 images are published.
-- The container must run **privileged**: it starts its own `dockerd` for
-  sandboxes. Use a host you dedicate to this; the container is not a
-  multi-tenant boundary.
+- Use a dedicated Linux Docker host with `/var/run/docker.sock`. No privileged
+  flag, nested daemon, socket proxy or `/var/lib/docker` mount is needed. The
+  socket is still equivalent to root access on a typical Docker host.
 - 2 GB RAM for the manager, plus about 2 GB per running sandbox (each sandbox
   is limited to 2 GB, 2 CPUs and 512 processes). 20 GB disk or more; the
   sandbox image alone is about 1 GB.
@@ -19,8 +18,8 @@ origin.
   Cloudflare Tunnel or a reverse proxy. No inbound ports are needed on client
   machines.
 
-Docker Desktop on Windows or macOS also works for trying it out (the WSL 2
-backend on Windows). Rootless Docker and Podman cannot run the nested engine.
+Use a standard Linux Docker Engine with Linux bind mounts and UID ownership.
+The default setup assumes rootful Docker without user namespace remapping.
 
 ## 1. Get the compose file
 
@@ -33,17 +32,45 @@ chmod 600 .env
 
 ## 2. Configure `.env`
 
-| Variable             | Example                             | Notes                                                  |
-| -------------------- | ----------------------------------- | ------------------------------------------------------ |
-| `OSB_PUBLIC_URL`     | `https://osb.example.com`           | Required. Origin users and clients open                |
-| `OSB_ADMIN_EMAIL`    | `you@example.com`                   | Optional. Creates the admin on first start             |
-| `OSB_ADMIN_PASSWORD` | a long random password              | Optional. Remove it from `.env` after setup            |
-| `OSB_LISTEN`         | `127.0.0.1:8080`                    | Host address of the UI; keep it on loopback            |
-| `OSB_SECRET_KEY`     | 64 hex digits                       | Optional external key; see Backups                     |
-| `OSB_GITHUB_TOKEN`   | read-only GitHub token              | Optional for private skill repos and higher API limits |
+| Variable             | Example                   | Notes                                                                |
+| -------------------- | ------------------------- | -------------------------------------------------------------------- |
+| `OSB_PUBLIC_URL`     | `https://osb.example.com` | Required. Origin users and clients open                              |
+| `OSB_SANDBOX_DIR`    | `/sandbox`                | Dedicated absolute directory on the Docker host, not a manager mount |
+| `OSB_ADMIN_EMAIL`    | `you@example.com`         | Optional. Creates the admin on first start                           |
+| `OSB_ADMIN_PASSWORD` | a long random password    | Optional. Remove it from `.env` after setup                          |
+| `OSB_LISTEN`         | `127.0.0.1:8080`          | Host address of the UI; keep it on loopback                          |
+| `OSB_SECRET_KEY`     | 64 hex digits             | Optional external key; see Backups                                   |
+| `OSB_GITHUB_TOKEN`   | read-only GitHub token    | Optional for private skill repos and higher API limits               |
 
 Without `OSB_ADMIN_EMAIL`/`OSB_ADMIN_PASSWORD`, the manager prints a one-time
 setup code in its log and the browser asks for it.
+
+Create the matching directory on the Docker host first. Use a new, empty,
+root-owned directory, not a symlink or a directory shared with other services:
+
+```sh
+sudo install -d -m 0700 /sandbox  # or the exact OSB_SANDBOX_DIR you chose
+```
+
+The manager does not mount this directory. A networkless helper container
+creates and cleans the UUID folders and publishes the global config. Each
+worker gets just three bind mounts:
+
+| Host path under `OSB_SANDBOX_DIR` | Worker path                        | Access              |
+| --------------------------------- | ---------------------------------- | ------------------- |
+| `config/`                         | `/home/node/.config/opencode`      | Shared, read-only   |
+| `<uuid>/workspace/`               | `/workspace`                       | Private, read/write |
+| `<uuid>/data/`                    | `/home/node/.local/share/opencode` | Private, read/write |
+
+Edit the shared configuration through **Settings**, not on disk. The next
+publish removes files that are not in the revision. Secrets written inline
+are readable by all workers. Each worker has its own credential database,
+but receives the logins you share through OSB. Treat backups as sensitive.
+
+Compose gives each worker its own bridge with the manager, which is reachable
+at `http://osb-manager:8080`. Leave the manager's Docker-assigned hostname
+unchanged. Workers retain outbound internet access for model APIs. The public
+URL and Cloudflare Tunnel are only for browsers and external clients.
 
 ## 3. Start it
 
@@ -65,9 +92,9 @@ docker compose logs -f osbmanager
 The first start takes a few minutes. Wait for these lines:
 
 ```
-Building sandbox image osb-opencode-sandbox:2.6.7-osb0.2.0 (first start only)...
-Manager listening on http://0.0.0.0:8080
 First-start setup code: ...        (only without OSB_ADMIN_*)
+Building sandbox image osb-opencode-sandbox:2.6.7-osb0.2.0-host1 (first start only)...
+Manager listening on http://0.0.0.0:8080
 ```
 
 Check it locally with `curl http://127.0.0.1:8080/health`, which prints `ok`.
@@ -134,15 +161,26 @@ example to `1h`).
 
 ## Updating
 
+**Migrating from Docker-in-Docker:** Back up the old Compose file, `.env`,
+and all three old volumes before changing the deployment. Export workspaces
+and settings you need while the old engine is still running. Its containers
+and named sandbox volume do not automatically migrate to the host engine.
+Create fresh host sandboxes and restore the needed workspace files into the
+new UUID directories while those workers are stopped. Legacy records are not
+targets for host directory deletion. Never point the host daemon at the old
+engine volume. Keep `osbmanager_osb-data` and the original encryption key.
+Do not run `docker compose down -v`.
+
+For subsequent updates with the host deployment:
+
 ```sh
 docker compose pull
 docker compose up -d
 ```
 
-Data, sandboxes and the engine's image cache live in volumes and survive
-updates. A new manager version builds a new sandbox image tag on first start
-when the bundled OpenCode version changes. Existing sandboxes keep running on
-the image they were created with until you recreate them.
+Keep `OSB_SANDBOX_DIR` and the network prefix stable. Workers survive manager
+updates and keep their original image. The manager reattaches to their bridges
+on startup. Stopping or removing the manager alone does not stop workers.
 
 ## Backups
 
@@ -152,33 +190,36 @@ set `OSB_SECRET_KEY` (64 hex digits) separately. In that case, back up the
 external key separately and restore it before starting the manager. Do not
 change the key on an existing installation without migrating its data.
 
-| Volume                     | Contents                                         |
-| -------------------------- | ------------------------------------------------ |
-| `osbmanager_osb-data`      | DuckDB database: admin, clients, settings        |
-| `osbmanager_osb-sandboxes` | Sandbox workspaces, OpenCode config and sessions |
-| `osbmanager_osb-docker`    | Engine state and images (rebuildable)            |
+| Storage                | Contents                                                      |
+| ---------------------- | ------------------------------------------------------------- |
+| `osbmanager_osb-data`  | DuckDB database: admin, clients, settings                     |
+| Host `OSB_SANDBOX_DIR` | Shared configuration, individual workspaces and OpenCode data |
 
-Stop the container for a consistent copy:
+Stop all sandbox workers in the dashboard first, then stop the manager for a
+consistent copy. Replace `/sandbox` below if you chose another host path.
 
 ```sh
 docker compose stop
 docker run --rm -v osbmanager_osb-data:/data -v "$PWD":/backup alpine \
   tar czf /backup/osb-data-$(date +%F).tgz -C /data .
-docker run --rm -v osbmanager_osb-sandboxes:/sandbox -v "$PWD":/backup alpine \
-  tar czf /backup/osb-sandboxes-$(date +%F).tgz -C /sandbox .
+sudo tar czf "$PWD/osb-sandboxes-$(date +%F).tgz" -C /sandbox .
 docker compose start
 ```
 
+Start the workers again in the dashboard. File backups do not include Docker
+container metadata or replace the host engine's disaster recovery plan.
+
 ## Troubleshooting
 
-| Symptom                                      | Check                                                                                                                                                                           |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `dockerd exited` in the log                  | The container is not privileged, or the host kernel lacks overlayfs/iptables. Run with `privileged: true`.                                                                      |
-| Sandboxes show `unavailable`                 | `docker compose logs osbmanager \| grep -i docker` for engine setup errors.                                                                                                     |
-| Sandbox stays offline                        | The first sandbox waits for the image build to finish. Then look for errors from the sandbox's container in the manager log and in `/var/log/dockerd.log` inside the container. |
-| Device link opens the wrong host             | `OSB_PUBLIC_URL` must be the exact public origin, without a path.                                                                                                               |
-| Client says `Use HTTPS for a remote manager` | Serve the manager over HTTPS (step 4).                                                                                                                                          |
-| WebSocket drops every minute                 | Raise the reverse proxy's read timeout.                                                                                                                                         |
+| Symptom                                      | Check                                                                                                                                   |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Docker socket unavailable                    | Check `docker info` and that `/var/run/docker.sock` exists and is accessible.                                                           |
+| Sandbox storage check failed                 | Check that the host directory exists, is owned by root and is not group/world writable. Do not reuse an unmanaged `config/`.            |
+| Sandboxes show `unavailable`                 | `docker compose logs osbmanager \| grep -i docker` for engine setup errors.                                                             |
+| Sandbox stays offline                        | Run `docker logs osb-sandbox-<uuid>` and `docker network inspect osb-sandboxes-<uuid>`. Both the worker and manager should be attached. |
+| Device link opens the wrong host             | `OSB_PUBLIC_URL` must be the exact public origin, without a path.                                                                       |
+| Client says `Use HTTPS for a remote manager` | Serve the manager over HTTPS (step 4).                                                                                                  |
+| WebSocket drops every minute                 | Raise the reverse proxy's read timeout.                                                                                                 |
 
 ## Building the image yourself
 

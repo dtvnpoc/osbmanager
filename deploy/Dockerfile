@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 #
-# OSB Manager in one container: Rust server, web UI, and its own Docker engine
-# for sandbox workspaces. Build context: repository root.
+# OSB Manager: Rust server, web UI and the sandbox image build context.
+# The host Docker Engine runs sandboxes. Build context: repository root.
 #
 #   docker build -f deploy/Dockerfile -t osbmanager .
 #
@@ -23,7 +23,7 @@ RUN npm ci
 COPY ui/ ./
 RUN npm run build
 
-# Built on the same Alpine release as docker:29-dind so the dynamically linked
+# Built on the same Alpine release as the runtime so the dynamically linked
 # binary finds a matching musl and libstdc++ (used by the bundled DuckDB).
 FROM rust:1-alpine3.25 AS server
 RUN apk add --no-cache build-base
@@ -56,38 +56,30 @@ COPY --from=osbplugin src ./src
 COPY --from=osbplugin bin ./bin
 RUN rm -f src/*.test.ts
 
-FROM docker:29-dind
+FROM alpine:3.25
 LABEL org.opencontainers.image.title="OSB Manager" \
-      org.opencontainers.image.description="Control plane for OpenCode V2 with a private Docker engine for sandboxes" \
+      org.opencontainers.image.description="Control plane for OpenCode V2 with host Docker sandboxes" \
       org.opencontainers.image.source="https://github.com/dtvnpoc/osbmanager"
-RUN apk add --no-cache ca-certificates tini libstdc++ libgcc \
-    # The manager uses the Engine API over the socket; no docker CLI needed.
-    && rm -rf /usr/local/bin/docker /usr/local/bin/docker-compose \
-        /usr/local/libexec/docker/cli-plugins
+RUN apk add --no-cache ca-certificates tini libstdc++ libgcc
 
 COPY --from=server /usr/local/bin/osbmanager /usr/local/bin/osbmanager
 COPY --from=ui /src/ui/dist /app/ui
 
-# Build context for the sandbox image. The manager streams it to its engine
+# Build context for the sandbox image. The manager streams it to the host engine
 # on first start.
 COPY deploy/sandbox /app/sandbox-image
 COPY --from=plugin /opt/osbplugin /app/sandbox-image/osbplugin
 
-COPY deploy/start.sh /usr/local/bin/osb-start
-RUN chmod 0755 /usr/local/bin/osb-start
-
 ENV OSB_BIND=0.0.0.0:8080 \
     OSB_DATA_DIR=/data \
     OSB_UI_DIR=/app/ui \
-    OSB_SANDBOX_ROOT=/sandbox \
-    OSB_DOCKER_ENABLED=1 \
-    OSB_SANDBOX_IMAGE=osb-opencode-sandbox:2.6.7-osb0.2.0 \
+    OSB_SANDBOX_IMAGE=osb-opencode-sandbox:2.6.7-osb0.2.0-host1 \
     OSB_SANDBOX_IMAGE_CONTEXT=/app/sandbox-image \
     OSB_SANDBOX_NETWORK=osb-sandboxes \
     OSB_SANDBOX_MANAGER_URL=http://osb-manager:8080 \
-    DOCKER_HOST=unix:///run/osb/docker.sock
+    DOCKER_HOST=unix:///var/run/docker.sock
 
-VOLUME ["/data", "/sandbox", "/var/lib/docker"]
+VOLUME ["/data"]
 EXPOSE 8080
 
-ENTRYPOINT ["/sbin/tini", "--", "osb-start"]
+ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/osbmanager"]

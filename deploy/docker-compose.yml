@@ -1,7 +1,7 @@
-# OSB Manager: one container runs the server, the web UI, and a private Docker
-# engine for sandbox workspaces.
+# OSB Manager uses the host Docker Engine for sandbox workspaces.
 #
 #   cp .env.example .env        # set OSB_PUBLIC_URL (and optionally the admin)
+#   sudo install -d -m 0700 /sandbox  # or the host path in OSB_SANDBOX_DIR
 #   docker compose up -d
 #
 # The prebuilt image comes from GitHub Container Registry. To build it from
@@ -10,8 +10,7 @@
 # The UI is published on loopback only. Put an HTTPS reverse proxy or a
 # Cloudflare Tunnel in front of it and set OSB_PUBLIC_URL to that origin.
 #
-# The container is privileged so it can run its own Docker engine. Treat it as
-# trusted infrastructure on a dedicated host.
+# The socket grants host-level control. Use a dedicated, trusted Docker host.
 
 name: osbmanager
 
@@ -21,22 +20,29 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
-    privileged: true
+    security_opt:
+      - no-new-privileges:true
     environment:
       OSB_PUBLIC_URL: ${OSB_PUBLIC_URL:?set OSB_PUBLIC_URL}
+      DOCKER_HOST: unix:///var/run/docker.sock
+      OSB_DOCKER_ENABLED: '1'
+      OSB_SANDBOX_DIR: ${OSB_SANDBOX_DIR:-/sandbox}
+      OSB_SANDBOX_MANAGER_URL: http://osb-manager:8080
+      OSB_SANDBOX_NETWORK: osb-sandboxes
       OSB_ADMIN_EMAIL: ${OSB_ADMIN_EMAIL:-}
       OSB_ADMIN_PASSWORD: ${OSB_ADMIN_PASSWORD:-}
       OSB_SECRET_KEY: ${OSB_SECRET_KEY:-}
       OSB_GITHUB_TOKEN: ${OSB_GITHUB_TOKEN:-}
     volumes:
       - osb-data:/data
-      - osb-sandboxes:/sandbox
-      - osb-docker:/var/lib/docker
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+        bind:
+          create_host_path: false
     ports:
       - '${OSB_LISTEN:-127.0.0.1:8080}:8080'
     restart: unless-stopped
 
 volumes:
   osb-data:
-  osb-sandboxes:
-  osb-docker:

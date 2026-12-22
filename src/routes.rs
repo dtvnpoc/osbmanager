@@ -432,6 +432,10 @@ async fn run_client_socket(
     );
 
     let mut current_revision = -1;
+    let Ok(shared_config) = crate::sandbox::shared_client(&state, &client_id) else {
+        state.bridge.unregister(&client_id, &generation);
+        return;
+    };
     let mut heartbeat = time::interval(Duration::from_secs(15));
     let mut last_seen = Instant::now();
 
@@ -456,8 +460,39 @@ async fn run_client_socket(
                     }
                     let settings = settings_rx.borrow_and_update().clone();
                     current_revision = settings.revision;
-                    if send_json(&mut socket, settings.websocket_frame(capabilities.auth)).await.is_err() {
+                    let mut frame = settings.websocket_frame(capabilities.auth);
+                    if shared_config {
+                        match crate::sandbox::publish(&state).await {
+                            Ok(revision) if revision != current_revision => continue,
+                            Ok(_) => {},
+                            Err(error) => {
+                                eprintln!("Could not update sandbox config: {}", error.message());
+                                let _ = state.record_settings_result(
+                                    &client_id, &generation, current_revision,
+                                    Some("Shared config update failed; check the manager log and retry sync"),
+                                    vec![],
+                                );
+                                continue;
+                            }
+                        }
+                        // Files are already present via the read-only bind. The
+                        // plugin still applies logins in this worker's own DB.
+                        frame["files"] = json!([]);
+                        frame["patterns"] = json!([]);
+                        frame["force"] = json!([]);
+                    }
+                    if send_json(&mut socket, frame).await.is_err() {
                         break;
+                    }
+                    if shared_config {
+                        // The socket must keep processing inbound RPC replies.
+                        let bridge = state.bridge.clone();
+                        let id = client_id.clone();
+                        tokio::spawn(async move {
+                            if let Err(e) = bridge.call(&id, "config.reload".into(), json!({})).await {
+                                eprintln!("Sandbox {id} reload: {}", e.message());
+                            }
+                        });
                     }
                 }
                 outbound = outbound_rx.recv() => {

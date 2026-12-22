@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS sandboxes (
     state TEXT NOT NULL,
     created_at BIGINT NOT NULL
 );
+ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS host_root TEXT;
 "#;
 
 #[derive(Clone)]

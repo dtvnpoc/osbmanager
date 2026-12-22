@@ -257,6 +257,39 @@ fn frame(rev: &Revision, logins: &Logins, force: Vec<FileStamp>) -> Result<Setti
 }
 
 impl AppState {
+    /// Stage only file data, never the credential list. Archive names are
+    /// generated here; user paths are passed as data instead of tar paths.
+    pub(crate) fn sandbox_archive(&self) -> Result<(i64, Vec<u8>)> {
+        let current = {
+            let conn = self.db.lock()?;
+            head(&conn)?
+        };
+        current.manifest.validate()?;
+        let mut archive = tar::Builder::new(Vec::new());
+        let mut paths = vec![];
+        let mut append = |name: &str, bytes: &[u8]| {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o600);
+            header.set_cksum();
+            archive
+                .append_data(&mut header, name, bytes)
+                .map_err(|_| ApiError::internal("Could not stage sandbox settings"))
+        };
+        for (path, file, _) in current.manifest.entries() {
+            append(
+                &format!("blob-{}", paths.len()),
+                &self.sync.vault.read(&file.sha256)?,
+            )?;
+            paths.push(path);
+        }
+        append("paths.json", &encode(&paths)?)?;
+        let bytes = archive
+            .into_inner()
+            .map_err(|_| ApiError::internal("Could not finish sandbox settings"))?;
+        Ok((current.revision, bytes))
+    }
+
     pub fn push_sync(&self, id: &str, force: Vec<FileStamp>, base: Option<i64>) -> Result<()> {
         let conn = self.db.lock()?;
         let current = head(&conn)?;
@@ -297,6 +330,15 @@ impl AppState {
             .sync
             .persist(&mut conn, &prev.manifest, next, &logins)?;
         self.bridge.publish_settings(&settings);
+        drop(conn);
+        if self.config.docker_enabled {
+            let state = self.clone();
+            tokio::spawn(async move {
+                if let Err(e) = crate::sandbox::publish_if_needed(&state).await {
+                    eprintln!("Shared sandbox settings update failed: {}", e.message());
+                }
+            });
+        }
         Ok(Json(dashboard))
     }
 }

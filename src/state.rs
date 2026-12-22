@@ -11,19 +11,20 @@ use duckdb::{params, OptionalExt};
 use serde::Serialize;
 use std::{
     collections::VecDeque,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Mutex},
 };
 
 #[derive(Clone)]
 pub struct AppConfig {
     pub public_url: String,
-    pub sandbox_root: PathBuf,
+    /// Absolute path on the Linux Docker host, not the manager's filesystem.
+    pub sandbox_root: String,
     pub sandbox_manager_url: String,
     pub sandbox_image: String,
-    /// Optional `host:ip` entry so nested sandbox containers can resolve the manager.
+    /// Optional `host:ip` entry for sandbox containers.
     pub sandbox_add_host: Option<String>,
-    /// Docker network sandboxes join. `None` uses the engine default bridge.
+    /// Prefix of the per-sandbox bridges. `None` uses the engine default bridge.
     pub sandbox_network: Option<String>,
     pub docker_enabled: bool,
 }
@@ -52,6 +53,7 @@ pub struct AppState {
     setup_code_hash: Arc<Mutex<Option<String>>>,
     login_attempts: Arc<Mutex<VecDeque<i64>>>,
     pub sandbox_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) sandbox_revision: Arc<tokio::sync::Mutex<Option<i64>>>,
 }
 
 impl AppState {
@@ -95,6 +97,7 @@ impl AppState {
             setup_code_hash: Arc::new(Mutex::new(setup_code_hash)),
             login_attempts: Arc::default(),
             sandbox_lock: Arc::default(),
+            sandbox_revision: Arc::default(),
         })
     }
 

@@ -1,6 +1,6 @@
 use crate::{
     auth,
-    docker::{Engine, SandboxSpec},
+    docker::{Engine, SandboxSpec, StorageAction},
     state::AppState,
     ApiError, Result,
 };
@@ -12,10 +12,76 @@ use axum::{
 };
 use duckdb::{params, OptionalExt};
 use serde::{Deserialize, Serialize};
-use std::path::{Path as FsPath, PathBuf};
 
-const MARKER_FILE: &str = ".osb-sandbox";
 const CONTAINER_HOME: &str = "/home/node";
+
+/// Reattach after the manager is replaced. Worker containers and their
+/// individual bridges outlive the Compose service.
+pub async fn reconnect(state: &AppState) -> Result<()> {
+    let rows = stored_sandboxes(state)?;
+    let engine = engine(state).await?;
+    for row in rows.iter().filter(|r| r.host_root.is_some()) {
+        row.check_root(state)?;
+        if let Some(network) = network_name(state, &row.id) {
+            if let Err(e) = engine.attach(&network, &row.id, row.client()?).await {
+                eprintln!("Could not reattach sandbox {}: {}", row.id, e.message());
+            }
+        }
+    }
+    publish_if_needed(state).await
+}
+
+pub(crate) fn shared_client(state: &AppState, id: &str) -> Result<bool> {
+    let conn = state.db.lock()?;
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sandboxes WHERE client_id=?1 AND host_root IS NOT NULL)",
+        [id],
+        |r| r.get(0),
+    )?)
+}
+
+pub(crate) async fn publish_if_needed(state: &AppState) -> Result<()> {
+    if stored_sandboxes(state)?
+        .iter()
+        .any(|s| s.host_root.is_some())
+    {
+        publish(state).await?;
+    }
+    Ok(())
+}
+
+/// All workers share a single, read-only mount. Serialize changes and check
+/// the head under the lock so late notifications cannot roll it back.
+pub(crate) async fn publish(state: &AppState) -> Result<i64> {
+    let mut published = state.sandbox_revision.lock().await;
+    let current = {
+        let conn = state.db.lock()?;
+        crate::sync::head_number(&conn)?
+    };
+    if *published == Some(current) {
+        return Ok(current);
+    }
+    for row in stored_sandboxes(state)?
+        .iter()
+        .filter(|r| r.host_root.is_some())
+    {
+        row.check_root(state)?;
+    }
+    let source = state.clone();
+    let (revision, archive) = tokio::task::spawn_blocking(move || source.sandbox_archive())
+        .await
+        .map_err(|_| ApiError::internal("Could not stage settings"))??;
+    engine(state)
+        .await?
+        .storage(
+            &state.config.sandbox_image,
+            &state.config.sandbox_root,
+            StorageAction::Publish(archive),
+        )
+        .await?;
+    *published = Some(revision);
+    Ok(revision)
+}
 
 #[derive(Debug, Serialize)]
 pub struct SandboxSummary {
@@ -61,7 +127,7 @@ async fn list_sandboxes(
                     .unwrap_or_else(|| "missing".to_owned()),
             };
             SandboxSummary {
-                path: sandbox_dir(&state, &row.id).display().to_string(),
+                path: row.path(),
                 id: row.id,
                 name: row.name,
                 client_id: row.client_id,
@@ -83,39 +149,54 @@ async fn create_sandbox(
     let _guard = state.sandbox_lock.lock().await;
 
     let id = uuid::Uuid::new_v4().to_string();
-    let dir = sandbox_dir(&state, &id);
-    create_sandbox_dirs(&dir, &id).await?;
-
-    let (client_id, token) = match state.provision_client(&format!("sandbox: {name}"), "/workspace")
-    {
-        Ok(client) => client,
-        Err(error) => {
-            let _ = remove_sandbox_dir(&state, &id).await;
-            return Err(error);
-        }
-    };
-
+    publish(&state).await?;
+    let root = &state.config.sandbox_root;
+    let image = &state.config.sandbox_image;
+    let (client_id, token) = state.provision_client(&format!("sandbox: {name}"), "/workspace")?;
     let container = container_name(&id);
-    let spec = sandbox_spec(&state, &id, &container, &client_id, &token, &dir);
-
-    if let Err(error) = engine.create_sandbox(&spec).await {
-        let _ = engine.remove(&container).await;
+    let spec = sandbox_spec(&state, &id, &container, &client_id, &token);
+    // Persist the sandbox identity before the worker can open its socket.
+    let mut created = false;
+    let result: Result<()> = async {
+        engine
+            .storage(image, root, StorageAction::Create(&id))
+            .await?;
+        created = true;
+        if let Some(network) = &spec.network {
+            engine.attach(network, &id, &client_id).await?;
+        }
+        {
+            let conn = state.db.lock()?;
+            conn.execute(
+                "INSERT INTO sandboxes
+                 (id, name, client_id, container_name, state, created_at, host_root)
+                 VALUES (?1, ?2, ?3, ?4, 'active', ?5, ?6)",
+                params![id, name, client_id, container, auth::now(), root],
+            )?;
+        }
+        engine.create_sandbox(&spec).await?;
+        Ok(())
+    }
+    .await;
+    if let Err(error) = result {
         let _ = state.revoke_client(&client_id);
-        let _ = remove_sandbox_dir(&state, &id).await;
+        if created {
+            if let Some(network) = &spec.network {
+                let _ = engine.detach(network, &id, &client_id).await;
+            }
+            let _ = engine
+                .storage(image, root, StorageAction::Remove(&id))
+                .await;
+            state
+                .db
+                .lock()?
+                .execute("DELETE FROM sandboxes WHERE id=?1", [&id])?;
+        }
         return Err(error);
     }
 
-    {
-        let conn = state.db.lock()?;
-        conn.execute(
-            "INSERT INTO sandboxes (id, name, client_id, container_name, state, created_at)
-             VALUES (?1, ?2, ?3, ?4, 'active', ?5)",
-            params![id, name, client_id, container, auth::now()],
-        )?;
-    }
-
     Ok(Json(SandboxSummary {
-        path: dir.display().to_string(),
+        path: format!("{root}/{id}"),
         id,
         name,
         client_id: Some(client_id),
@@ -152,11 +233,23 @@ async fn change_state(
 ) -> Result<Json<SandboxSummary>> {
     state.authorize_admin(&headers)?;
     let engine = engine(&state).await?;
-    let row = find_sandbox(&state, &id)?;
     let _guard = state.sandbox_lock.lock().await;
+    let row = find_sandbox(&state, &id)?;
+    let client = row.client()?;
+    let container = engine
+        .managed_id(&row.container_name, &id, client)
+        .await?
+        .ok_or_else(|| ApiError::unavailable("Sandbox container missing"))?;
     match action {
-        Action::Start => engine.start(&row.container_name).await?,
-        Action::Stop => engine.stop(&row.container_name).await?,
+        Action::Start => {
+            row.check_root(&state)?;
+            publish(&state).await?;
+            if let Some(network) = network_name(&state, &id) {
+                engine.attach(&network, &id, client).await?;
+            }
+            engine.start(&container).await?
+        }
+        Action::Stop => engine.stop(&container).await?,
     }
     let status = engine
         .sandbox_states()
@@ -165,7 +258,7 @@ async fn change_state(
         .cloned()
         .unwrap_or_else(|| "missing".into());
     Ok(Json(SandboxSummary {
-        path: sandbox_dir(&state, &row.id).display().to_string(),
+        path: row.path(),
         id: row.id,
         name: row.name,
         client_id: row.client_id,
@@ -180,14 +273,24 @@ async fn delete_sandbox(
 ) -> Result<StatusCode> {
     state.authorize_admin(&headers)?;
     let engine = engine(&state).await?;
-    let row = find_sandbox(&state, &id)?;
     let _guard = state.sandbox_lock.lock().await;
-
-    engine.remove(&row.container_name).await?;
-    if let Some(client_id) = &row.client_id {
-        state.revoke_client(client_id)?;
+    let row = find_sandbox(&state, &id)?;
+    row.check_root(&state)?;
+    let client = row.client()?;
+    if let Some(container) = engine.managed_id(&row.container_name, &id, client).await? {
+        engine.remove(&container).await?;
     }
-    remove_sandbox_dir(&state, &row.id).await?;
+    state.revoke_client(client)?;
+    if let Some(network) = network_name(&state, &id) {
+        engine.detach(&network, &id, client).await?;
+    }
+    engine
+        .storage(
+            &state.config.sandbox_image,
+            &state.config.sandbox_root,
+            StorageAction::Remove(&id),
+        )
+        .await?;
 
     let conn = state.db.lock()?;
     conn.execute("DELETE FROM sandboxes WHERE id = ?1", [&row.id])?;
@@ -199,12 +302,37 @@ struct StoredSandbox {
     name: String,
     client_id: Option<String>,
     container_name: String,
+    host_root: Option<String>,
+}
+
+impl StoredSandbox {
+    fn path(&self) -> String {
+        format!(
+            "{}/{}",
+            self.host_root.as_deref().unwrap_or("/sandbox"),
+            self.id
+        )
+    }
+    fn client(&self) -> Result<&str> {
+        self.client_id
+            .as_deref()
+            .ok_or_else(|| ApiError::unavailable("Sandbox has no associated client"))
+    }
+    fn check_root(&self, state: &AppState) -> Result<()> {
+        if self.host_root.as_ref() != Some(&state.config.sandbox_root) {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "Sandbox belongs to another storage layout. Restore its original host directory or migrate it first",
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn stored_sandboxes(state: &AppState) -> Result<Vec<StoredSandbox>> {
     let conn = state.db.lock()?;
     let mut statement = conn.prepare(
-        "SELECT id, name, client_id, container_name FROM sandboxes ORDER BY created_at DESC",
+        "SELECT id, name, client_id, container_name,host_root FROM sandboxes ORDER BY created_at DESC",
     )?;
     let rows = statement.query_map([], |row| {
         Ok(StoredSandbox {
@@ -212,6 +340,7 @@ fn stored_sandboxes(state: &AppState) -> Result<Vec<StoredSandbox>> {
             name: row.get(1)?,
             client_id: row.get(2)?,
             container_name: row.get(3)?,
+            host_root: row.get(4)?,
         })
     })?;
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -221,7 +350,7 @@ fn find_sandbox(state: &AppState, id: &str) -> Result<StoredSandbox> {
     let id = validate_id(id)?;
     let conn = state.db.lock()?;
     conn.query_row(
-        "SELECT id, name, client_id, container_name FROM sandboxes WHERE id = ?1",
+        "SELECT id, name, client_id, container_name,host_root FROM sandboxes WHERE id = ?1",
         [id],
         |row| {
             Ok(StoredSandbox {
@@ -229,6 +358,7 @@ fn find_sandbox(state: &AppState, id: &str) -> Result<StoredSandbox> {
                 name: row.get(1)?,
                 client_id: row.get(2)?,
                 container_name: row.get(3)?,
+                host_root: row.get(4)?,
             })
         },
     )
@@ -261,7 +391,7 @@ fn validate_name(name: &str) -> Result<String> {
     }
 }
 
-fn validate_id(id: &str) -> Result<&str> {
+pub(crate) fn validate_id(id: &str) -> Result<&str> {
     uuid::Uuid::parse_str(id)
         .ok()
         .filter(|uuid| uuid.hyphenated().to_string() == id)
@@ -273,8 +403,12 @@ fn container_name(id: &str) -> String {
     format!("osb-sandbox-{id}")
 }
 
-fn sandbox_dir(state: &AppState, id: &str) -> PathBuf {
-    state.config.sandbox_root.join(id)
+fn network_name(state: &AppState, id: &str) -> Option<String> {
+    state
+        .config
+        .sandbox_network
+        .as_ref()
+        .map(|prefix| format!("{prefix}-{id}"))
 }
 
 fn sandbox_spec(
@@ -283,7 +417,6 @@ fn sandbox_spec(
     container: &str,
     client_id: &str,
     token: &str,
-    dir: &FsPath,
 ) -> SandboxSpec {
     let manager_url = &state.config.sandbox_manager_url;
     let mut env = vec![
@@ -302,74 +435,47 @@ fn sandbox_spec(
         container: container.to_owned(),
         client_id: client_id.to_owned(),
         image: state.config.sandbox_image.clone(),
-        directory: dir.to_path_buf(),
+        root: state.config.sandbox_root.clone(),
         home: CONTAINER_HOME.to_owned(),
         env,
         extra_hosts: state.config.sandbox_add_host.clone().into_iter().collect(),
-        network: state.config.sandbox_network.clone(),
+        network: network_name(state, id),
     }
-}
-
-async fn create_sandbox_dirs(dir: &FsPath, id: &str) -> Result<()> {
-    let io = |_| ApiError::internal("Could not create sandbox directories");
-    let parent = dir
-        .parent()
-        .ok_or_else(|| ApiError::internal("Invalid sandbox root"))?;
-    tokio::fs::create_dir_all(parent).await.map_err(io)?;
-    tokio::fs::create_dir(dir).await.map_err(io)?;
-    for child in ["workspace", "config", "data"] {
-        tokio::fs::create_dir(dir.join(child)).await.map_err(io)?;
-    }
-    tokio::fs::write(dir.join(MARKER_FILE), id)
-        .await
-        .map_err(io)?;
-
-    #[cfg(unix)]
-    for child in ["workspace", "config", "data"] {
-        std::os::unix::fs::chown(dir.join(child), Some(1000), Some(1000)).map_err(io)?;
-    }
-    Ok(())
-}
-
-/// Deletes only `<root>/<uuid>` directories that carry this manager's marker.
-async fn remove_sandbox_dir(state: &AppState, id: &str) -> Result<()> {
-    let id = validate_id(id)?;
-    let root = tokio::fs::canonicalize(&state.config.sandbox_root)
-        .await
-        .map_err(|_| ApiError::internal("Sandbox root is unavailable"))?;
-    let dir = root.join(id);
-
-    let metadata = match tokio::fs::symlink_metadata(&dir).await {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(_) => return Err(ApiError::internal("Could not inspect sandbox directory")),
-    };
-    if !metadata.is_dir() || metadata.file_type().is_symlink() {
-        return Err(ApiError::internal(
-            "Refusing to delete an unexpected sandbox path",
-        ));
-    }
-
-    let canonical = tokio::fs::canonicalize(&dir)
-        .await
-        .map_err(|_| ApiError::internal("Could not inspect sandbox directory"))?;
-    let marker = tokio::fs::read_to_string(canonical.join(MARKER_FILE))
-        .await
-        .unwrap_or_default();
-    if canonical.parent() != Some(root.as_path()) || marker != id {
-        return Err(ApiError::internal(
-            "Refusing to delete an unmanaged directory",
-        ));
-    }
-
-    tokio::fs::remove_dir_all(&canonical)
-        .await
-        .map_err(|_| ApiError::internal("Could not delete sandbox directory"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workers_use_distinct_bridges_and_the_internal_origin() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::state::AppConfig {
+            public_url: "https://public.example.org".into(),
+            sandbox_root: "/srv/osb".into(),
+            sandbox_manager_url: "http://osb-manager:8080".into(),
+            sandbox_image: "test-worker".into(),
+            sandbox_add_host: None,
+            sandbox_network: Some("osb-sandboxes".into()),
+            docker_enabled: true,
+        };
+        let state = AppState::open(&dir.path().join("test.duckdb"), None, None, config).unwrap();
+        let a = sandbox_spec(&state, "a", "worker-a", "client-a", "token-a");
+        let b = sandbox_spec(&state, "b", "worker-b", "client-b", "token-b");
+        assert_ne!(a.network, b.network);
+        assert_eq!(a.root, b.root);
+        assert_eq!(a.root, "/srv/osb");
+        assert!(a
+            .env
+            .iter()
+            .any(|s| s == "OSB_MANAGER_URL=http://osb-manager:8080"));
+        assert!(a.env.iter().any(|s| s == "OSB_TRUST_INTERNAL_HTTP=1"));
+        assert!(!a
+            .env
+            .iter()
+            .any(|s| s.contains("public.example.org") || s.contains("token-b")));
+        assert!(a.extra_hosts.is_empty());
+    }
 
     #[test]
     fn only_canonical_uuid_ids_are_accepted() {

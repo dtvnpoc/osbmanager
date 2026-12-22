@@ -7,6 +7,15 @@ pull never requests credentials. The Logins tab previews account metadata;
 commit the selection once to distribute it to connected and future clients.
 The manager does not continuously monitor local logins or token refreshes.
 
+Host Docker sandboxes share one manager-written, read-only configuration tree
+at `$OSB_SANDBOX_DIR/config`. A commit updates it once, including skills. The
+manager requests a reload on connected workers; stopped and new workers read
+the same files when they start. Each sandbox keeps separate workspace and
+OpenCode data directories. Login values go over its authenticated socket, not
+into the shared config. Inline secrets in config files are visible to all
+sandboxes. The per-machine file and conflict rules below apply to external
+clients, not the manager-owned shared directory.
+
 - **Sync profile**: which files under the OpenCode config directory
   (`~/.config/opencode`, or `$XDG_CONFIG_HOME/opencode`) are synced. Built-in
   OpenCode groups can be switched on or off, and custom paths or globs can be
@@ -371,8 +380,8 @@ For every `settings` frame the plugin:
      the last write, conflict) uses a semantic digest: SHA-256 of
      `JSON.stringify(value)`, where `value` is the JSONC-parsed content with
      osbplugin entries removed from `plugins`. Content that does not parse
-     falls back to the plain digest. Formatting changes and the sandbox
-     entrypoint rewriting its own entry are therefore not conflicts.
+     falls back to the plain digest. Formatting and local bridge entry changes
+     are therefore not conflicts.
    - A local file whose semantic value is empty or only `$schema` is never a
      conflict.
    - Conflict reports carry the plain digest of the local file, so the

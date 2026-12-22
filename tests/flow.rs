@@ -29,7 +29,7 @@ impl Harness {
 
         let config = AppConfig {
             public_url: base.clone(),
-            sandbox_root: dir.path().join("sandbox"),
+            sandbox_root: "/sandbox".into(),
             sandbox_manager_url: base.clone(),
             sandbox_image: "unused".into(),
             sandbox_add_host: None,

@@ -8,7 +8,7 @@ the manager; the manager never opens a connection to a client.
 ```
 browser ──HTTPS──▶ manager ◀──WSS── osbplugin (inside OpenCode)
                       │
-                      └── private Docker engine ──▶ sandbox containers
+                      └── host Docker socket ──▶ sandbox containers
                                                      (OpenCode + osbplugin)
 ```
 
@@ -215,23 +215,30 @@ conflict resolution.
 
 ## Sandboxes
 
-Sandboxes are persistent OpenCode workspaces running in the manager
-container's private Docker engine (`OSB_DOCKER_ENABLED=1`).
+Sandboxes are sibling containers on the host Docker Engine (`OSB_DOCKER_ENABLED=1`).
 
 - The manager talks to the engine through the Docker Engine API on its unix
   socket (`DOCKER_HOST=unix://...`, default `/var/run/docker.sock`). It never
-  runs the `docker` CLI. On start it waits for the engine, negotiates the API
-  version, creates the sandbox network (`OSB_SANDBOX_NETWORK`, bridge, no
-  inter-container traffic) and builds the sandbox image from
-  `OSB_SANDBOX_IMAGE_CONTEXT` if it is missing. Sandboxes reach the manager as
-  `osb-manager`, which resolves to the network gateway.
-- Layout: `$OSB_SANDBOX_ROOT/<uuid>/{workspace,config,data}` plus a
-  `.osb-sandbox` marker. The directory survives stop and start.
+  runs the `docker` CLI. It negotiates the API version and builds the worker
+  image from `OSB_SANDBOX_IMAGE_CONTEXT` if missing.
+- In Compose, each worker joins a separate `<OSB_SANDBOX_NETWORK>-<uuid>`
+  bridge alongside the manager. Docker DNS resolves `osb-manager` on that
+  bridge. The manager reattaches after recreation and checks ownership labels
+  before managing existing containers and networks.
+- The host path `$OSB_SANDBOX_DIR/<uuid>/` contains `workspace/`, `data/`
+  and a root-owned `.osb-sandbox` marker. A short-lived, networkless helper
+  manages those paths. Neither the manager nor workers mount the entire tree.
+- `$OSB_SANDBOX_DIR/config` is a shared read-only worker mount. The manager
+  publishes the current revision's files and skills through the helper, strips
+  machine-specific bridge entries and installs the bundled bridge once.
+  Sandbox settings frames carry credentials but no files. The manager requests
+  `config.reload` over the existing client socket. Other clients still use
+  manifest downloads and conflict resolution.
 - Each sandbox gets its own client token and runs the sandbox image with
   `OSB_MANAGER_URL`, `OSB_CLIENT_TOKEN`, `OSB_WORKSPACE` and, for the internal
   HTTP address, `OSB_TRUST_INTERNAL_HTTP=1`. The plugin enrolls from these
   variables without the device flow.
-- Containers run as uid 1000 with all capabilities dropped and
+- Workers run as uid 1000 with all capabilities dropped and
   `no-new-privileges`, publish no ports, and never see a Docker socket.
 - Delete removes the container, revokes the client token, and removes the
   sandbox directory only if it is a canonical UUID directory with a matching

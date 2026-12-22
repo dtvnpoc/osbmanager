@@ -38,7 +38,6 @@ chmod 600 .env
 | `OSB_PUBLIC_URL`     | `https://osb.example.com`           | Required. Origin users and clients open                |
 | `OSB_ADMIN_EMAIL`    | `you@example.com`                   | Optional. Creates the admin on first start             |
 | `OSB_ADMIN_PASSWORD` | a long random password              | Optional. Remove it from `.env` after setup            |
-| `OSB_IMAGE`          | `ghcr.io/dtvnpoc/osbmanager:latest` | Pin `:0.2.0` or `:sha-abc1234` for production          |
 | `OSB_LISTEN`         | `127.0.0.1:8080`                    | Host address of the UI; keep it on loopback            |
 | `OSB_SECRET_KEY`     | 64 hex digits                       | Optional external key; see Backups                     |
 | `OSB_GITHUB_TOKEN`   | read-only GitHub token              | Optional for private skill repos and higher API limits |
@@ -47,6 +46,9 @@ Without `OSB_ADMIN_EMAIL`/`OSB_ADMIN_PASSWORD`, the manager prints a one-time
 setup code in its log and the browser asks for it.
 
 ## 3. Start it
+
+The image is set directly in `docker-compose.yml` as `ghcr.io/dtvnpoc/osbmanager:latest`.
+To pin a release or commit, change the tag on the `image:` line.
 
 If GHCR returns `denied` or `unauthorized`, log in with an account that can
 read the package: `docker login ghcr.io -u YOUR_GITHUB_USERNAME`. Supply a

@@ -17,7 +17,7 @@ name: osbmanager
 
 services:
   osbmanager:
-    image: ${OSB_IMAGE:-ghcr.io/dtvnpoc/osbmanager:latest}
+    image: ghcr.io/dtvnpoc/osbmanager:latest
     build:
       context: ..
       dockerfile: deploy/Dockerfile

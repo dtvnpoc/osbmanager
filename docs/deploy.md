@@ -271,4 +271,10 @@ runners and pushes a multi-arch manifest to `ghcr.io/dtvnpoc/osbmanager`:
 | Pull request   | amd64 build only, nothing is pushed |
 | Manual run     | Choose the osbplugin ref to bundle  |
 
+After the new image is published, the workflow deletes every older image
+from the registry. It keeps only the new image and the one tagged `latest`
+(a release tag does not move `latest`), with their per-platform manifests.
+Pin `sha-<commit>` or a version only until the next push replaces it. A
+deleted version can be restored for 30 days from the package settings.
+
 To release: `git tag v0.2.0 && git push origin v0.2.0`.

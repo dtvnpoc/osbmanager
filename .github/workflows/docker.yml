@@ -6,6 +6,9 @@
 #   tag v1.2.3      -> 1.2.3, 1.2, sha-<short>
 #   pull requests   -> built for amd64 only, not pushed
 #
+# After publishing, older images are deleted from the registry; only the new
+# image and the one tagged latest are kept.
+#
 # Each architecture builds on a native runner (the bundled DuckDB compile is
 # far too slow under QEMU), then a final job merges them into one manifest.
 
@@ -22,9 +25,12 @@ on:
         description: osbplugin branch or tag to bundle into the sandbox image
         default: v0.2.2
 
+# Publishing runs (main, tags, manual) wait for each other, so a cleanup never
+# deletes the per-platform images another run is still building. Pull
+# requests push nothing and cancel their own older runs.
 concurrency:
-  group: docker-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.event_name == 'pull_request' && format('docker-{0}', github.ref) || 'docker-publish' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   REGISTRY: ghcr.io
@@ -149,3 +155,50 @@ jobs:
 
       - name: Inspect
         run: docker buildx imagetools inspect "${IMAGE}:${{ steps.meta.outputs.version }}"
+
+      # Runs after the new image is live, so there is never a moment without
+      # one. Keeps the image just published and the one tagged latest (a
+      # release tag does not move latest), each with its per-platform
+      # manifests and attestations: those are untagged versions the image
+      # still needs. Deletes every other version.
+      - name: Delete older images
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          OWNER_PATH: ${{ github.event.repository.owner.type == 'Organization' && 'orgs' || 'users' }}
+        run: |
+          set -euo pipefail
+          package="${GITHUB_REPOSITORY#*/}"
+          versions="/${OWNER_PATH}/${GITHUB_REPOSITORY_OWNER}/packages/container/${package,,}/versions"
+
+          # An image index and every manifest it lists.
+          digests() {
+            docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' \
+              | jq -r '.digest, (.manifests // [])[].digest'
+          }
+          current=$(digests "${IMAGE}:${VERSION}")
+          latest=$(digests "${IMAGE}:latest" || true)
+          # Never delete without knowing what the new image needs.
+          if [ "$(wc -l <<< "$current")" -lt 3 ]; then
+            echo "::error::Could not read the published image ${IMAGE}:${VERSION}"
+            exit 1
+          fi
+          keep=$(printf '%s\n%s\n' "$current" "$latest" | sed '/^$/d' | sort -u)
+
+          deleted=0
+          while IFS=$'\t' read -r id digest created tags; do
+            if grep -qxF "$digest" <<< "$keep"; then
+              continue
+            fi
+            echo "Deleting ${digest} ${tags:-(untagged)} from ${created}"
+            if ! gh api -X DELETE "${versions}/${id}" --silent; then
+              # Another run may have deleted it first.
+              if gh api "${versions}/${id}" --silent 2>/dev/null; then
+                echo "::error::Could not delete ${digest}. Give this repository the Admin role under the package's Manage Actions access."
+                exit 1
+              fi
+            fi
+            deleted=$((deleted + 1))
+          done < <(gh api --paginate "${versions}?per_page=100" \
+            --jq '.[] | [.id, .name, .created_at, (.metadata.container.tags | join(","))] | @tsv')
+          echo "Deleted ${deleted} older versions; kept $(wc -l <<< "$keep")."

@@ -22,7 +22,14 @@ import { ConnectGuide, DevicesPage, HomePage, SandboxesPage, SettingsPage } from
 import { usePlugins } from './plugins/PluginHost'
 import { PluginDialog, PluginSlot, PluginsPage } from './plugins/PluginViews'
 import { SessionPage, type SessionIntent } from './Session'
-import type { Client, LoginViewProps, ManagerViewProps, Project, SetupViewProps } from './types'
+import type {
+  AddProjectResult,
+  Client,
+  LoginViewProps,
+  ManagerViewProps,
+  Project,
+  SetupViewProps,
+} from './types'
 import {
   Btn,
   Count,
@@ -38,6 +45,7 @@ import {
 import './styles.css'
 
 export type {
+  AddProjectResult,
   Catalog,
   Client,
   Credential,
@@ -704,6 +712,106 @@ export function ManagerView(props: ManagerViewProps) {
 
 /* ---------- Left column ---------- */
 
+/** Opening an existing folder needs plugin 0.2.3; creating a new one needs 0.2.4. */
+const ADD_VERSION = '0.2.3'
+const CREATE_VERSION = '0.2.4'
+
+function atLeast(version: string | null | undefined, min: string) {
+  return !!version && version.localeCompare(min, undefined, { numeric: true }) >= 0
+}
+
+function AddProjectForm({
+  busy,
+  canCreate,
+  onAdd,
+  onDone,
+}: {
+  busy: boolean
+  canCreate: boolean
+  onAdd: (directory: string, create?: boolean) => Promise<AddProjectResult>
+  onDone: (project: Project) => void
+}) {
+  const [mode, setMode] = useState<'open' | 'create'>('open')
+  const [directory, setDirectory] = useState('')
+  const [failure, setFailure] = useState('')
+  const [working, setWorking] = useState(false)
+  const creating = mode === 'create' && canCreate
+  const path = directory.trim()
+
+  const pick = (next: 'open' | 'create') => {
+    setMode(next)
+    setFailure('')
+  }
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!path || busy || working) return
+    setWorking(true)
+    setFailure('')
+    const result = await onAdd(path, creating)
+    setWorking(false)
+    if ('error' in result) setFailure(result.error)
+    else onDone(result.project)
+  }
+
+  return (
+    <form className="osb-stack osb-addproject" onSubmit={(e) => void submit(e)}>
+      <div className="osb-seg" role="group" aria-label="Project source">
+        <button
+          type="button"
+          className={mode === 'open' ? 'is-on' : ''}
+          aria-pressed={mode === 'open'}
+          onClick={() => pick('open')}
+        >
+          Open existing
+        </button>
+        <button
+          type="button"
+          className={mode === 'create' ? 'is-on' : ''}
+          aria-pressed={mode === 'create'}
+          onClick={() => pick('create')}
+        >
+          Create new
+        </button>
+      </div>
+      {mode === 'create' && !canCreate ? (
+        <p className="osb-hint">
+          Creating folders needs plugin v{CREATE_VERSION} or newer on this client. Update it, or
+          open an existing folder.
+        </p>
+      ) : (
+        <>
+          <input
+            className="osb-input"
+            aria-label={creating ? 'New folder path' : 'Existing folder path'}
+            aria-invalid={failure ? true : undefined}
+            placeholder={creating ? 'Full path of the new folder' : 'Full path of the folder'}
+            autoFocus
+            value={directory}
+            onChange={(e) => {
+              setDirectory(e.target.value)
+              setFailure('')
+            }}
+          />
+          <p className="osb-hint">
+            {creating
+              ? 'Made on the client, with parent folders if needed.'
+              : 'The folder must already exist on the client.'}
+          </p>
+          {failure ? (
+            <p className="osb-field-error" role="alert">
+              {failure}
+            </p>
+          ) : null}
+          <Btn type="submit" variant="outline" loading={working} disabled={busy || !path}>
+            {creating ? 'Create and add' : 'Add project'}
+          </Btn>
+        </>
+      )}
+    </form>
+  )
+}
+
 function Sidebar({
   open,
   view,
@@ -734,16 +842,14 @@ function Sidebar({
   onLogout: () => void
   onPickClient: (id: string) => void
   onPickProject: (id: string) => void
-  onAddProject: (directory: string) => Promise<void>
+  onAddProject: (directory: string, create?: boolean) => Promise<AddProjectResult>
   onNavigate: (view: View) => void
 }) {
   const [projectSearch, setProjectSearch] = useState('')
   const [adding, setAdding] = useState(false)
-  const [directory, setDirectory] = useState('')
   useEffect(() => {
     setProjectSearch('')
     setAdding(false)
-    setDirectory('')
   }, [selectedClient])
   const matching = projects.filter((p) =>
     `${p.name} ${p.directory}`.toLowerCase().includes(projectSearch.toLowerCase()),
@@ -782,12 +888,7 @@ function Sidebar({
                         className="osb-iconbtn"
                         title="Add project"
                         aria-label="Add project"
-                        disabled={
-                          !c.online ||
-                          busy ||
-                          !c.plugin_version ||
-                          c.plugin_version.localeCompare('0.2.3', undefined, { numeric: true }) < 0
-                        }
+                        disabled={!c.online || busy || !atLeast(c.plugin_version, ADD_VERSION)}
                         onClick={() => setAdding((v) => !v)}
                       >
                         <LuPlus {...ICON_SMALL} />
@@ -803,28 +904,15 @@ function Sidebar({
                       />
                     )}
                     {adding && c.online && (
-                      <form
-                        className="osb-stack"
-                        onSubmit={(e) => {
-                          e.preventDefault()
-                          if (directory.trim())
-                            void onAddProject(directory.trim()).then(() => {
-                              setAdding(false)
-                              setDirectory('')
-                            })
+                      <AddProjectForm
+                        busy={busy}
+                        canCreate={atLeast(c.plugin_version, CREATE_VERSION)}
+                        onAdd={onAddProject}
+                        onDone={(project) => {
+                          setAdding(false)
+                          onPickProject(project.id)
                         }}
-                      >
-                        <input
-                          className="osb-input"
-                          aria-label="Project directory"
-                          placeholder="Absolute path on client"
-                          value={directory}
-                          onChange={(e) => setDirectory(e.target.value)}
-                        />
-                        <Btn type="submit" disabled={busy || !directory.trim()}>
-                          Add project
-                        </Btn>
-                      </form>
+                      />
                     )}
                     {!c.online ? (
                       <p className="osb-side-empty">Not available while offline.</p>

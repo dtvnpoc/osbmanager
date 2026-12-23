@@ -684,6 +684,52 @@ button {
   color: var(--text);
 }
 
+.osb-addproject {
+  gap: 6px;
+  padding: 2px 8px 6px 26px;
+}
+
+.osb-addproject .osb-hint,
+.osb-addproject .osb-field-error {
+  overflow-wrap: anywhere;
+}
+
+.osb-seg {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  background: #1b1b1b;
+}
+
+.osb-seg button {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--faint);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.osb-seg button:hover {
+  color: var(--text);
+}
+
+.osb-seg button.is-on {
+  background: #343434;
+  color: var(--text);
+}
+
+@media (max-width: 768px) {
+  .osb-seg button {
+    height: 36px;
+  }
+}
+
 .osb-side-divider {
   height: 1px;
   margin: 10px 4px;

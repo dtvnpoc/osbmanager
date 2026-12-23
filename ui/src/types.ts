@@ -69,6 +69,7 @@ export type Settings = {
 export type Device = { user_code: string; name: string; location: string }
 export type Sandbox = { id: string; name: string; status: string; client_id: string | null }
 export type Project = { id: string; name: string; directory: string }
+export type AddProjectResult = { project: Project } | { error: string }
 export type Permission = { id: string; action: string; resources: string[] }
 
 export type Delivery = 'steer' | 'queue'
@@ -203,7 +204,8 @@ export type ManagerViewProps = {
   nextCursor: string | null
   moreBusy: boolean
   onLoadMore: () => void
-  onAddProject: (directory: string) => Promise<void>
+  /** Opens an existing folder, or creates it first when `create` is true. Never rejects. */
+  onAddProject: (directory: string, create?: boolean) => Promise<AddProjectResult>
   /** Resolves to true when the prompt was accepted, so the composer only clears on success. */
   onPrompt: (text: string, delivery?: Delivery) => Promise<boolean>
   onAbort: () => void

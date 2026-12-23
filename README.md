@@ -89,7 +89,7 @@ from source on the host gives workers `OSB_PUBLIC_URL` as the manager address.
 ## Connect an OpenCode client
 
 ```sh
-npx github:dtvnpoc/osbplugin install --host https://manager.example.com --sync
+npx --yes --package=https://github.com/dtvnpoc/osbplugin/releases/download/v0.2.4/setup-osb-0.2.4.tgz -- setup-osb --host https://manager.example.com --sync
 ```
 
 `--sync` enables files, skills and login transfer; add `--no-sync-auth` to
@@ -100,6 +100,10 @@ that avoids the npm dependency download. Admin web sign-in lasts seven days.
 
 See the [osbplugin README](https://github.com/dtvnpoc/osbplugin) for plugin
 details.
+
+## Projects
+
+In the selected computer's sidebar, click **+** beside Projects. Choose **Open existing** or **Create new** and enter an absolute path on that computer. Create new requires osbplugin 0.2.4 or later and creates missing parent directories. The selected project is used for new chats.
 
 ## Settings
 

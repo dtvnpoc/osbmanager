@@ -94,8 +94,8 @@ retried automatically. Calls to offline clients fail immediately.
 | Method              | Params                                         | Result                           | Web UI           |
 | ------------------- | ---------------------------------------------- | -------------------------------- | ---------------- |
 | `projects.list`     | `{}`                                           | `[{ id, name, directory }]`      |                  |
-| `projects.add` | `{ directory }` | `{ id, name, directory }` |
-| `sessions.search` | `{ query?, directory?, cursor? }` | `{ sessions: SessionSummary[], next: string | null }` |
+| `projects.add` | `{ directory, create?: boolean }` | `{ id, name, directory }` |
+| `sessions.search` | `{ query?, directory?, cursor? }` | `{ sessions: SessionSummary[], next: string or null }` |
 | `sessions.list`     | `{}`                                           | `[SessionSummary]`               |                  |
 | `sessions.get`      | `{ sessionID }`                                | `SessionInfo`                    | `/usage`         |
 | `sessions.create`   | `{ title?, directory? }`                                   | `SessionSummary`                 | `/new`           |
@@ -270,3 +270,5 @@ whenever the manager can reach the engine socket.
 The plugin refuses plain `http://` hosts except `localhost`, `127.0.0.1`,
 `[::1]`, or when `OSB_TRUST_INTERNAL_HTTP=1` (sandboxes only). Terminate TLS at a
 reverse proxy or Cloudflare Tunnel and set `OSB_PUBLIC_URL` to that origin.
+
+`projects.add` opens an absolute path on the connected computer through OpenCode `/api/location`. Set `create: true` (osbplugin 0.2.4+) to create the directory and missing parents first. Existing directories are reused without overwriting files. No Git repository is initialized.

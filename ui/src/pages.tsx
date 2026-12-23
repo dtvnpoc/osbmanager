@@ -28,8 +28,7 @@ function isLocalUrl(url: string) {
 export function ConnectGuide({ publicUrl }: { publicUrl: string }) {
   const [copied, setCopied] = useState(false)
   const url = publicUrl.trim().replace(/\/+$/, '')
-  const curl = /Win/i.test(navigator.platform) ? 'curl.exe' : 'curl'
-  const command = `${curl} -fsSL https://raw.githubusercontent.com/dtvnpoc/osbplugin/main/bin/install.mjs -o osb-install.mjs && node osb-install.mjs install --host ${url || '<publicUrl>'} --sync`
+  const command = `npx --yes --package=https://github.com/dtvnpoc/osbplugin/releases/download/v0.2.4/setup-osb-0.2.4.tgz -- setup-osb --host ${url || '<publicUrl>'} --sync`
   const insecure = url !== '' && !url.toLowerCase().startsWith('https://') && !isLocalUrl(url)
   const local = url !== '' && isLocalUrl(url)
 

@@ -269,7 +269,11 @@ pub fn validate_rpc(method: &str, params: &Value) -> Result<()> {
 
     let valid = match method {
         "projects.list" | "sessions.list" | "catalog.get" | "config.reload" => rules.only(&[]),
-        "projects.add" => rules.only(&["directory"]) && rules.text("directory", 4096),
+        "projects.add" => {
+            rules.only(&["directory", "create"])
+                && rules.text("directory", 4096)
+                && rules.params.get("create").is_none_or(Value::is_boolean)
+        }
         "sessions.search" => {
             rules.only(&["query", "directory", "cursor"])
                 && rules.optional_text("query", 512)
@@ -461,6 +465,26 @@ mod tests {
         assert!(validate_rpc(
             "permissions.reply",
             &json!({"sessionID": "s", "requestID": "r", "decision": "allow"})
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn projects_can_open_or_create_a_directory() {
+        assert!(validate_rpc("projects.add", &json!({"directory":"/work/new"})).is_ok());
+        assert!(validate_rpc(
+            "projects.add",
+            &json!({"directory":"/work/new", "create":true})
+        )
+        .is_ok());
+        assert!(validate_rpc(
+            "projects.add",
+            &json!({"directory":"/work/new", "create":"true"})
+        )
+        .is_err());
+        assert!(validate_rpc(
+            "projects.add",
+            &json!({"directory":"/work/new", "command":"mkdir"})
         )
         .is_err());
     }

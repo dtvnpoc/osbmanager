@@ -5,6 +5,7 @@ import type { PluginBundle } from './plugins/host'
 import { PluginHost, type PluginApi, type PluginListEntry } from './plugins/PluginHost'
 import type { HostState, RpcReply } from './plugins/protocol'
 import {
+  type AddProjectResult,
   LoginView,
   ManagerView,
   SetupView,
@@ -743,14 +744,35 @@ export default function App() {
         nextCursor={nextCursor}
         moreBusy={moreBusy}
         onLoadMore={() => void loadMore()}
-        onAddProject={(directory) =>
-          perform(async () => {
-            const id = clientRef.current
-            const project = await rpc<Project>(id, 'projects.add', { directory })
-            if (clientRef.current === id)
-              setProjects((current) => [project, ...current.filter((p) => p.id !== project.id)])
-          }, 'Project added')
-        }
+        onAddProject={async (directory, create): Promise<AddProjectResult> => {
+          if (actionRef.current) return { error: 'Another action is still running. Try again.' }
+          const requestToken = tokenRef.current
+          const id = clientRef.current
+          actionRef.current = true
+          setBusy(true)
+          setError('')
+          setNotice('')
+          try {
+            const project = await rpc<Project>(id, 'projects.add', {
+              directory,
+              ...(create ? { create: true } : {}),
+            })
+            if (tokenRef.current !== requestToken || clientRef.current !== id)
+              return { error: 'The selected computer changed.' }
+            setProjects((current) => [project, ...current.filter((p) => p.id !== project.id)])
+            setNotice(create ? 'Project created' : 'Project added')
+            return { project }
+          } catch (caught) {
+            // Only a lost login is global; everything else is shown inside the add form.
+            if (caught instanceof HttpError && caught.status === 401) {
+              handleError(caught, requestToken)
+            }
+            return { error: errorMessage(caught) }
+          } finally {
+            actionRef.current = false
+            setBusy(false)
+          }
+        }}
         onCreateSession={(title, directory) =>
           void perform(async () => {
             const clientId = clientRef.current

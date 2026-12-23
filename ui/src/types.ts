@@ -197,7 +197,13 @@ export type ManagerViewProps = {
   onRefresh: () => void
   onSelectClient: (id: string) => void
   onSelectSession: (id: string) => void
-  onCreateSession: (title: string) => void
+  onCreateSession: (title: string, directory?: string) => void
+  sessionQuery: string
+  onSearchSessions: (query: string) => void
+  nextCursor: string | null
+  moreBusy: boolean
+  onLoadMore: () => void
+  onAddProject: (directory: string) => Promise<void>
   /** Resolves to true when the prompt was accepted, so the composer only clears on success. */
   onPrompt: (text: string, delivery?: Delivery) => Promise<boolean>
   onAbort: () => void

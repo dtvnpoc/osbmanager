@@ -23,6 +23,7 @@ services:
     environment:
       OSB_PUBLIC_URL: ${OSB_PUBLIC_URL:?set OSB_PUBLIC_URL}
       OSB_SANDBOX_HOST_DIR: ${OSB_SANDBOX_HOST_DIR:-${OSB_SANDBOX_DIR:-/sandbox}}
+      OSB_SANDBOX_IMAGE: ${OSB_SANDBOX_IMAGE:-ghcr.io/dtvnpoc/osbmanager-sandbox:latest}
       OSB_ADMIN_EMAIL: ${OSB_ADMIN_EMAIL:-}
       OSB_ADMIN_PASSWORD: ${OSB_ADMIN_PASSWORD:-}
       OSB_SECRET_KEY: ${OSB_SECRET_KEY:-}

@@ -1,8 +1,8 @@
 # Settings sync
 
 Run `npx github:dtvnpoc/osbplugin install --host https://manager.example.com --sync`
-to enable files and skills. For login transfer, also pass `--sync-auth` on
-each trusted source and destination. New sandboxes enable both. A file-only
+to enable files, skills and logins on trusted machines. Pass `--no-sync-auth`
+to keep logins local. New sandboxes enable both. A file-only
 pull never requests credentials. The Logins tab previews account metadata;
 commit the selection once to distribute it to connected and future clients.
 The manager does not continuously monitor local logins or token refreshes.
@@ -22,8 +22,8 @@ clients, not the manager-owned shared directory.
   (`~/.config/opencode`, or `$XDG_CONFIG_HOME/opencode`) are synced. Built-in
   OpenCode groups can be switched on or off, and custom paths or globs can be
   added, for example `oh-my-opencode-slim.jsonc`.
-- **Revisions**: every change is a commit with a message, a source, a time and
-  a per-file diff. Any revision can be restored.
+- **Current settings**: every save replaces the previous snapshot and pushes it
+  to connected clients. A monotonic revision number prevents stale saves; no history or restore is retained.
 - **Logins**: API keys, OAuth logins and external logins for every provider,
   pulled from a machine (the same data `opencode auth export` prints) or typed
   in the dashboard. They are encrypted on the manager and pushed to every
@@ -38,11 +38,10 @@ clients, not the manager-owned shared directory.
   machine installs it into `skills/<id>/`, including machines that connect
   later and new sandboxes.
 - **Editors**: the dashboard has its own pages for plugins, MCP servers,
-  skills and logins. Plugin and MCP edits change the synced `opencode.jsonc`
-  (comments are kept) and are committed like any other change.
+  skills and logins. Plugin and MCP edits change the synced `opencode.json`. The manager removes comments and stores just one main config.
 
 The dashboard groups this under **Settings**: Overview (profile, machines,
-conflicts, pull), Plugins, MCP servers, Skills, Logins, Files and History.
+conflicts, pull), Providers, Plugins, MCP servers, Skills, Logins and Files.
 
 ## Sync profile
 
@@ -167,7 +166,7 @@ server's name and URL (not from its `oauth` settings). The id is the same on
 every machine, so MCP logins sync with the provider logins:
 
 - A pulled MCP login only works on machines whose config has a server with the
-  same name and URL, which the synced `opencode.jsonc` provides.
+  same name and URL, which the synced `opencode.json` provides.
 - `sync.credentials` returns `integrationName` (the MCP server name or the
   provider name, from `ctx.integration.get`) so the dashboard can show which
   server a login belongs to. Logins store it as `integration_name`.
@@ -284,7 +283,7 @@ from <repo>` unless the request removes the old one in the same commit.
 
 By default everything in a revision goes to every computer. Access rules
 narrow that down for MCP servers and skills. They are part of the revision, so
-they show in History (`access_changed`) and come back on restore.
+they travel with the current settings snapshot.
 
 A computer is a client name. Every folder enrolled from one machine has that
 machine's host name, so a rule covers all of them, including folders enrolled
@@ -337,14 +336,14 @@ rule; names are 1 to 128 characters without control characters.
 The Plugins and MCP servers pages edit the synced global config instead of
 raw JSON. They use only the endpoints above:
 
-1. Pick the config file: `opencode.jsonc` from the current revision, else
-   `opencode.json`, else a new `opencode.jsonc` containing
-   `{ "$schema": "https://opencode.ai/config.json" }`. If the profile does not
-   include it, the `config` group is switched on in the same commit.
-2. Read its blob, apply the change with a JSONC edit (`jsonc-parser`
-   `modify` + `applyEdits`, 2-space indent) so comments and other keys are
-   kept, upload the new blob and commit with a generated message such as
-   `Add MCP server sentry` or `Remove plugin oh-my-opencode-slim`.
+1. Read the canonical `opencode.json` or start with `{ "$schema": "https://opencode.ai/config.json" }`.
+2. Edit the relevant fields and save strict JSON. The `config` group is enabled automatically.
+
+When pulling from a machine with both main config files, the manager merges
+objects recursively, with JSONC overriding JSON and root plugin arrays
+concatenated. It removes machine-specific osbplugin entries. Other custom
+JSONC files are transferred unchanged.
+
 
 Plugins page (`plugins` array):
 
@@ -379,6 +378,13 @@ and the plain skill files that sync through the `skills` group.
 
 Logins page: providers and MCP servers in one table (kind, label, source,
 updated), pull from a machine, add an API key, remove.
+
+Providers page: override a built-in provider or add an OpenAI-compatible gateway
+with `settings.baseURL`, optional `discovery.format` (`openai`, `openrouter`,
+`litellm`), headers and model overrides. OpenCode 2.6.7 discovers models on each
+computer using its saved login, refreshing every 10 minutes. Keys are saved in
+the encrypted login store, not the shared JSON. Check models queries a connected
+computer?s current catalog.
 
 ## Applying on a machine
 
@@ -426,24 +432,14 @@ For every `settings` frame the plugin:
    - Otherwise (changed locally, or present before sync with different
      content): leave it alone and report a conflict.
 
-3. `opencode.json` and `opencode.jsonc` get special handling so a revision can
-   never disconnect a machine or load osbplugin twice:
-   - Before writing, osbplugin entries (matched by
-     `/(?:^|[\\/:])osbplugin(?:[@#\\/]|$)/i` on the string or `package`) are
-     removed from the incoming `plugins` array, and the osbplugin entries that
-     this same local file already has are appended. Entries are never moved
-     between the two files. If the result equals the local content, nothing is
-     written.
-   - Every digest comparison for these two files (identical, unchanged since
-     the last write, conflict) uses a semantic digest: SHA-256 of
-     `JSON.stringify(value)`, where `value` is the JSONC-parsed content with
-     osbplugin entries removed from `plugins`. Content that does not parse
-     falls back to the plain digest. Formatting and local bridge entry changes
-     are therefore not conflicts.
-   - A local file whose semantic value is empty or only `$schema` is never a
-     conflict.
-   - Conflict reports carry the plain digest of the local file, so the
-     dashboard can read and diff it.
+3. The manager sends only `opencode.json`. The client writes to its existing
+   `opencode.jsonc` if that is its only main file, otherwise to `opencode.json`.
+   Bridge entries remain local. Semantic comparisons ignore formatting, object
+   key ordering and the local bridge. A conflict reports the actual local path
+   and raw digest. When both local files exist, review both before allowing a
+   replacement; both are backed up and the JSONC filename is retained. Pulling
+   from that computer first imports the combined settings. Update external
+   clients to osbplugin 0.2.3 before syncing the new format.
 4. A file this plugin wrote earlier that is no longer in the manifest is
    deleted (renamed to `<file>.osb-backup-<ms>`) when it belonged to a skill
    or still matches the frame's `patterns`, and only if it was not changed
@@ -451,7 +447,7 @@ For every `settings` frame the plugin:
    `opencode.json(c)` is never deleted. Other files are left alone, so turning
    a group off stops syncing it without deleting anything. Records of files
    that are gone are dropped.
-5. With `--sync-auth`, apply missing credentials via the authenticated local
+5. With login sharing enabled, apply missing credentials via the authenticated local
    OpenCode API. Do not switch an unrelated active account, revoke an OAuth
    token to replace it, or roll back a newer local refresh. A changed value
    that cannot safely be applied is reported as `credentials_failed`. Removing
@@ -500,9 +496,6 @@ All routes need an admin session unless noted. Errors are
 | POST   | `/api/sync/blobs`                      | raw bytes (at most 1 MiB)                                | `{ sha256, size, binary }`     |
 | GET    | `/api/sync/blobs/{sha256}`             |                                                          | raw bytes (admin or client)    |
 | POST   | `/api/sync/pull`                       | `{ client_id, profile?, include_logins?, logins_only? }` | `PullPreview`                  |
-| GET    | `/api/sync/history?before=&limit=`     |                                                          | `[HistoryEntry]`, newest first |
-| GET    | `/api/sync/history/{revision}`         |                                                          | `RevisionDetail`               |
-| POST   | `/api/sync/history/{revision}/restore` | `{ base_revision }`                                      | `SyncState`                    |
 | POST   | `/api/sync/clients/{id}/read`          | `{ path }`                                               | `FileEntry` (blob stored)      |
 | POST   | `/api/sync/skills/resolve`             | `{ source, ref? }`                                       | `SkillResolve`                 |
 | POST   | `/api/sync/skills/check`               |                                                          | `[SkillUpdate]`                |
@@ -544,7 +537,7 @@ type SyncState = {
 
 type Commit = {
   base_revision: number
-  message: string // trimmed, 1..500 chars
+  message?: string // legacy callers; not required
   profile: Profile
   files: { path: string; sha256: string }[] // full plain-file manifest; blobs must exist
   pull_id?: string // marks the commit as pulled from that machine
@@ -598,48 +591,6 @@ type PullPreview = {
   logins_error: string | null // set when the machine's credential API was unreachable
 }
 
-type HistoryEntry = {
-  revision: number
-  created_at: number
-  message: string
-  source: string
-  files: number
-  added: number
-  modified: number
-  removed: number
-  logins_changed: boolean
-}
-
-type RevisionDetail = {
-  revision: number
-  created_at: number
-  message: string
-  source: string
-  profile: Profile
-  files: FileEntry[]
-  skills: Skill[]
-  changes: {
-    path: string
-    status: 'added' | 'modified' | 'removed'
-    sha256: string | null
-    previous: string | null
-    binary: boolean
-  }[]
-  skill_changes: {
-    id: string
-    status: 'added' | 'updated' | 'removed'
-    commit: string | null
-    previous: string | null
-  }[]
-  logins: {
-    id: string
-    integration_id: string
-    label: string
-    kind: string
-    status: 'added' | 'changed' | 'removed'
-  }[]
-}
-
 type ClientSummary = {
   sync_auth: boolean
   id: string
@@ -655,22 +606,16 @@ type ClientSummary = {
 }
 ```
 
-- `source` is `dashboard`, `pull:<machine name>`, `restore:<revision>` or
-  `migration`.
+- `source` is `dashboard`, `pull:<machine name>`, or `migration`.
 - A commit with no file, profile or login change is refused with 400
   `Nothing to commit`.
 - `PullPreview.files` lists every file the machine has under the profile;
   `removed` entries are files in the current revision that the machine does
   not have (they carry the revision's digest). The pulled blobs are stored, so
   a commit can reference them directly.
-- Restoring creates a new revision with the old revision's profile, files,
-  skills and access rules. Logins are not restored; they always keep their
-  latest values.
-- `HistoryEntry` also has `skills_changed: number` and `access_changed:
-boolean`. `RevisionDetail` also has `access`.
 - `Login` also has `integration_name: string | null`.
-- The manager keeps the newest 200 revisions. Blobs no longer referenced by
-  any revision are pruned at startup once older than 24 hours.
+- Only the latest snapshot is kept. Unreferenced blobs older than 24 hours
+  are pruned at startup, leaving time for pending uploads and previews.
 
 ## WebSocket frames
 
@@ -734,7 +679,7 @@ gives `sync.*` calls the long (120 s) timeout.
 
 ## Storage on the manager
 
-- Revisions, logins and client sync state live in DuckDB (`manager.duckdb`).
+- The current snapshot, logins and client sync state live in DuckDB (`manager.duckdb`).
 - File contents are content-addressed blobs in
   `<OSB_DATA_DIR>/blobs/<first two hex digits>/<sha256>`, written atomically
   and verified on read.
@@ -744,7 +689,7 @@ gives `sync.*` calls the long (120 s) timeout.
 
 ## Upgrading from 0.1
 
-On first start, 0.2 moves the old settings snapshot into revision history: its
+On first start, 0.2 moves the old settings snapshot into the current settings store: its
 files become revision 1 with source `migration` and message
 `Imported from settings revision <n>`, and its provider keys become
 `cred_osb_<provider>` logins. The old `settings` table is then emptied and
@@ -753,3 +698,5 @@ files become revision 1 with source `migration` and message
 0.1 plugins do not send `x-osb-sync`, so they receive no settings until they
 are updated; the dashboard shows them without a plugin version. Restart
 OpenCode after updating osbplugin.
+
+On upgrading from 0.2.2, the manager keeps the newest snapshot, discards historical revisions, and converts the main configuration to strict JSON.

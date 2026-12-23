@@ -1,5 +1,5 @@
 //! Sync manifests are metadata only. File bytes live in the blob store, and
-//! login values never enter revision history or a dashboard response.
+//! login values never enter the settings snapshot or a dashboard response.
 use crate::{ApiError, Result};
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
@@ -355,8 +355,7 @@ pub struct Revision {
     pub source: String,
     #[serde(flatten)]
     pub manifest: Manifest,
-    pub changes: Vec<Value>,
-    pub skill_changes: Vec<Value>,
+    #[serde(skip)]
     pub logins: Vec<Value>,
 }
 
@@ -370,59 +369,6 @@ impl Revision {
             "profile": self.manifest.profile,"files":self.manifest.files,"skills":self.manifest.skills,
             "access":self.manifest.access,
             "groups":groups,"logins":logins,"limits":{"file_bytes":MIB,"total_bytes":MAX_TOTAL,"files":MAX_FILES}})
-    }
-
-    pub fn diff(&mut self, before: &Manifest) -> Value {
-        let files = |m: &Manifest| {
-            m.files
-                .iter()
-                .map(|f| (f.path.clone(), (f.sha256.clone(), f.binary)))
-                .collect::<BTreeMap<_, _>>()
-        };
-        let old = files(before);
-        let new = files(&self.manifest);
-        let mut counts = [0; 3];
-        for path in old
-            .keys()
-            .chain(new.keys())
-            .collect::<std::collections::BTreeSet<_>>()
-        {
-            let (a, b) = (old.get(path), new.get(path));
-            if a == b {
-                continue;
-            }
-            let index = if a.is_none() {
-                0
-            } else if b.is_none() {
-                2
-            } else {
-                1
-            };
-            counts[index] += 1;
-            let status = ["added", "modified", "removed"][index];
-            self.changes.push(json!({
-                "path": path, "previous": a.map(|v| &v.0), "sha256": b.map(|v| &v.0),
-                "binary": a.is_some_and(|v| v.1) || b.is_some_and(|v| v.1), "status": status,
-            }));
-        }
-        for id in before
-            .skills
-            .iter()
-            .chain(&self.manifest.skills)
-            .map(|s| &s.id)
-            .collect::<std::collections::BTreeSet<_>>()
-        {
-            let a = before.skills.iter().find(|s| &s.id == id);
-            let b = self.manifest.skills.iter().find(|s| &s.id == id);
-            if a != b {
-                self.skill_changes.push(json!({"id":id,"previous":a.map(|s| &s.commit),"commit":b.map(|s| &s.commit),
-                    "status": if a.is_none() {"added"} else if b.is_none() {"removed"} else {"updated"}}));
-            }
-        }
-        json!({"revision":self.revision,"created_at":self.created_at,"source":self.source,"message":self.message,
-            "files":self.manifest.files.len(),"added":counts[0],"modified":counts[1],"removed":counts[2],
-            "logins_changed":!self.logins.is_empty(),"skills_changed":self.skill_changes.len(),
-            "access_changed":before.access != self.manifest.access})
     }
 }
 

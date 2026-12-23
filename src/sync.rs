@@ -9,7 +9,7 @@ use crate::{
 };
 use axum::{
     body::Bytes,
-    extract::{Path, Query, State},
+    extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
@@ -29,9 +29,6 @@ pub fn routes() -> Router<AppState> {
         .route("/api/sync/commit", post(commit))
         .route("/api/sync/blobs", post(upload))
         .route("/api/sync/blobs/{hash}", get(blob))
-        .route("/api/sync/history", get(history))
-        .route("/api/sync/history/{rev}", get(detail))
-        .route("/api/sync/history/{rev}/restore", post(restore))
         .route("/api/sync/skills/resolve", post(resolve))
         .route("/api/sync/skills/check", post(check))
         .route("/api/sync/pull", post(pull))
@@ -170,22 +167,121 @@ impl SyncStore {
                     source: "migration".into(),
                     created_at: Some(auth::now()),
                     logins: changes,
-                    ..Default::default()
                 };
-                self.persist(&mut conn, &Manifest::default(), next, &logins)?;
+                self.persist(&mut conn, next, &logins)?;
             } else {
                 conn.execute("DELETE FROM settings", [])?;
             }
         }
-        let mut keep = HashSet::new();
-        let mut stmt = conn.prepare("SELECT detail FROM sync_revisions")?;
-        for raw in stmt.query_map([], |r| r.get::<_, String>(0))? {
-            let rev: Revision = decode(raw?.as_bytes())?;
-            keep.extend(rev.manifest.hashes().map(str::to_owned));
+        // Collapse old history atomically, preserving the newest revision and logins.
+        let mut current = head(&conn)?;
+        let before = current.manifest.clone();
+        self.normalize_config(&mut current.manifest)?;
+        if current.manifest != before {
+            current.revision += 1;
+            current.created_at = Some(auth::now());
         }
+        if current.revision > 0 {
+            self.persist(&mut conn, current.clone(), &logins)?;
+        }
+        let keep: HashSet<String> = current.manifest.hashes().map(str::to_owned).collect();
         if self.vault.prune(&keep).is_err() {
             eprintln!("Could not clean up unused sync files");
         }
+        Ok(())
+    }
+
+    // OpenCode loads json first, then jsonc; objects merge recursively and
+    // the top-level plugin arrays concatenate. Other arrays are replaced.
+    fn normalize_config(&self, manifest: &mut Manifest) -> Result<()> {
+        fn merge(dst: &mut Value, src: Value, root: bool) {
+            if let (Value::Object(a), Value::Object(b)) = (&mut *dst, &src) {
+                for (key, value) in b {
+                    if root && key == "plugins" {
+                        if let (Some(Value::Array(old)), Value::Array(new)) =
+                            (a.get_mut(key), value)
+                        {
+                            old.extend(new.iter().cloned());
+                            continue;
+                        }
+                    }
+                    if let Some(old) = a.get_mut(key) {
+                        merge(old, value.clone(), false);
+                    } else {
+                        a.insert(key.clone(), value.clone());
+                    }
+                }
+            } else {
+                *dst = src;
+            }
+        }
+        let mut json = None;
+        let mut jsonc = None;
+        let mut rest = Vec::new();
+        for file in std::mem::take(&mut manifest.files) {
+            let slot = match file.path.to_ascii_lowercase().as_str() {
+                "opencode.json" => &mut json,
+                "opencode.jsonc" => &mut jsonc,
+                _ => {
+                    rest.push(file);
+                    continue;
+                }
+            };
+            if slot.is_some() {
+                return Err(ApiError::bad_request("Duplicate OpenCode config"));
+            }
+            let bytes = self.vault.read(&file.sha256)?;
+            let text = std::str::from_utf8(&bytes)
+                .map_err(|_| ApiError::bad_request("Invalid OpenCode configuration"))?;
+            let value: Value = json5::from_str(text)
+                .map_err(|_| ApiError::bad_request("Invalid OpenCode configuration"))?;
+            if !value.is_object() {
+                return Err(ApiError::bad_request("Invalid OpenCode configuration"));
+            }
+            *slot = Some(value);
+        }
+        if json.is_some() || jsonc.is_some() {
+            let mut value = json.unwrap_or_else(|| json!({}));
+            if let Some(other) = jsonc {
+                merge(&mut value, other, true);
+            }
+            if let Some(plugins) = value.get_mut("plugins").and_then(Value::as_array_mut) {
+                plugins.retain(|entry| {
+                    let name = entry
+                        .as_str()
+                        .or_else(|| entry.get("package").and_then(Value::as_str))
+                        .or_else(|| {
+                            entry
+                                .as_array()
+                                .and_then(|v| v.first())
+                                .and_then(Value::as_str)
+                        });
+                    !name.is_some_and(|s| {
+                        let s = s.to_ascii_lowercase();
+                        s.split(['/', '\\', ':']).any(|part| {
+                            part == "osbplugin"
+                                || part.starts_with("osbplugin@")
+                                || part.starts_with("osbplugin#")
+                        })
+                    })
+                });
+                if plugins.is_empty() {
+                    value.as_object_mut().unwrap().remove("plugins");
+                }
+            }
+            let mut file = self.vault.store(
+                &serde_json::to_vec_pretty(&value)
+                    .map_err(|_| ApiError::internal("Invalid OpenCode configuration"))?,
+            )?;
+            file.path = "opencode.json".into();
+            rest.push(file);
+            // A profile explicitly selecting only jsonc must also select the canonical path.
+            if !manifest.profile.matcher()?.is_match("opencode.json") {
+                manifest.profile.custom.push("opencode.json".into());
+            }
+        }
+        rest.sort_by(|a, b| a.path.cmp(&b.path));
+        manifest.files = rest;
         Ok(())
     }
 
@@ -204,24 +300,19 @@ impl SyncStore {
     fn persist(
         &self,
         conn: &mut Connection,
-        old: &Manifest,
-        mut next: Revision,
+        next: Revision,
         logins: &Logins,
     ) -> Result<(Value, Settings)> {
         next.manifest.validate()?;
-        let summary = next.diff(old);
         let settings = frame(&next, logins, vec![])?;
         let sealed = self.vault.seal("logins", &encode(logins)?)?;
         let tx = conn.transaction()?;
+        tx.execute("DELETE FROM sync_revisions", [])?;
         tx.execute(
             "INSERT INTO sync_revisions VALUES (?1,?2,?3)",
-            params![next.revision, json!(next).to_string(), summary.to_string()],
+            params![next.revision, json!(next).to_string(), "{}"],
         )?;
         tx.execute("INSERT OR REPLACE INTO sync_logins VALUES (1,?1)", [sealed])?;
-        tx.execute(
-            "DELETE FROM sync_revisions WHERE revision<=?1",
-            [next.revision - 200],
-        )?;
         tx.execute("DELETE FROM settings", [])?;
         tx.commit()?;
         Ok((next.dashboard(logins::list(logins)), settings))
@@ -334,15 +425,10 @@ impl AppState {
         let mut next = edit(&prev, &mut logins)?;
         next.revision = base + 1;
         next.created_at = Some(auth::now());
-        if next.manifest == prev.manifest
-            && next.logins.is_empty()
-            && !next.source.starts_with("restore:")
-        {
+        if next.manifest == prev.manifest && next.logins.is_empty() {
             return Err(ApiError::bad_request("Nothing to commit"));
         }
-        let (dashboard, settings) = self
-            .sync
-            .persist(&mut conn, &prev.manifest, next, &logins)?;
+        let (dashboard, settings) = self.sync.persist(&mut conn, next, &logins)?;
         self.bridge.publish_settings(&settings);
         drop(conn);
         let state = self.clone();
@@ -377,6 +463,7 @@ struct Install {
 #[derive(Deserialize)]
 struct Commit {
     base_revision: i64,
+    #[serde(default)]
     message: String,
     profile: Profile,
     files: Vec<FileStamp>,
@@ -396,8 +483,7 @@ async fn commit(
 ) -> Result<Json<Value>> {
     state.authorize_admin(&h)?;
     let message = edit.message.trim().to_owned();
-    if message.is_empty()
-        || message.chars().count() > 500
+    if message.chars().count() > 500
         || edit.files.len() > MAX_FILES
         || edit.skills.upsert.len() > 100
     {
@@ -439,7 +525,15 @@ async fn commit(
                 || std::str::from_utf8(&bytes).is_err(),
         });
     }
-    files.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut profile = edit.profile;
+    let mut candidate = Manifest {
+        profile,
+        files,
+        ..Default::default()
+    };
+    state.sync.normalize_config(&mut candidate)?;
+    profile = candidate.profile;
+    let files = candidate.files;
     state.save_revision(edit.base_revision, |prev, logins| {
         let (source, preview): (String, Vec<Credential>) = if let Some(id) = edit.pull_id {
             state.sync.pulls.with(&id, |(source, bytes)| {
@@ -486,7 +580,7 @@ async fn commit(
             source,
             message,
             manifest: Manifest {
-                profile: edit.profile,
+                profile,
                 files,
                 skills,
                 access,
@@ -497,66 +591,6 @@ async fn commit(
     })
 }
 
-#[derive(Deserialize)]
-struct Pagination {
-    before: Option<i64>,
-    limit: Option<i64>,
-}
-async fn history(
-    State(state): State<AppState>,
-    h: HeaderMap,
-    Query(q): Query<Pagination>,
-) -> Result<Json<Vec<Value>>> {
-    state.authorize_admin(&h)?;
-    let conn = state.db.lock()?;
-    let mut stmt = conn.prepare(
-        "SELECT summary FROM sync_revisions WHERE revision < ?1 ORDER BY revision DESC LIMIT ?2",
-    )?;
-    let mut entries = vec![];
-    for row in stmt.query_map(
-        params![
-            q.before.unwrap_or(i64::MAX),
-            q.limit.unwrap_or(50).clamp(1, 200)
-        ],
-        |row| row.get::<_, String>(0),
-    )? {
-        entries.push(decode(row?.as_bytes())?);
-    }
-    Ok(Json(entries))
-}
-async fn detail(
-    State(state): State<AppState>,
-    h: HeaderMap,
-    Path(n): Path<i64>,
-) -> Result<Json<Revision>> {
-    state.authorize_admin(&h)?;
-    let conn = state.db.lock()?;
-    Ok(Json(revision(&conn, n)?))
-}
-#[derive(Deserialize)]
-struct Restore {
-    base_revision: i64,
-}
-async fn restore(
-    State(state): State<AppState>,
-    h: HeaderMap,
-    Path(n): Path<i64>,
-    Json(req): Json<Restore>,
-) -> Result<Json<Value>> {
-    state.authorize_admin(&h)?;
-    let manifest = {
-        let conn = state.db.lock()?;
-        revision(&conn, n)?.manifest
-    };
-    state.save_revision(req.base_revision, |_, _| {
-        Ok(Revision {
-            manifest,
-            source: format!("restore:{n}"),
-            message: format!("Restore revision {n}"),
-            ..Default::default()
-        })
-    })
-}
 async fn upload(
     State(state): State<AppState>,
     h: HeaderMap,
@@ -874,10 +908,51 @@ async fn pull(
         }
         remaining = &remaining[paths.len()..];
     }
+    // Older plugins report the two raw main files. Present one canonical
+    // preview to the dashboard, without altering the read RPC's raw paths.
+    if scan
+        .files
+        .iter()
+        .any(|f| matches!(f.path.as_str(), "opencode.json" | "opencode.jsonc"))
+    {
+        let mut configs = Vec::new();
+        let mut others = Vec::new();
+        for row in files {
+            if matches!(
+                row["path"].as_str(),
+                Some("opencode.json" | "opencode.jsonc")
+            ) {
+                configs
+                    .push(serde_json::from_value::<FileEntry>(row).map_err(|_| invalid_client())?);
+            } else {
+                others.push(row);
+            }
+        }
+        let mut candidate = Manifest {
+            profile: profile.clone(),
+            files: configs,
+            ..Default::default()
+        };
+        state.sync.normalize_config(&mut candidate)?;
+        for file in candidate.files {
+            let status = match manifest.files.iter().find(|old| old.path == file.path) {
+                None => "added",
+                Some(old) if old.sha256 == file.sha256 => "unchanged",
+                _ => "modified",
+            };
+            let mut row = json!(file);
+            row["status"] = json!(status);
+            others.push(row);
+        }
+        files = others;
+    }
     if !req.logins_only {
         for old in &manifest.files {
             if matcher.is_match(&old.path)
-                && !scan.files.iter().any(|f| f.path == old.path)
+                && !scan.files.iter().any(|f| {
+                    f.path == old.path
+                        || (old.path == "opencode.json" && f.path == "opencode.jsonc")
+                })
                 && !scan.skipped.iter().any(|f| f.path == old.path)
             {
                 let mut row = json!(old);
@@ -937,6 +1012,36 @@ async fn pull(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canonical_config_merges_and_removes_manager_plugin() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("manager.duckdb")).unwrap();
+        let store = SyncStore::open(&db, dir.path()).unwrap();
+        let mut a = store.vault.store(br#"{"nested":{"a":1,"x":1},"plugins":[{"package":"first"},{"package":"osbplugin@1"}]}"#).unwrap();
+        a.path = "opencode.json".into();
+        let mut b = store
+            .vault
+            .store(
+                br#"{// comment
+ nested:{b:2,x:3}, plugins:[{package:'second'}]}"#,
+            )
+            .unwrap();
+        b.path = "opencode.jsonc".into();
+        let mut m = Manifest {
+            files: vec![a, b],
+            ..Default::default()
+        };
+        store.normalize_config(&mut m).unwrap();
+        assert_eq!(m.files.len(), 1);
+        assert_eq!(m.files[0].path, "opencode.json");
+        let value: Value =
+            serde_json::from_slice(&store.vault.read(&m.files[0].sha256).unwrap()).unwrap();
+        assert_eq!(
+            value,
+            json!({"nested":{"a":1,"b":2,"x":3},"plugins":[{"package":"first"},{"package":"second"}]})
+        );
+    }
 
     #[test]
     fn migration_keeps_secrets_out_of_history_and_survives_reopen() {

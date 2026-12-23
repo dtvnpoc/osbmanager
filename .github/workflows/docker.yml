@@ -23,7 +23,7 @@ on:
     inputs:
       osbplugin_ref:
         description: osbplugin branch or tag to bundle into the sandbox image
-        default: v0.2.2
+        default: v0.2.3
 
 # Publishing runs (main, tags, manual) wait for each other, so a cleanup never
 # deletes the per-platform images another run is still building. Pull
@@ -34,7 +34,7 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io
-  OSBPLUGIN_REF: ${{ inputs.osbplugin_ref || 'v0.2.2' }}
+  OSBPLUGIN_REF: ${{ inputs.osbplugin_ref || 'v0.2.3' }}
 
 jobs:
   build:
@@ -59,6 +59,7 @@ jobs:
         run: |
           echo "IMAGE=${REGISTRY}/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
           echo "ARCH=${PLATFORM#linux/}" >> "$GITHUB_ENV"
+          echo "SANDBOX=${REGISTRY}/${GITHUB_REPOSITORY,,}-sandbox" >> "$GITHUB_ENV"
         env:
           PLATFORM: ${{ matrix.platform }}
 
@@ -93,6 +94,39 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ env.ARCH }}
           outputs: ${{ github.event_name == 'pull_request' && 'type=cacheonly' || format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) }}
 
+      - name: Prepare sandbox context
+        run: |
+          git clone --depth 1 --branch "$OSBPLUGIN_REF" https://github.com/dtvnpoc/osbplugin.git deploy/sandbox/osbplugin
+          cd deploy/sandbox/osbplugin
+          npm ci --omit=dev
+          rm -rf .git src/*.test.ts
+
+      - name: Build sandbox
+        id: sandbox
+        uses: docker/build-push-action@v7
+        with:
+          context: deploy/sandbox
+          platforms: ${{ matrix.platform }}
+          cache-from: type=gha,scope=sandbox-${{ env.ARCH }}
+          cache-to: type=gha,mode=max,scope=sandbox-${{ env.ARCH }}
+          outputs: ${{ github.event_name == 'pull_request' && 'type=cacheonly' || format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.SANDBOX) }}
+
+      - name: Export sandbox digest
+        if: github.event_name != 'pull_request'
+        run: |
+          mkdir -p /tmp/sandbox-digests
+          touch "/tmp/sandbox-digests/${DIGEST#sha256:}"
+        env:
+          DIGEST: ${{ steps.sandbox.outputs.digest }}
+
+      - uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request'
+        with:
+          name: sandbox-digest-${{ env.ARCH }}
+          path: /tmp/sandbox-digests/*
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Export digest
         if: github.event_name != 'pull_request'
         run: |
@@ -119,7 +153,9 @@ jobs:
       packages: write
     steps:
       - name: Image name
-        run: echo "IMAGE=${REGISTRY}/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+        run: |
+          echo "IMAGE=${REGISTRY}/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+          echo "SANDBOX=${REGISTRY}/${GITHUB_REPOSITORY,,}-sandbox" >> "$GITHUB_ENV"
 
       - uses: actions/download-artifact@v8
         with:
@@ -146,6 +182,19 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}
             type=sha
 
+      - uses: actions/download-artifact@v8
+        with:
+          path: /tmp/sandbox-digests
+          pattern: sandbox-digest-*
+          merge-multiple: true
+
+      - name: Publish sandbox manifest
+        working-directory: /tmp/sandbox-digests
+        run: |
+          sources=$(printf "${SANDBOX}@sha256:%s " *)
+          sandbox_tags=$(jq -cr '.tags | map(sub("osbmanager:"; "osbmanager-sandbox:") | "-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          docker buildx imagetools create $sandbox_tags $sources
+
       - name: Create multi-arch manifest
         working-directory: /tmp/digests
         run: |
@@ -168,37 +217,40 @@ jobs:
           OWNER_PATH: ${{ github.event.repository.owner.type == 'Organization' && 'orgs' || 'users' }}
         run: |
           set -euo pipefail
-          package="${GITHUB_REPOSITORY#*/}"
-          versions="/${OWNER_PATH}/${GITHUB_REPOSITORY_OWNER}/packages/container/${package,,}/versions"
+
 
           # An image index and every manifest it lists.
           digests() {
             docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' \
               | jq -r '.digest, (.manifests // [])[].digest'
           }
-          current=$(digests "${IMAGE}:${VERSION}")
-          latest=$(digests "${IMAGE}:latest" || true)
-          # Never delete without knowing what the new image needs.
-          if [ "$(wc -l <<< "$current")" -lt 3 ]; then
-            echo "::error::Could not read the published image ${IMAGE}:${VERSION}"
-            exit 1
-          fi
-          keep=$(printf '%s\n%s\n' "$current" "$latest" | sed '/^$/d' | sort -u)
+          for image in "$IMAGE" "$SANDBOX"; do
+            package="${image##*/}"
+            versions="/${OWNER_PATH}/${GITHUB_REPOSITORY_OWNER}/packages/container/${package}/versions"
+            current=$(digests "${image}:${VERSION}")
+            latest=$(digests "${image}:latest" || true)
+            # Never delete without knowing what the new image needs.
+            if [ "$(wc -l <<< "$current")" -lt 3 ]; then
+              echo "::error::Could not read the published image ${image}:${VERSION}"
+              exit 1
+            fi
+            keep=$(printf '%s\n%s\n' "$current" "$latest" | sed '/^$/d' | sort -u)
 
-          deleted=0
-          while IFS=$'\t' read -r id digest created tags; do
-            if grep -qxF "$digest" <<< "$keep"; then
-              continue
-            fi
-            echo "Deleting ${digest} ${tags:-(untagged)} from ${created}"
-            if ! gh api -X DELETE "${versions}/${id}" --silent; then
-              # Another run may have deleted it first.
-              if gh api "${versions}/${id}" --silent 2>/dev/null; then
-                echo "::error::Could not delete ${digest}. Give this repository the Admin role under the package's Manage Actions access."
-                exit 1
+            deleted=0
+            while IFS=$'\t' read -r id digest created tags; do
+              if grep -qxF "$digest" <<< "$keep"; then
+                continue
               fi
-            fi
-            deleted=$((deleted + 1))
-          done < <(gh api --paginate "${versions}?per_page=100" \
-            --jq '.[] | [.id, .name, .created_at, (.metadata.container.tags | join(","))] | @tsv')
-          echo "Deleted ${deleted} older versions; kept $(wc -l <<< "$keep")."
+              echo "Deleting ${digest} ${tags:-(untagged)} from ${created}"
+              if ! gh api -X DELETE "${versions}/${id}" --silent; then
+                # Another run may have deleted it first.
+                if gh api "${versions}/${id}" --silent 2>/dev/null; then
+                  echo "::error::Could not delete ${digest}. Give this repository the Admin role under the package's Manage Actions access."
+                  exit 1
+                fi
+              fi
+              deleted=$((deleted + 1))
+            done < <(gh api --paginate "${versions}?per_page=100" \
+              --jq '.[] | [.id, .name, .created_at, (.metadata.container.tags | join(","))] | @tsv')
+            echo "Deleted ${deleted} older versions; kept $(wc -l <<< "$keep")."
+          done

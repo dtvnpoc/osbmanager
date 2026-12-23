@@ -58,9 +58,9 @@ worker gets just three bind mounts:
 
 | Host path under `OSB_SANDBOX_HOST_DIR` | Worker path                        | Access              |
 | -------------------------------------- | ---------------------------------- | ------------------- |
-| `config/`                              | `/home/node/.config/opencode`      | Shared, read-only   |
-| `<uuid>/workspace/`                    | `/workspace`                       | Private, read/write |
-| `<uuid>/data/`                         | `/home/node/.local/share/opencode` | Private, read/write |
+| `config/`                              | `/root/.config/opencode`      | Shared, read-only   |
+| `<uuid>/workspace/`                    | `/root`                       | Private, read/write |
+| `<uuid>/data/`                         | `/root/.local/share/opencode` | Private, read/write |
 
 Edit the shared configuration through **Settings**, not on disk. The next
 publish removes files that are not in the revision.
@@ -110,7 +110,7 @@ The first start takes a few minutes. Wait for these lines:
 
 ```
 First-start setup code: ...        (only without OSB_ADMIN_*)
-Building sandbox image osb-opencode-sandbox:2.6.7-osb0.2.2 (first start only)...
+Pulling sandbox image ghcr.io/dtvnpoc/osbmanager-sandbox:latest...
 Manager listening on http://0.0.0.0:8080
 ```
 
@@ -165,7 +165,7 @@ example to `1h`).
    npx github:dtvnpoc/osbplugin install --host https://osb.example.com
    ```
 
-   Add `--sync` for settings and skills. Also add `--sync-auth` on trusted
+   Add `--sync` for settings, skills and logins on trusted
    machines that should share provider and remote MCP credentials. Under
    **Settings → Logins**, preview and commit accounts from one machine.
    New sandboxes receive these accounts automatically. Shared OAuth refresh
@@ -249,7 +249,7 @@ git clone https://github.com/dtvnpoc/osbmanager && cd osbmanager
 docker build -f deploy/Dockerfile -t osbmanager .
 ```
 
-osbplugin is fetched from GitHub at `v0.2.2` (`--build-arg OSBPLUGIN_REF=<branch or tag>`).
+osbplugin is fetched from GitHub at `v0.2.3` (`--build-arg OSBPLUGIN_REF=<branch or tag>`).
 To bundle a local checkout instead:
 
 ```sh
@@ -262,7 +262,7 @@ machines keep `--build-arg CARGO_BUILD_JOBS=2` (the default) or lower.
 ## Image publishing
 
 `.github/workflows/docker.yml` builds the image on native amd64 and arm64
-runners and pushes a multi-arch manifest to `ghcr.io/dtvnpoc/osbmanager`:
+runners and pushes multi-arch manifests to `ghcr.io/dtvnpoc/osbmanager` and `ghcr.io/dtvnpoc/osbmanager-sandbox`. Set the sandbox GHCR package visibility to Public on its first publication.
 
 | Trigger        | Tags                                |
 | -------------- | ----------------------------------- |
@@ -278,3 +278,5 @@ Pin `sha-<commit>` or a version only until the next push replaces it. A
 deleted version can be restored for 30 days from the package settings.
 
 To release: `git tag v0.2.0 && git push origin v0.2.0`.
+
+New workers run as root with Docker default capabilities and Node LTS, npm, uv and uvx. Their workspace is mounted at `/root`, with separate shared config and private OpenCode data mounts. Existing containers retain their old image, user and mount layout. To adopt the new layout, back up and recreate them. Set `OSB_SANDBOX_IMAGE` to override the image; for an explicit local build, set `OSB_SANDBOX_IMAGE_CONTEXT=/app/sandbox-image` and a local image tag.

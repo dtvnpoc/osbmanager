@@ -77,7 +77,7 @@ The server listens on `127.0.0.1:8080` by default.
 | `OSB_ADMIN_EMAIL`           |                                       | Create this admin on first start               |
 | `OSB_ADMIN_PASSWORD`        |                                       | Password for that admin                        |
 | `OSB_SANDBOX_HOST_DIR`           | `/sandbox`                            | Dedicated sandbox directory on the Docker host |
-| `OSB_SANDBOX_IMAGE`         | `osb-opencode-sandbox:2.6.7-osb0.2.2` | Sandbox image                                  |
+| `OSB_SANDBOX_IMAGE`         | `ghcr.io/dtvnpoc/osbmanager-sandbox:latest` | Sandbox image                                  |
 | `OSB_SANDBOX_NETWORK`       | `osb-sandboxes`                       | Per-worker bridge name prefix                  |
 | `OSB_SANDBOX_ADD_HOST`      | unset                                 | Optional `name:ip` entry for workers           |
 | `OSB_SANDBOX_IMAGE_CONTEXT` |                                       | Build context used if the image is missing     |
@@ -89,14 +89,14 @@ from source on the host gives workers `OSB_PUBLIC_URL` as the manager address.
 ## Connect an OpenCode client
 
 ```sh
-npx github:dtvnpoc/osbplugin install --host https://manager.example.com
+npx github:dtvnpoc/osbplugin install --host https://manager.example.com --sync
 ```
 
-Add `--sync` for managed files and skills. On trusted machines, add
-`--sync-auth` as well for provider and remote MCP login transfer. Restart OpenCode. When the plugin is not yet
-authorized, the TUI shows an **Authorize** dialog with a link and code; run
-`/osb-auth` to open it again. Approve the device in the manager. The **Connect**
-page in the UI shows the same steps with your manager's URL filled in.
+`--sync` enables files, skills and login transfer; add `--no-sync-auth` to
+keep logins local. In OpenCode Desktop enable the OSB Manager extension and
+run **Connect to OSB Manager** (or `/osb-auth` in TUI). Approve the displayed
+code under Devices. The Connect page offers a small standalone installer
+that avoids the npm dependency download. Admin web sign-in lasts seven days.
 
 See the [osbplugin README](https://github.com/dtvnpoc/osbplugin) for plugin
 details.
@@ -109,10 +109,9 @@ commit. Clients install its files on the next push or connection, without runnin
 the pasted command. Use `@improve-codebase-architecture` to invoke this skill.
 
 **Overview** lets you pull default files and custom paths such as
-`oh-my-opencode-slim.jsonc`, review conflicts and commit changes. **Plugins**
-and **MCP servers** edit the global configuration. **Logins** imports credentials
-from one machine. **History** restores files, skills, profiles and access rules,
-not credentials.
+`oh-my-opencode-slim.jsonc`, review conflicts and save changes. The manager keeps only current settings.
+**Providers** configures gateway URLs and automatic model discovery. **Plugins**
+and **MCP servers** edit `opencode.json`; **Logins** imports credentials from a machine.
 
 **Access** on an MCP server sets it on, off (listed, not started) or hidden for
 every computer, with exceptions by computer name. New computers get the
@@ -133,7 +132,7 @@ This is built for one trusted administrator and machines they trust.
 - Login sync includes OAuth refresh tokens. Sharing can invalidate other sessions.
   File blobs and login values are encrypted at rest; protect `/data/secret.key`
   or supply `OSB_SECRET_KEY` externally. Inline config secrets are still visible
-  in the Files editor and revision history. Prefer environment references.
+  in the Files editor. Prefer environment references.
 - The manager has full access to the Docker API. Workers have no Docker
   socket. The shared configuration is visible to every worker; never put
   per-worker secrets in global config files.

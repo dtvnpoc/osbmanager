@@ -14,7 +14,7 @@
 # memory hungry; raise it on machines with more than 8 GB of RAM.
 
 ARG OSBPLUGIN_REPO=https://github.com/dtvnpoc/osbplugin.git
-ARG OSBPLUGIN_REF=v0.2.2
+ARG OSBPLUGIN_REF=v0.2.3
 
 FROM node:24-bookworm-slim AS ui
 WORKDIR /src/ui
@@ -54,6 +54,7 @@ COPY --from=osbplugin package.json package-lock.json ./
 RUN npm ci --omit=dev
 COPY --from=osbplugin src ./src
 COPY --from=osbplugin bin ./bin
+COPY --from=osbplugin gui ./gui
 RUN rm -f src/*.test.ts
 
 FROM alpine:3.25
@@ -65,16 +66,14 @@ RUN apk add --no-cache ca-certificates tini libstdc++ libgcc
 COPY --from=server /usr/local/bin/osbmanager /usr/local/bin/osbmanager
 COPY --from=ui /src/ui/dist /app/ui
 
-# Build context for the sandbox image. The manager streams it to the host engine
-# on first start.
+# Optional local sandbox build context (set OSB_SANDBOX_IMAGE_CONTEXT explicitly).
 COPY deploy/sandbox /app/sandbox-image
 COPY --from=plugin /opt/osbplugin /app/sandbox-image/osbplugin
 
 ENV OSB_BIND=0.0.0.0:8080 \
     OSB_DATA_DIR=/data \
     OSB_UI_DIR=/app/ui \
-    OSB_SANDBOX_IMAGE=osb-opencode-sandbox:2.6.7-osb0.2.2 \
-    OSB_SANDBOX_IMAGE_CONTEXT=/app/sandbox-image
+    OSB_SANDBOX_IMAGE=ghcr.io/dtvnpoc/osbmanager-sandbox:latest
 
 VOLUME ["/data"]
 EXPOSE 8080

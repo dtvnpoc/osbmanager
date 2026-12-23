@@ -47,7 +47,7 @@ function normalizeMessages(messages: Message[]): Message[] {
 }
 
 export default function App() {
-  const [token, setToken] = useState(() => sessionStorage.getItem(TOKEN_KEY) ?? '')
+  const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) ?? '')
   const [setupRequired, setSetupRequired] = useState<boolean | null>(null)
   const [email, setEmail] = useState('')
   const [busy, setBusy] = useState(false)
@@ -61,6 +61,11 @@ export default function App() {
 
   const [projects, setProjects] = useState<Project[]>([])
   const [sessions, setSessions] = useState<Session[]>([])
+  const [sessionQuery, setSessionQuery] = useState('')
+  const [nextCursor, setNextCursor] = useState<string | null>(null)
+  const [moreBusy, setMoreBusy] = useState(false)
+  const loadedPages = useRef<Session[]>([])
+  const searchGeneration = useRef(0)
   const [messages, setMessages] = useState<Message[]>([])
   const [permissions, setPermissions] = useState<Permission[]>([])
   const [forms, setForms] = useState<PendingForm[]>([])
@@ -86,9 +91,16 @@ export default function App() {
 
   const approvalCode = new URLSearchParams(window.location.search).get('user_code') ?? ''
   const selectedOnline = clients.some((client) => client.id === selectedClient && client.online)
+  const version = clients.find((c) => c.id === selectedClient)?.plugin_version
+  const extended = !!version && version.localeCompare('0.2.3', undefined, { numeric: true }) >= 0
+  const directory = projects.find((p) => p.id === navigation.projectId)?.directory
+  const searchKey = JSON.stringify({
+    ...(sessionQuery.trim() ? { query: sessionQuery.trim() } : {}),
+    ...(directory ? { directory } : {}),
+  })
 
   const clearSession = useCallback(() => {
-    sessionStorage.removeItem(TOKEN_KEY)
+    localStorage.removeItem(TOKEN_KEY)
     tokenRef.current = ''
     setToken('')
     setEmail('')
@@ -234,43 +246,88 @@ export default function App() {
   }, [handleError, refresh, token])
 
   useEffect(() => {
-    if (!token || !selectedClient || !selectedOnline) {
-      return
-    }
-
+    if (!token || !selectedClient || !selectedOnline) return
     let active = true
     let running = false
-
+    let first = true
+    ++searchGeneration.current
+    setNextCursor(null)
+    loadedPages.current = []
+    const params = JSON.parse(searchKey)
     const load = async () => {
-      if (running) {
-        return
-      }
+      if (running) return
       running = true
       try {
-        const [nextProjects, nextSessions] = await Promise.all([
+        const [nextProjects, page] = await Promise.all([
           rpc<Project[]>(selectedClient, 'projects.list'),
-          rpc<Session[]>(selectedClient, 'sessions.list'),
+          extended
+            ? rpc<{ sessions: Session[]; next: string | null }>(
+                selectedClient,
+                'sessions.search',
+                params,
+              )
+            : rpc<Session[]>(selectedClient, 'sessions.list').then((sessions) => ({
+                sessions,
+                next: null,
+              })),
         ])
         if (active && clientRef.current === selectedClient && tokenRef.current === token) {
           setProjects(nextProjects)
-          setSessions(nextSessions)
+          const IDs = new Set(page.sessions.map((s) => s.id))
+          setSessions([
+            ...page.sessions,
+            ...loadedPages.current
+              .filter((s) => !IDs.has(s.id))
+              .map((s) => ({ ...s, busy: false })),
+          ])
+          if (first) {
+            setNextCursor(page.next)
+            first = false
+          }
         }
       } catch (caught) {
-        if (active) {
-          handleError(caught, token)
-        }
+        if (active) handleError(caught, token)
       } finally {
         running = false
       }
     }
-
-    void load()
-    const timer = window.setInterval(load, 4_000)
+    const initial = window.setTimeout(load, 250)
+    const timer = window.setInterval(load, 4000)
     return () => {
       active = false
+      ++searchGeneration.current
+      window.clearTimeout(initial)
       window.clearInterval(timer)
     }
-  }, [handleError, rpc, selectedClient, selectedOnline, token])
+  }, [handleError, rpc, selectedClient, selectedOnline, token, extended, searchKey])
+
+  async function loadMore() {
+    if (!nextCursor || moreBusy) return
+    const generation = searchGeneration.current
+    const client = clientRef.current
+    setMoreBusy(true)
+    try {
+      const page = await rpc<{ sessions: Session[]; next: string | null }>(
+        client,
+        'sessions.search',
+        { ...JSON.parse(searchKey), cursor: nextCursor },
+      )
+      if (generation !== searchGeneration.current || client !== clientRef.current) return
+      loadedPages.current = [
+        ...loadedPages.current,
+        ...page.sessions.filter((s) => !loadedPages.current.some((n) => n.id === s.id)),
+      ]
+      setSessions((current) => [
+        ...current,
+        ...page.sessions.filter((s) => !current.some((n) => n.id === s.id)),
+      ])
+      setNextCursor(page.next)
+    } catch (caught) {
+      handleError(caught, tokenRef.current)
+    } finally {
+      setMoreBusy(false)
+    }
+  }
 
   useEffect(() => {
     if (!token || !selectedClient || !selectedSession || !selectedOnline) {
@@ -367,7 +424,7 @@ export default function App() {
   }
 
   function startSession(result: { token: string; email: string }) {
-    sessionStorage.setItem(TOKEN_KEY, result.token)
+    localStorage.setItem(TOKEN_KEY, result.token)
     tokenRef.current = result.token
     setSetupRequired(false)
     setEmail(result.email)
@@ -383,6 +440,8 @@ export default function App() {
     sessionRef.current = ''
     setSelectedClient(id)
     setSelectedSession('')
+    setSessionQuery('')
+    setNextCursor(null)
     setProjects([])
     setSessions([])
     setMessages([])
@@ -471,7 +530,10 @@ export default function App() {
     }
 
     try {
-      const next = await rpc<Session[]>(clientId, 'sessions.list')
+      const next = extended
+        ? (await rpc<{ sessions: Session[] }>(clientId, 'sessions.search', JSON.parse(searchKey)))
+            .sessions
+        : await rpc<Session[]>(clientId, 'sessions.list')
       if (tokenRef.current === requestToken && clientRef.current === clientId) {
         setSessions(next)
       }
@@ -676,10 +738,26 @@ export default function App() {
         onRefresh={() => void perform(() => refresh(token, true), 'Refreshed')}
         onSelectClient={selectClient}
         onSelectSession={selectSession}
-        onCreateSession={(title) =>
+        sessionQuery={sessionQuery}
+        onSearchSessions={setSessionQuery}
+        nextCursor={nextCursor}
+        moreBusy={moreBusy}
+        onLoadMore={() => void loadMore()}
+        onAddProject={(directory) =>
+          perform(async () => {
+            const id = clientRef.current
+            const project = await rpc<Project>(id, 'projects.add', { directory })
+            if (clientRef.current === id)
+              setProjects((current) => [project, ...current.filter((p) => p.id !== project.id)])
+          }, 'Project added')
+        }
+        onCreateSession={(title, directory) =>
           void perform(async () => {
             const clientId = clientRef.current
-            const params = title ? { title } : {}
+            const params = {
+              ...(title ? { title } : {}),
+              ...(extended && directory ? { directory } : {}),
+            }
             const session = await rpc<Session>(clientId, 'sessions.create', params)
             if (clientRef.current === clientId) {
               setSessions((current) => [

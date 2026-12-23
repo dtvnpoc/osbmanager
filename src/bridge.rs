@@ -248,9 +248,8 @@ impl Drop for PendingCleanup {
 /// request on the client (`/btw`, generated titles) get more time.
 pub fn rpc_timeout(method: &str) -> Duration {
     match method {
-        "sessions.btw" | "sessions.rename" | "sync.scan" | "sync.read" | "sync.credentials" => {
-            LONG_RPC_TIMEOUT
-        }
+        "sessions.btw" | "sessions.rename" | "sync.scan" | "sync.read" | "sync.credentials"
+        | "config.reload" => LONG_RPC_TIMEOUT,
         _ => RPC_TIMEOUT,
     }
 }
@@ -270,7 +269,18 @@ pub fn validate_rpc(method: &str, params: &Value) -> Result<()> {
 
     let valid = match method {
         "projects.list" | "sessions.list" | "catalog.get" | "config.reload" => rules.only(&[]),
-        "sessions.create" => rules.only(&["title"]) && rules.optional_text("title", ID),
+        "projects.add" => rules.only(&["directory"]) && rules.text("directory", 4096),
+        "sessions.search" => {
+            rules.only(&["query", "directory", "cursor"])
+                && rules.optional_text("query", 512)
+                && rules.optional_text("directory", 4096)
+                && rules.optional_text("cursor", 4096)
+        }
+        "sessions.create" => {
+            rules.only(&["title", "directory"])
+                && rules.optional_text("title", ID)
+                && rules.optional_text("directory", 4096)
+        }
         "sessions.get" | "sessions.messages" | "sessions.abort" | "sessions.compact"
         | "sessions.export" | "sessions.delete" | "permissions.list" | "forms.list" => {
             rules.only(&["sessionID"]) && rules.session()

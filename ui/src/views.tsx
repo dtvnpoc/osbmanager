@@ -251,7 +251,8 @@ export function ManagerView(props: ManagerViewProps) {
   const [navOpen, setNavOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [projectId, setProjectId] = useState('')
-  const [query, setQuery] = useState('')
+  const query = props.sessionQuery
+  const setQuery = props.onSearchSessions
   const [tabs, setTabs] = useState<Tab[]>([])
   const [intent, setIntent] = useState<SessionIntent | null>(null)
   const searchRef = useRef<HTMLInputElement>(null)
@@ -319,7 +320,7 @@ export function ManagerView(props: ManagerViewProps) {
 
   const createSession = (title: string) => {
     openAfterCreate.current = true
-    onCreateSession(title)
+    onCreateSession(title, projects.find((p) => p.id === projectId)?.directory)
   }
 
   const openTab = (tab: Tab) => {
@@ -499,39 +500,6 @@ export function ManagerView(props: ManagerViewProps) {
           <IconBtn label="Search sessions" className="osb-desk" onClick={focusSearch}>
             <LuSearch {...ICON} />
           </IconBtn>
-          <IconBtn
-            label="Devices"
-            className="osb-desk"
-            active={view === 'devices'}
-            onClick={() => go('devices')}
-          >
-            <LuBell {...ICON} />
-            {devices.length ? <span className="osb-iconbtn-badge">{devices.length}</span> : null}
-          </IconBtn>
-          <IconBtn
-            label="Settings"
-            className="osb-desk"
-            active={view === 'settings'}
-            onClick={() => go('settings')}
-          >
-            <LuSettings {...ICON} />
-          </IconBtn>
-          <IconBtn
-            label="Sandboxes"
-            className="osb-desk"
-            active={view === 'sandboxes'}
-            onClick={() => go('sandboxes')}
-          >
-            <LuBox {...ICON} />
-          </IconBtn>
-          <IconBtn
-            label="Connect a client"
-            className="osb-desk"
-            active={view === 'connect'}
-            onClick={() => go('connect')}
-          >
-            <LuPlug {...ICON} />
-          </IconBtn>
         </div>
 
         <div className="osb-topbar-title">{mobileTitle}</div>
@@ -624,6 +592,7 @@ export function ManagerView(props: ManagerViewProps) {
           projects={projects}
           selectedClient={selectedClient}
           projectId={projectId}
+          onAddProject={props.onAddProject}
           deviceCount={devices.length}
           email={email}
           busy={busy}
@@ -749,6 +718,7 @@ function Sidebar({
   onLogout,
   onPickClient,
   onPickProject,
+  onAddProject,
   onNavigate,
 }: {
   open: boolean
@@ -764,8 +734,20 @@ function Sidebar({
   onLogout: () => void
   onPickClient: (id: string) => void
   onPickProject: (id: string) => void
+  onAddProject: (directory: string) => Promise<void>
   onNavigate: (view: View) => void
 }) {
+  const [projectSearch, setProjectSearch] = useState('')
+  const [adding, setAdding] = useState(false)
+  const [directory, setDirectory] = useState('')
+  useEffect(() => {
+    setProjectSearch('')
+    setAdding(false)
+    setDirectory('')
+  }, [selectedClient])
+  const matching = projects.filter((p) =>
+    `${p.name} ${p.directory}`.toLowerCase().includes(projectSearch.toLowerCase()),
+  )
   return (
     <aside className={'osb-sidebar' + (open ? ' is-open' : '')}>
       <div className="osb-side-scroll">
@@ -795,7 +777,55 @@ function Sidebar({
                   <div className="osb-side-projects">
                     <div className="osb-side-label osb-side-label-sub">
                       <span>Projects</span>
+                      <button
+                        type="button"
+                        className="osb-iconbtn"
+                        title="Add project"
+                        aria-label="Add project"
+                        disabled={
+                          !c.online ||
+                          busy ||
+                          !c.plugin_version ||
+                          c.plugin_version.localeCompare('0.2.3', undefined, { numeric: true }) < 0
+                        }
+                        onClick={() => setAdding((v) => !v)}
+                      >
+                        <LuPlus {...ICON_SMALL} />
+                      </button>
                     </div>
+                    {c.online && (
+                      <input
+                        className="osb-input"
+                        aria-label="Search projects"
+                        placeholder="Search projects"
+                        value={projectSearch}
+                        onChange={(e) => setProjectSearch(e.target.value)}
+                      />
+                    )}
+                    {adding && c.online && (
+                      <form
+                        className="osb-stack"
+                        onSubmit={(e) => {
+                          e.preventDefault()
+                          if (directory.trim())
+                            void onAddProject(directory.trim()).then(() => {
+                              setAdding(false)
+                              setDirectory('')
+                            })
+                        }}
+                      >
+                        <input
+                          className="osb-input"
+                          aria-label="Project directory"
+                          placeholder="Absolute path on client"
+                          value={directory}
+                          onChange={(e) => setDirectory(e.target.value)}
+                        />
+                        <Btn type="submit" disabled={busy || !directory.trim()}>
+                          Add project
+                        </Btn>
+                      </form>
+                    )}
                     {!c.online ? (
                       <p className="osb-side-empty">Not available while offline.</p>
                     ) : projects.length === 0 ? (
@@ -812,7 +842,7 @@ function Sidebar({
                           <LuFolder {...ICON_SMALL} />
                           <span className="osb-ellipsis">All sessions</span>
                         </button>
-                        {projects.map((p) => (
+                        {matching.map((p) => (
                           <button
                             key={p.id}
                             type="button"

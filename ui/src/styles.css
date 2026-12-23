@@ -3106,3 +3106,5 @@ button.osb-pl-pill {
     justify-content: flex-end;
   }
 }
+
+.osb-side-projects .osb-input { width: 100%; min-width: 0; }

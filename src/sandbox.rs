@@ -13,7 +13,7 @@ use axum::{
 use duckdb::{params, OptionalExt};
 use serde::{Deserialize, Serialize};
 
-const CONTAINER_HOME: &str = "/home/node";
+const CONTAINER_HOME: &str = "/root";
 
 /// Reattach after the manager is replaced. Worker containers and their
 /// individual bridges outlive the Compose service.
@@ -147,10 +147,13 @@ async fn create_sandbox(
     let _guard = state.sandbox_lock.lock().await;
 
     let id = uuid::Uuid::new_v4().to_string();
+    if !engine.image_exists(&state.config.sandbox_image).await? {
+        engine.pull_image(&state.config.sandbox_image).await?;
+    }
     publish(&state).await?;
     let root = &state.config.sandbox_root;
     let image = &state.config.sandbox_image;
-    let (client_id, token) = state.provision_client(&format!("sandbox: {name}"), "/workspace")?;
+    let (client_id, token) = state.provision_client(&format!("sandbox: {name}"), CONTAINER_HOME)?;
     let container = container_name(&id);
     let spec = sandbox_spec(&state, &id, &container, &client_id, &token);
     // Persist the sandbox identity before the worker can open its socket.
@@ -452,7 +455,7 @@ fn sandbox_spec(
     let mut env = vec![
         format!("OSB_MANAGER_URL={manager_url}"),
         format!("OSB_CLIENT_TOKEN={token}"),
-        "OSB_WORKSPACE=/workspace".to_owned(),
+        format!("OSB_WORKSPACE={CONTAINER_HOME}"),
         "OSB_SYNC_CONFIG=1".to_owned(),
         // The global config is the manager's read-only mount. Skills limited
         // to some computers go to ~/.agents/skills instead.

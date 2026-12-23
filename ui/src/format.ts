@@ -17,7 +17,9 @@ export function inProject(directory: string | undefined, project: Project) {
 
 export function projectFor(session: { directory?: string } | undefined, projects: Project[]) {
   if (!session) return undefined
-  return projects.find((project) => inProject(session.directory, project))
+  return projects
+    .filter((project) => inProject(session.directory, project))
+    .sort((a, b) => b.directory.length - a.directory.length)[0]
 }
 
 export function projectLabel(session: Session | undefined, projects: Project[]) {

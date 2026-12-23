@@ -8,7 +8,7 @@ use rand::RngCore;
 use sha2::{Digest, Sha256};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const ADMIN_SESSION_SECONDS: i64 = 12 * 60 * 60;
+pub const ADMIN_SESSION_SECONDS: i64 = 7 * 24 * 60 * 60;
 
 pub fn now() -> i64 {
     SystemTime::now()

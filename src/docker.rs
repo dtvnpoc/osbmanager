@@ -15,9 +15,9 @@ use bollard::{
         RestartPolicyNameEnum,
     },
     query_parameters::{
-        BuildImageOptionsBuilder, CreateContainerOptionsBuilder, InspectImageOptions,
-        ListContainersOptionsBuilder, RemoveContainerOptionsBuilder, StopContainerOptionsBuilder,
-        UploadToContainerOptionsBuilder,
+        BuildImageOptionsBuilder, CreateContainerOptionsBuilder, CreateImageOptionsBuilder,
+        InspectImageOptions, ListContainersOptionsBuilder, RemoveContainerOptionsBuilder,
+        StopContainerOptionsBuilder, UploadToContainerOptionsBuilder,
     },
     Docker, API_DEFAULT_VERSION,
 };
@@ -326,6 +326,19 @@ impl Engine {
         }
     }
 
+    pub async fn pull_image(&self, image: &str) -> Result<()> {
+        let options = CreateImageOptionsBuilder::new().from_image(image).build();
+        let mut progress = self.docker.create_image(Some(options), None, None);
+        while let Some(step) = progress.next().await {
+            let info = step.map_err(engine_error)?;
+            if let Some(detail) = info.error_detail {
+                let message = detail.message.unwrap_or_else(|| "Image pull failed".into());
+                return Err(ApiError::new(StatusCode::BAD_GATEWAY, first_line(&message)));
+            }
+        }
+        Ok(())
+    }
+
     /// Builds `tag` from a local directory containing a Dockerfile. The
     /// context is packed into a tar archive and streamed to the engine.
     pub async fn build_image(&self, tag: &str, context: &Path) -> Result<()> {
@@ -513,23 +526,21 @@ pub struct Bootstrap<'a> {
     pub image_context: Option<&'a Path>,
 }
 
-/// Builds the sandbox image on the host if missing.
+/// Pulls the prebuilt image, or builds an explicit local context if missing.
 pub async fn bootstrap(settings: Bootstrap<'_>) -> Result<()> {
     let engine = Engine::connect().await?;
 
     if !engine.image_exists(settings.image).await? {
-        let Some(context) = settings.image_context else {
+        if let Some(context) = settings.image_context {
             eprintln!(
-                "Sandbox image {} is missing and OSB_SANDBOX_IMAGE_CONTEXT is not set",
+                "Building sandbox image {} from explicit context...",
                 settings.image
             );
-            return Ok(());
-        };
-        eprintln!(
-            "Building sandbox image {} (first start only)...",
-            settings.image
-        );
-        engine.build_image(settings.image, context).await?;
+            engine.build_image(settings.image, context).await?;
+        } else {
+            eprintln!("Pulling sandbox image {}...", settings.image);
+            engine.pull_image(settings.image).await?;
+        }
     }
     Ok(())
 }
@@ -569,8 +580,8 @@ fn sandbox_labels(id: &str, client: &str) -> HashMap<String, String> {
     ])
 }
 
-/// Container settings: unprivileged user, all capabilities dropped, no new
-/// privileges, resource limits, no published ports and no Docker socket.
+/// Root in the container with Docker default capabilities, no new privileges,
+/// resource limits, no published ports and no Docker socket.
 fn sandbox_body(spec: &SandboxSpec) -> ContainerCreateBody {
     let directory = format!("{}/{}", spec.root, spec.id);
     let mut shared = bind(
@@ -582,7 +593,7 @@ fn sandbox_body(spec: &SandboxSpec) -> ContainerCreateBody {
 
     let host_config = HostConfig {
         mounts: Some(vec![
-            bind(format!("{directory}/workspace"), "/workspace"),
+            bind(format!("{directory}/workspace"), &spec.home),
             shared,
             bind(
                 format!("{directory}/data"),
@@ -596,7 +607,6 @@ fn sandbox_body(spec: &SandboxSpec) -> ContainerCreateBody {
         memory: Some(MEMORY_BYTES),
         nano_cpus: Some(NANO_CPUS),
         pids_limit: Some(PIDS_LIMIT),
-        cap_drop: Some(vec!["ALL".to_owned()]),
         security_opt: Some(vec!["no-new-privileges".to_owned()]),
         extra_hosts: (!spec.extra_hosts.is_empty()).then(|| spec.extra_hosts.clone()),
         network_mode: spec.network.clone(),
@@ -606,8 +616,8 @@ fn sandbox_body(spec: &SandboxSpec) -> ContainerCreateBody {
 
     ContainerCreateBody {
         image: Some(spec.image.clone()),
-        user: Some("1000:1000".to_owned()),
-        working_dir: Some("/workspace".to_owned()),
+        user: Some("0:0".to_owned()),
+        working_dir: Some(spec.home.clone()),
         env: Some(spec.env.clone()),
         labels: Some(labels),
         host_config: Some(host_config),
@@ -654,7 +664,7 @@ mod tests {
             client_id: "client".into(),
             image: "osb-opencode-sandbox:2.6.7".into(),
             root: "/sandbox".into(),
-            home: "/home/node".into(),
+            home: "/root".into(),
             env: vec!["OSB_WORKSPACE=/workspace".into()],
             extra_hosts: vec![],
             network: Some("osb-sandboxes".into()),
@@ -726,8 +736,9 @@ mod tests {
         let body = sandbox_body(&spec());
         let host = body.host_config.expect("host config");
 
-        assert_eq!(body.user.as_deref(), Some("1000:1000"));
-        assert_eq!(host.cap_drop, Some(vec!["ALL".to_owned()]));
+        assert_eq!(body.user.as_deref(), Some("0:0"));
+        assert_eq!(host.cap_drop, None);
+        assert_eq!(host.cap_add, None);
         assert_eq!(
             host.security_opt,
             Some(vec!["no-new-privileges".to_owned()])

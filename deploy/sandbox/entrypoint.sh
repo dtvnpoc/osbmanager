@@ -5,7 +5,7 @@ set -eu
 : "${OSB_MANAGER_URL:?OSB_MANAGER_URL is required}"
 : "${OSB_CLIENT_TOKEN:?OSB_CLIENT_TOKEN is required}"
 
-WORKSPACE="${OSB_WORKSPACE:-/workspace}"
+WORKSPACE="${OSB_WORKSPACE:-/root}"
 PORT=4096
 OPENCODE_PASSWORD="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')"
 export OPENCODE_PASSWORD

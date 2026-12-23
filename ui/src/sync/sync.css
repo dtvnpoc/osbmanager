@@ -146,6 +146,61 @@
   height: auto;
   min-height: 30px;
 }
+.sync .provider-entry,
+.sync .provider-form,
+.sync .provider-form > label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 8px;
+}
+.sync .provider-entry {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  gap: 3px;
+}
+.sync .provider-badge {
+  color: var(--ok);
+  font-size: 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 3px 8px;
+}
+.sync .provider-form {
+  gap: 12px;
+}
+.sync .provider-form > .provider-toggle {
+  display: flex;
+  padding: 12px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  align-items: flex-start;
+}
+.sync .provider-form summary {
+  cursor: pointer;
+  padding: 8px 0;
+}
+.sync .provider-form details[open] > .provider-form {
+  padding-top: 8px;
+}
+.sync .provider-models {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  max-height: 360px;
+  overflow: auto;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.sync .provider-models > div {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.sync .provider-models > div:last-child {
+  border: 0;
+}
 @media (max-width: 560px) {
   .sync nav > button:not(.osb-btn) {
     padding: 7px;

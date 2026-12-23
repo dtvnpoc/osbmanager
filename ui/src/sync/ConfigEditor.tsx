@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
-import { parse, modify, applyEdits, type ParseError } from 'jsonc-parser'
+import { modify, applyEdits } from 'jsonc-parser'
 import { Block, Btn, ConfirmButton, Notice, Empty } from '../ui'
 import type { McpState, Rule } from '../types'
 import { computers, describe, noAccess, RuleEditor, withRule } from './Access'
 import { fileBlob, replaceFile, upload, type Controls } from './SettingsPage'
+import { CONFIG_PATH, strictObject } from './config'
 
 const MCP_STATES: { value: McpState; label: string }[] = [
   { value: 'on', label: 'On' },
@@ -25,13 +26,7 @@ type Config = { plugins?: Plugin[]; mcp?: { servers?: Record<string, Server> } }
 const nameOf = (p: Plugin) => (typeof p === 'string' ? p : p.package)
 const bridge = (name: string) => /(?:^|[\\/:])osbplugin(?:[@#\\/]|$)/i.test(name)
 const stringify = (v: unknown) => JSON.stringify(v, null, 2)
-function object(text: string) {
-  const errors: ParseError[] = []
-  const v = parse(text, errors, { allowTrailingComma: true })
-  if (errors.length || !v || typeof v !== 'object' || Array.isArray(v))
-    throw Error('Expected a JSON object. Check syntax before saving.')
-  return v
-}
+const object = strictObject
 
 export function ConfigEditor({
   mcp,
@@ -41,10 +36,7 @@ export function ConfigEditor({
   run,
   commit,
 }: Controls & { mcp: boolean }) {
-  const paths = ['opencode.jsonc', 'opencode.json']
-  const [path, setPath] = useState(
-    paths.find((p) => state.files.some((f) => f.path === p)) || paths[0],
-  )
+  const path = CONFIG_PATH
   const file = state.files.find((f) => f.path === path)
   const [source, setSource] = useState<{ content: string; config: Config }>()
   const [issue, setIssue] = useState('')
@@ -194,19 +186,9 @@ export function ConfigEditor({
   return (
     <>
       <div className="row">
-        <select
-          aria-label="Global config file"
-          value={path}
-          onChange={(e) => {
-            setPath(e.target.value)
-            setPosition(null)
-            editServer('', { type: 'remote' })
-          }}
-        >
-          {paths.map((p) => (
-            <option key={p}>{p}</option>
-          ))}
-        </select>
+        <span style={{ fontSize: '13px', color: 'var(--muted)' }}>
+          Editing canonical <code>opencode.json</code>
+        </span>
         <Btn onClick={() => run(inspect)}>Check machines</Btn>
       </div>
       {status.map((s, i) => (
@@ -387,7 +369,7 @@ export function ConfigEditor({
                   ? 'headers, oauth (client_id, client_secret, scope, callback_port, redirect_uri, auth_server_metadata_url)'
                   : 'cwd, environment'}
                 , codemode, timeout, protocol, pool. Use {'{env:NAME}'} for secrets. Inline values
-                appear in file history.
+                are shared in the config.
               </small>
               <textarea
                 rows={6}

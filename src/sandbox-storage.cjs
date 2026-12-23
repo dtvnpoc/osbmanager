@@ -2,7 +2,6 @@
 const fs = require('node:fs')
 const { join, dirname } = require('node:path')
 const { randomUUID } = require('node:crypto')
-const { parse, modify, applyEdits } = require('/opt/osbplugin/node_modules/jsonc-parser')
 
 const [action, id] = process.argv.slice(1)
 const root = '/storage'
@@ -46,7 +45,6 @@ function workspace() {
     for (const key of ['workspace', 'data']) {
       const child = join(dir, key)
       fs.mkdirSync(child, { mode: 0o700 })
-      fs.chownSync(child, 1000, 1000)
     }
   } catch (error) {
     fs.rmSync(dir, { recursive: true, force: true })
@@ -54,28 +52,19 @@ function workspace() {
   }
 }
 
-function bridge(bytes, add) {
-  const text = bytes.toString('utf8')
-  const errors = []
-  const doc = parse(text, errors, { allowTrailingComma: true })
-  check(!errors.length && doc && typeof doc === 'object' && !Array.isArray(doc))
+function bridge(bytes) {
+  const doc = JSON.parse(bytes.toString('utf8'))
+  check(doc && typeof doc === 'object' && !Array.isArray(doc))
   const plugins = doc.plugins ?? []
   check(Array.isArray(plugins))
   const next = plugins.filter((item) => {
-    const name = typeof item === 'string' ? item : item?.package
+    const name = typeof item === 'string' ? item : Array.isArray(item) ? item[0] : item?.package
     return !/(?:^|[\\/:])osbplugin(?:[@#\\/]|$)/i.test(String(name ?? ''))
   })
   // The manager origin and the per-worker token come from the worker environment.
-  if (add) next.push({ package: '/opt/osbplugin', options: { sync: true } })
-  if (!add && next.length === plugins.length) return bytes
-  return Buffer.from(
-    applyEdits(
-      text,
-      modify(text, ['plugins'], next, {
-        formattingOptions: { insertSpaces: true, tabSize: 2, eol: '\n' },
-      }),
-    ),
-  )
+  next.push({ package: '/opt/osbplugin', options: { sync: true } })
+  doc.plugins = next
+  return Buffer.from(JSON.stringify(doc, null, 2) + '\n')
 }
 
 const CONFIG = join(root, 'config')
@@ -111,10 +100,14 @@ function publish() {
   for (const [index, path] of JSON.parse(fs.readFileSync('/tmp/paths.json', 'utf8')).entries()) {
     check(path.split('/').every((p) => p && p !== '.' && p !== '..'))
     let bytes = fs.readFileSync(`/tmp/blob-${index}`)
-    if (/^opencode\.jsonc?$/i.test(path)) bytes = bridge(bytes, path === 'opencode.jsonc')
+    check(!/^opencode\.jsonc$/i.test(path))
+    if (/^opencode\.json$/i.test(path)) {
+      check(path === 'opencode.json' && !files.has(path))
+      bytes = bridge(bytes)
+    }
     files.set(path, bytes)
   }
-  if (!files.has('opencode.jsonc')) files.set('opencode.jsonc', bridge(Buffer.from('{}'), true))
+  if (!files.has('opencode.json')) files.set('opencode.json', bridge(Buffer.from('{}')))
   prune(dir, '', files)
   for (const [path, bytes] of files) {
     const dest = join(dir, path)

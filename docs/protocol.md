@@ -94,9 +94,11 @@ retried automatically. Calls to offline clients fail immediately.
 | Method              | Params                                         | Result                           | Web UI           |
 | ------------------- | ---------------------------------------------- | -------------------------------- | ---------------- |
 | `projects.list`     | `{}`                                           | `[{ id, name, directory }]`      |                  |
+| `projects.add` | `{ directory }` | `{ id, name, directory }` |
+| `sessions.search` | `{ query?, directory?, cursor? }` | `{ sessions: SessionSummary[], next: string | null }` |
 | `sessions.list`     | `{}`                                           | `[SessionSummary]`               |                  |
 | `sessions.get`      | `{ sessionID }`                                | `SessionInfo`                    | `/usage`         |
-| `sessions.create`   | `{ title? }`                                   | `SessionSummary`                 | `/new`           |
+| `sessions.create`   | `{ title?, directory? }`                                   | `SessionSummary`                 | `/new`           |
 | `sessions.delete`   | `{ sessionID }`                                | `{}`                             |                  |
 | `sessions.messages` | `{ sessionID }`                                | `[Message]` (last 200)           |                  |
 | `sessions.prompt`   | `{ sessionID, text, delivery? }`               | `{ id }`                         |                  |
@@ -172,7 +174,7 @@ earlier), such as WakaCode's title bar item, without plugin-specific code:
 
 ### Settings
 
-See [Settings sync](sync.md) for `/api/sync`, profiles, revision history,
+See [Settings sync](sync.md) for `/api/sync`, profiles, current snapshot,
 GitHub skills, conflicts and login import. The old `/api/settings` snapshot
 endpoint was removed in 0.2. The three internal `sync.*` methods are not
 available through the generic client RPC route.
@@ -215,8 +217,7 @@ socket. See the plugin's
 
 ## Settings sync on the client
 
-`--sync` enables file and skill sync. `--sync --sync-auth` also enables
-provider and remote MCP login transfer for this manager. Both are enabled
+`--sync` enables files, skills and provider and remote MCP login transfer for this manager. Use `--no-sync-auth` to opt out of login transfer. Both are enabled
 for newly created sandboxes. Trust the administrator and every enrolled
 machine: configuration can execute code, and a machine that controls its
 client token can claim sync capabilities. Revoke untrusted devices.
@@ -231,8 +232,7 @@ whenever the manager can reach the engine socket.
 
 - The manager talks to the engine through the Docker Engine API on its unix
   socket (`DOCKER_HOST=unix://...`, default `/var/run/docker.sock`). It never
-  runs the `docker` CLI. It negotiates the API version and builds the worker
-  image from `OSB_SANDBOX_IMAGE_CONTEXT` if missing.
+  runs the `docker` CLI. It negotiates the API version and pulls the prebuilt worker image if missing, or builds from an explicitly configured `OSB_SANDBOX_IMAGE_CONTEXT`.
 - When the manager runs in a container, it finds its own container ID from
   the `/etc/hostname` bind mount in `/proc/self/mountinfo`, so the container
   name and hostname do not matter. Each worker joins a separate
@@ -257,7 +257,7 @@ whenever the manager can reach the engine socket.
   `OSB_MANAGER_URL`, `OSB_CLIENT_TOKEN`, `OSB_WORKSPACE` and, for the internal
   HTTP address, `OSB_TRUST_INTERNAL_HTTP=1`. The plugin enrolls from these
   variables without the device flow.
-- Workers run as uid 1000 with all capabilities dropped and
+- New workers run as root with Docker default capabilities and
   `no-new-privileges`, publish no ports, and never see a Docker socket.
 - Delete removes the container, revokes the client token, and removes the
   sandbox directory only if it is a canonical UUID directory with a matching

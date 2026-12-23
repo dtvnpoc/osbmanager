@@ -382,47 +382,41 @@ async fn device_enrollment_websocket_rpc_and_revocation() {
             .unwrap();
         assert_eq!(response.status(), 400);
     }
-    let detail: Value = harness
-        .http
-        .get(harness.url("/api/sync/history/1"))
-        .bearer_auth(&admin)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(detail["changes"][0]["status"], "added");
-    assert!(!detail.to_string().contains("synthetic-secret"));
-    let restored: Value = harness
-        .http
-        .post(harness.url("/api/sync/history/0/restore"))
-        .bearer_auth(&admin)
-        .json(&json!({"base_revision":1}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(restored["revision"], 2);
-    assert_eq!(restored["files"], json!([]));
-    assert_eq!(restored["logins"][0]["kind"], "key");
-    let restored_frame = next_json(&mut socket).await;
-    assert_eq!(restored_frame["revision"], 2);
-    // Restoring a revision restores its access rules too.
-    assert_eq!(restored_frame["mcp"], json!({}));
     assert_eq!(
         harness
             .http
-            .get(&blob_url)
-            .bearer_auth(&client_token)
+            .get(harness.url("/api/sync/history/1"))
+            .bearer_auth(&admin)
             .send()
             .await
             .unwrap()
             .status(),
         404
     );
+    assert_eq!(
+        harness
+            .http
+            .post(harness.url("/api/sync/history/0/restore"))
+            .bearer_auth(&admin)
+            .json(&json!({"base_revision":1}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    let latest: Value = harness
+        .http
+        .get(harness.url("/api/sync"))
+        .bearer_auth(&admin)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(latest["revision"], 1);
+    assert!(!latest.to_string().contains("synthetic-secret"));
 
     // Revocation closes the socket and invalidates the token.
     let revoked = harness

@@ -523,6 +523,15 @@ async fn run_client_socket(
         shared: shared_config,
         access: capabilities.access,
     };
+    let canonical_config = capabilities.version.as_deref().is_some_and(|version| {
+        let mut parts = version.split('.').filter_map(|n| n.parse::<u32>().ok());
+        (
+            parts.next().unwrap_or(0),
+            parts.next().unwrap_or(0),
+            parts.next().unwrap_or(0),
+        ) >= (0, 2, 3)
+    });
+    let mut main_config_skipped = false;
     let mut heartbeat = time::interval(Duration::from_secs(15));
     let mut last_seen = Instant::now();
 
@@ -547,7 +556,15 @@ async fn run_client_socket(
                     }
                     let settings = settings_rx.borrow_and_update().clone();
                     current_revision = settings.revision;
-                    let frame = settings.websocket_frame(&peer);
+                    let mut frame = settings.websocket_frame(&peer);
+                    main_config_skipped = false;
+                    if !shared_config && !canonical_config {
+                        if let Some(files) = frame["files"].as_array_mut() {
+                            let before = files.len();
+                            files.retain(|f| f["path"] != "opencode.json");
+                            main_config_skipped = before != files.len();
+                        }
+                    }
                     if shared_config {
                         match crate::sandbox::publish(&state).await {
                             Ok(revision) if revision != current_revision => continue,
@@ -586,7 +603,10 @@ async fn run_client_socket(
                 inbound = socket.recv() => {
                     let Ok(message) = inbound else { break };
                     last_seen = Instant::now();
-                    if let Incoming::Json(Some(frame)) = message {
+                    if let Incoming::Json(Some(mut frame)) = message {
+                        if main_config_skipped && frame["type"] == "settings_applied" && frame["error"].is_null() {
+                            frame["error"] = json!("upgrade_required");
+                        }
                         handle_client_frame(&state, &client_id, &generation, current_revision, frame);
                     }
                 }
@@ -615,7 +635,10 @@ fn handle_client_frame(
                 Some(Value::String(e))
                     if matches!(
                         e.as_str(),
-                        "credentials_unavailable" | "credentials_failed" | "blob_fetch_failed"
+                        "credentials_unavailable"
+                            | "credentials_failed"
+                            | "blob_fetch_failed"
+                            | "upgrade_required"
                     ) =>
                 {
                     Some(e.as_str())

@@ -13,6 +13,8 @@ import type {
 } from '../types'
 import { ConfigEditor } from './ConfigEditor'
 import { Skills } from './Skills'
+import { Providers } from './Providers'
+import { CONFIG_PATH, canonicalPath, strictObject, canonicalConfig } from './config'
 import './sync.css'
 
 export type Controls = {
@@ -22,7 +24,15 @@ export type Controls = {
   run: (fn: () => Promise<void>) => void
   commit: (message: string, patch: Record<string, unknown>) => Promise<void>
 }
-const tabs = ['Overview', 'Plugins', 'MCP servers', 'Skills', 'Logins', 'Files', 'History'] as const
+const tabs = [
+  'Overview',
+  'Providers',
+  'Plugins',
+  'MCP servers',
+  'Skills',
+  'Logins',
+  'Files',
+] as const
 type Tab = (typeof tabs)[number]
 const when = (n: number | null) => (n ? new Date(n * 1000).toLocaleString() : 'Never')
 export const fileBlob = (api: SyncApi, sha: string) => api<Blob>(`/api/sync/blobs/${sha}`)
@@ -37,7 +47,7 @@ export const replaceFile = (files: SettingsFile[], file: SettingsFile) => [
 ]
 export const includePath = (profile: Profile, path: string) => ({
   ...profile,
-  custom: Array.from(new Set([...profile.custom, path])),
+  custom: Array.from(new Set([...profile.custom, canonicalPath(path)])),
 })
 
 export function SettingsPage({
@@ -68,18 +78,17 @@ export function SettingsPage({
   }
   const saved = (s: Settings) => {
     onSettings(s)
-    setNotice(`Revision ${s.revision} saved. Check Machines for sync results.`)
+    setNotice('Settings saved. Check Machines on Overview for sync results.')
   }
   const props: Controls = {
     state,
     clients,
     api,
     run,
-    commit: async (message, patch) => {
+    commit: async (_message, patch) => {
       saved(
         await api<Settings>('/api/sync/commit', 'POST', {
           base_revision: state.revision,
-          message,
           profile: state.profile,
           files: state.files.map(({ path, sha256 }) => ({ path, sha256 })),
           ...patch,
@@ -92,7 +101,7 @@ export function SettingsPage({
       title="Settings"
       hint={
         state.revision
-          ? `Revision ${state.revision} · ${state.message} · ${state.source} · ${when(state.created_at)}`
+          ? `Last saved ${when(state.created_at)}`
           : 'Choose what to sync, then pull from a machine or add settings here.'
       }
     >
@@ -125,13 +134,13 @@ export function SettingsPage({
         {notice && <Notice tone="success">{notice}</Notice>}
         <fieldset disabled={busy} key={`${state.revision}-${tab}`}>
           {tab === 'Overview' && <Overview {...props} />}
+          {tab === 'Providers' && <Providers {...props} />}
           {(tab === 'Plugins' || tab === 'MCP servers') && (
             <ConfigEditor {...props} mcp={tab === 'MCP servers'} />
           )}
           {tab === 'Skills' && <Skills {...props} />}
           {tab === 'Logins' && <Logins {...props} />}
           {tab === 'Files' && <Files {...props} />}
-          {tab === 'History' && <History {...props} saved={saved} />}
         </fieldset>
       </div>
     </Page>
@@ -198,7 +207,6 @@ function Overview(props: Controls) {
   const { state, run, commit } = props
   const [profile, setProfile] = useState(state.profile)
   const [pattern, setPattern] = useState('')
-  const [message, setMessage] = useState('Update synced paths')
   return (
     <>
       <Block
@@ -260,12 +268,10 @@ function Overview(props: Controls) {
           </Btn>
         </form>
         <div className="row">
-          <input
-            aria-label="Commit message"
-            value={message}
-            onChange={(e) => setMessage(e.target.value)}
-          />
-          <Btn variant="primary" onClick={() => run(() => commit(message, { profile }))}>
+          <Btn
+            variant="primary"
+            onClick={() => run(() => commit('Update synced paths', { profile }))}
+          >
             Save profile
           </Btn>
         </div>
@@ -297,7 +303,6 @@ function Pull({
   const [source, setSource] = useState('')
   const [preview, setPreview] = useState<Preview>()
   const [selected, setSelected] = useState<string[]>([])
-  const [message, setMessage] = useState('')
   const [compare, setCompare] = useState('')
   const id = source || eligible[0]?.id
   function toggle(key: string) {
@@ -311,7 +316,6 @@ function Pull({
       include_logins: auth,
     })
     setPreview(p)
-    setMessage(`Import ${auth ? 'logins' : 'files'} from ${p.client_name}`)
     setSelected(
       auth
         ? p.logins.filter((l) => l.status !== 'unchanged').map((l) => l.id)
@@ -323,6 +327,9 @@ function Pull({
     const files = state.files
       .filter((f) => !selected.includes(f.path))
       .concat(preview.files.filter((f) => selected.includes(f.path) && f.status !== 'removed'))
+    const message = auth
+      ? `Import logins from ${preview.client_name}`
+      : `Import files from ${preview.client_name}`
     await commit(message, {
       pull_id: preview.pull_id,
       ...(auth ? { logins: { import: selected } } : { files, profile }),
@@ -334,7 +341,7 @@ function Pull({
       hint={
         auth
           ? 'Select a trusted source. Importing pushes the selected logins to every auth-enabled machine and sandbox.'
-          : 'Review changes before committing. Missing files are not removed unless selected.'
+          : 'Review changes before syncing. Missing files are not removed unless selected.'
       }
     >
       {eligible.length ? (
@@ -358,7 +365,9 @@ function Pull({
           </Btn>
         </div>
       ) : (
-        <Empty>Connect a machine with {auth ? '--sync --sync-auth' : '--sync'} enabled.</Empty>
+        <Empty>
+          Connect a machine with --sync enabled{auth ? ' and login sharing allowed' : ''}.
+        </Empty>
       )}
       {preview && (
         <>
@@ -411,13 +420,8 @@ function Pull({
             <Empty>No matching items found.</Empty>
           )}
           <div className="row">
-            <input
-              aria-label="Import message"
-              value={message}
-              onChange={(e) => setMessage(e.target.value)}
-            />
             <Btn variant="primary" disabled={!selected.length} onClick={() => run(save)}>
-              Commit {selected.length} & push
+              Import {selected.length} & push
             </Btn>
             <Btn onClick={() => setPreview(undefined)}>Cancel</Btn>
           </div>
@@ -441,7 +445,9 @@ function Machines({ state, clients, api, run, commit }: Controls) {
               {c.compression ? ` · ${c.compression}` : ''}
               {c.sync_auth ? ' · Logins enabled' : ''}
               <small>
-                {c.location} · Revision {c.applied_revision ?? '–'} · {when(c.synced_at)}
+                {c.location} ·{' '}
+                {c.applied_revision === state.revision ? 'Up to date' : 'Not up to date'} ·{' '}
+                {when(c.synced_at)}
               </small>
             </span>
             <Btn
@@ -456,10 +462,12 @@ function Machines({ state, clients, api, run, commit }: Controls) {
           {c.sync_error && <Notice tone="error">{c.sync_error}</Notice>}
           {c.conflicts.map((f) => {
             const remote =
-              state.files.find((v) => v.path === f.path) ??
+              state.files.find((v) => v.path === canonicalPath(f.path)) ??
               state.skills
                 .flatMap((s) => s.files.map((v) => ({ ...v, path: `skills/${s.id}/${v.path}` })))
                 .find((v) => v.path === f.path)
+            const configConflicts = c.conflicts.filter((f) => canonicalPath(f.path) === CONFIG_PATH)
+            const dualConfig = canonicalPath(f.path) === CONFIG_PATH && configConflicts.length > 1
             const local =
               review?.client === c.id && review.file.path === f.path ? review.file : null
             return (
@@ -493,37 +501,59 @@ function Machines({ state, clients, api, run, commit }: Controls) {
                       after={remote?.sha256}
                       binary={local.binary || remote?.binary}
                     />
+                    {dualConfig && (
+                      <Notice tone="warning">
+                        Both local config files exist. Replace both with the manager copy, or pull
+                        files to import their combined settings first.
+                      </Notice>
+                    )}
                     <div className="row">
                       <ConfirmButton
                         label={remote ? 'Use manager copy' : 'Remove on machine'}
-                        confirmLabel="Confirm overwrite"
+                        confirmLabel={
+                          dualConfig ? 'Replace both config files' : 'Confirm overwrite'
+                        }
                         onConfirm={() =>
                           run(async () => {
                             await api(`/api/clients/${c.id}/sync`, 'POST', {
-                              force: [local],
+                              force: dualConfig ? configConflicts : [local],
                               base_revision: state.revision,
                             })
                             setReview(undefined)
                           })
                         }
                       />
-                      {!state.skills.some((s) => f.path.startsWith(`skills/${s.id}/`)) && (
-                        <ConfirmButton
-                          label="Keep machine copy"
-                          confirmLabel="Push to all"
-                          tone="primary"
-                          onConfirm={() =>
-                            run(() =>
-                              commit(`Keep ${c.name} copy of ${f.path}`, {
-                                files: replaceFile(state.files, local),
-                                profile: remote
-                                  ? state.profile
-                                  : includePath(state.profile, f.path),
-                              }),
-                            )
-                          }
-                        />
-                      )}
+                      {!dualConfig &&
+                        !state.skills.some((s) => f.path.startsWith(`skills/${s.id}/`)) && (
+                          <ConfirmButton
+                            label="Keep machine copy"
+                            confirmLabel="Push to all"
+                            tone="primary"
+                            onConfirm={() =>
+                              run(async () => {
+                                const path = canonicalPath(local.path)
+                                const file =
+                                  path === CONFIG_PATH
+                                    ? await upload(
+                                        api,
+                                        path,
+                                        new Blob([
+                                          canonicalConfig(
+                                            await (await fileBlob(api, local.sha256)).text(),
+                                          ),
+                                        ]),
+                                      )
+                                    : local
+                                await commit(`Keep ${c.name} copy of ${f.path}`, {
+                                  files: replaceFile(state.files, file),
+                                  profile: remote
+                                    ? state.profile
+                                    : includePath(state.profile, path),
+                                })
+                              })
+                            }
+                          />
+                        )}
                       <Btn onClick={() => setReview(undefined)}>Cancel</Btn>
                     </div>
                   </>
@@ -610,16 +640,26 @@ function Logins(props: Controls) {
 
 function Files({ state, api, run, commit }: Controls) {
   const [path, setPath] = useState(''),
-    [body, setBody] = useState(''),
-    [message, setMessage] = useState('')
+    [body, setBody] = useState('')
   const [binary, setBinary] = useState<File>()
   async function save() {
-    const file = await upload(api, path, binary ?? new Blob([body]))
-    await commit(message || `Update ${path}`, {
+    const target = canonicalPath(path.trim())
+    let content: Blob = binary ?? new Blob([body])
+    if (target === CONFIG_PATH) {
+      const text = await content.text()
+      // Import a legacy JSONC file, but require strict JSON when editing the canonical path.
+      content = new Blob([
+        path.trim() === CONFIG_PATH
+          ? JSON.stringify(strictObject(text), null, 2) + '\n'
+          : canonicalConfig(text),
+      ])
+    }
+    const file = await upload(api, target, content)
+    await commit(`Update ${path}`, {
       files: replaceFile(state.files, file),
-      profile: state.files.some((f) => f.path === path)
+      profile: state.files.some((f) => f.path === target)
         ? state.profile
-        : includePath(state.profile, path),
+        : includePath(state.profile, target),
     })
   }
   return (
@@ -661,7 +701,7 @@ function Files({ state, api, run, commit }: Controls) {
       </Block>
       <Block
         title="Add or edit a file"
-        hint="New paths are added to the sync profile. Files and scripts can change what runs on every machine."
+        hint="New paths are added to sync. Use strict JSON for opencode.json; uploaded opencode.jsonc is converted. Other files are unchanged."
       >
         <input
           placeholder="Relative path"
@@ -693,137 +733,11 @@ function Files({ state, api, run, commit }: Controls) {
           />
         )}
         <div className="row">
-          <input
-            placeholder="Commit message"
-            aria-label="Commit message"
-            value={message}
-            onChange={(e) => setMessage(e.target.value)}
-          />
           <Btn variant="primary" disabled={!path} onClick={() => run(save)}>
-            Commit & push
+            Save & push
           </Btn>
         </div>
       </Block>
     </>
-  )
-}
-
-type Summary = {
-  revision: number
-  message: string
-  source: string
-  created_at: number
-  added: number
-  modified: number
-  removed: number
-  logins_changed: boolean
-  skills_changed: number
-  access_changed?: boolean
-}
-type Detail = {
-  changes: {
-    path: string
-    sha256: string | null
-    previous: string | null
-    binary: boolean
-    status: string
-  }[]
-  logins: { id: string; label: string; status: string }[]
-  skill_changes: { id: string; status: string }[]
-  revision: number
-  profile: Profile
-}
-function History({ state, api, run, saved }: Controls & { saved: (s: Settings) => void }) {
-  const [items, setItems] = useState<Summary[]>([]),
-    [detail, setDetail] = useState<Detail>(),
-    [compare, setCompare] = useState('')
-  const [error, setError] = useState('')
-  useEffect(() => {
-    api<Summary[]>('/api/sync/history?limit=200')
-      .then(setItems)
-      .catch((e) => setError(e.message))
-  }, [api])
-  return (
-    <Block
-      title="Revision history"
-      hint="Restore creates a new revision. Login values are never restored."
-    >
-      {error && <Notice tone="error">{error}</Notice>}
-      {!items.length && <Empty>No revisions to show.</Empty>}
-      {items.map((r) => (
-        <div className="entry" key={r.revision}>
-          <div className="row">
-            <span>
-              <strong>
-                #{r.revision} {r.message}
-              </strong>
-              <small>
-                {when(r.created_at)} · {r.source} · +{r.added} / {r.modified} edited / −{r.removed}{' '}
-                · {r.skills_changed} skills{r.logins_changed ? ' · Logins changed' : ''}
-                {r.access_changed ? ' · Access changed' : ''}
-              </small>
-            </span>
-            <Btn
-              variant="outline"
-              onClick={() =>
-                run(async () => {
-                  setCompare('')
-                  setDetail(
-                    detail?.revision === r.revision
-                      ? undefined
-                      : await api<Detail>(`/api/sync/history/${r.revision}`),
-                  )
-                })
-              }
-            >
-              Changes
-            </Btn>
-          </div>
-          {detail?.revision === r.revision && (
-            <>
-              <small>
-                Profile:{' '}
-                {[...detail.profile.defaults, ...detail.profile.custom].join(', ') || 'None'}
-              </small>
-              {detail.changes.map((f) => (
-                <div key={f.path}>
-                  <Btn onClick={() => setCompare(compare === f.path ? '' : f.path)}>
-                    {f.path} · {f.status}
-                  </Btn>
-                  {compare === f.path && (
-                    <Diff api={api} before={f.previous} after={f.sha256} binary={f.binary} />
-                  )}
-                </div>
-              ))}
-              {detail.logins.map((l) => (
-                <p key={l.id}>
-                  {l.label} · {l.status}
-                </p>
-              ))}
-              {detail.skill_changes.map((s) => (
-                <p key={s.id}>
-                  {s.id} · {s.status}
-                </p>
-              ))}
-              {r.revision !== state.revision && (
-                <ConfirmButton
-                  label="Restore"
-                  confirmLabel="Restore & push"
-                  onConfirm={() =>
-                    run(async () =>
-                      saved(
-                        await api(`/api/sync/history/${r.revision}/restore`, 'POST', {
-                          base_revision: state.revision,
-                        }),
-                      ),
-                    )
-                  }
-                />
-              )}
-            </>
-          )}
-        </div>
-      ))}
-    </Block>
   )
 }

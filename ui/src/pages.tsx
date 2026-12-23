@@ -28,7 +28,8 @@ function isLocalUrl(url: string) {
 export function ConnectGuide({ publicUrl }: { publicUrl: string }) {
   const [copied, setCopied] = useState(false)
   const url = publicUrl.trim().replace(/\/+$/, '')
-  const command = `npx github:dtvnpoc/osbplugin install --host ${url || '<publicUrl>'}`
+  const curl = /Win/i.test(navigator.platform) ? 'curl.exe' : 'curl'
+  const command = `${curl} -fsSL https://raw.githubusercontent.com/dtvnpoc/osbplugin/main/bin/install.mjs -o osb-install.mjs && node osb-install.mjs install --host ${url || '<publicUrl>'} --sync`
   const insecure = url !== '' && !url.toLowerCase().startsWith('https://') && !isLocalUrl(url)
   const local = url !== '' && isLocalUrl(url)
 
@@ -76,13 +77,12 @@ export function ConnectGuide({ publicUrl }: { publicUrl: string }) {
 
         <ol className="osb-steps">
           <li>
-            <strong>Run the command.</strong> It installs the plugin into OpenCode. Append{' '}
-            <code> --sync</code> for managed files and skills. On trusted machines, add
-            <code> --sync-auth</code> too to share provider and MCP logins.
+            <strong>Run the command.</strong> This enables settings, skills and login sync. Add{' '}
+            <code>--no-sync-auth</code> to keep logins local.
           </li>
           <li>
-            <strong>Open OpenCode.</strong> The plugin opens an <em>Auth</em> dialog showing a link
-            and a short code.
+            <strong>Open OpenCode.</strong> In Desktop, enable the OSB Manager extension and run{' '}
+            <em>Connect to OSB Manager</em> from the command palette. In TUI, use /osb-auth.
           </li>
           <li>
             <strong>Approve it here.</strong> The request appears under <em>Devices</em> with its
@@ -106,6 +106,9 @@ export function HomePage({
   publicUrl,
   busy,
   sessions,
+  nextCursor,
+  moreBusy,
+  onLoadMore,
   projects,
   selectedClient,
   query,
@@ -126,9 +129,6 @@ export function HomePage({
   onOpenSession: (id: string) => void
   onNewSession: (title: string) => void
 }) {
-  const [creating, setCreating] = useState(false)
-  const [title, setTitle] = useState('')
-
   const client = clients.find((c) => c.id === selectedClient)
   const offline = !!client && !client.online
   const project = projects.find((p) => p.id === projectId)
@@ -201,13 +201,13 @@ export function HomePage({
                       ? `${client.conflicts.length} conflicts`
                       : client.applied_revision === null
                         ? 'never applied'
-                        : `applied rev ${client.applied_revision}`}
+                        : 'Synced'}
                   {client.sync &&
                   !client.conflicts.length &&
                   current !== null &&
                   !upToDate &&
                   client.applied_revision !== null
-                    ? ` / ${current}`
+                    ? ' / updating'
                     : ''}
                 </Tag>
                 {client.sync_error ? (
@@ -259,41 +259,12 @@ export function HomePage({
             type="button"
             className="osb-text-action"
             disabled={busy || !client || offline}
-            onClick={() => setCreating((open) => !open)}
+            onClick={() => onNewSession('')}
           >
             <LuPlus {...ICON_SMALL} />
             New session
           </button>
         </div>
-
-        {creating ? (
-          <form
-            className="osb-create"
-            onSubmit={(e) => {
-              e.preventDefault()
-              onNewSession(title.trim())
-              setTitle('')
-              setCreating(false)
-            }}
-          >
-            <input
-              className="osb-input"
-              autoFocus
-              placeholder="Session title (optional)"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') setCreating(false)
-              }}
-            />
-            <Btn type="submit" variant="primary" disabled={busy || offline}>
-              Create
-            </Btn>
-            <Btn variant="ghost" onClick={() => setCreating(false)}>
-              Cancel
-            </Btn>
-          </form>
-        ) : null}
 
         {sessions.length === 0 ? (
           <Empty>
@@ -302,34 +273,54 @@ export function HomePage({
         ) : visible.length === 0 ? (
           <Empty>No sessions match.</Empty>
         ) : (
-          <ul className="osb-rows">
-            {visible.map((session) => {
-              const owner = projectFor(session, projects)
-              const label = projectLabel(session, projects)
+          <div>
+            {[true, false].map((running) => {
+              const group = visible.filter((s) => !!s.busy === running)
+              if (!group.length) return null
               return (
-                <li key={session.id}>
-                  <button
-                    type="button"
-                    className="osb-row"
-                    title={
-                      session.directory ? `${session.title}\n${session.directory}` : session.title
-                    }
-                    onClick={() => onOpenSession(session.id)}
-                  >
-                    <span className="osb-badge">
-                      {letterOf(owner?.name || session.directory || session.title)}
-                    </span>
-                    <span className="osb-row-title">{session.title || 'Untitled'}</span>
-                    <span className="osb-row-project">{label}</span>
-                    {session.busy ? <Spinner /> : null}
-                    {session.updated ? (
-                      <span className="osb-row-time">{timeAgo(session.updated)}</span>
-                    ) : null}
-                  </button>
-                </li>
+                <div key={String(running)}>
+                  <div className="osb-group-head">
+                    <span>{running ? 'Running' : 'Recent'}</span>
+                  </div>
+                  <ul className="osb-rows">
+                    {group.map((session) => {
+                      const owner = projectFor(session, projects)
+                      const label = projectLabel(session, projects)
+                      return (
+                        <li key={session.id}>
+                          <button
+                            type="button"
+                            className="osb-row"
+                            title={
+                              session.directory
+                                ? `${session.title}\n${session.directory}`
+                                : session.title
+                            }
+                            onClick={() => onOpenSession(session.id)}
+                          >
+                            <span className="osb-badge">
+                              {letterOf(owner?.name || session.directory || session.title)}
+                            </span>
+                            <span className="osb-row-title">{session.title || 'Untitled'}</span>
+                            <span className="osb-row-project">{label}</span>
+                            {session.busy ? <Spinner /> : null}
+                            {session.updated ? (
+                              <span className="osb-row-time">{timeAgo(session.updated)}</span>
+                            ) : null}
+                          </button>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                </div>
               )
             })}
-          </ul>
+          </div>
+        )}
+        {nextCursor && (
+          <Btn disabled={moreBusy || offline} onClick={onLoadMore}>
+            Load more
+          </Btn>
         )}
       </div>
     </div>

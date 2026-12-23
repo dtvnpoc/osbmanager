@@ -257,7 +257,8 @@ async fn device_enrollment_websocket_rpc_and_revocation() {
             "base_revision": 0,"message":"Sync plugin settings",
             "profile":{"defaults":[],"custom":["oh-my-opencode-slim.jsonc"]},
             "files": [{ "path": "oh-my-opencode-slim.jsonc", "sha256":hash }],
-            "logins":{"keys":[{"integration_id":"demo","key":"synthetic-secret"}]}
+            "logins":{"keys":[{"integration_id":"demo","key":"synthetic-secret"}]},
+            "access":{"mcp":{"cammcp":{"default":"hidden","computers":{"laptop":"off"}}}}
         }))
         .send()
         .await
@@ -270,6 +271,8 @@ async fn device_enrollment_websocket_rpc_and_revocation() {
     assert_eq!(pushed["revision"], 1);
     assert_eq!(pushed["files"][0]["path"], "oh-my-opencode-slim.jsonc");
     assert_eq!(pushed["credentials"], json!([]));
+    // Hidden everywhere else; this computer lists it but does not start it.
+    assert_eq!(pushed["mcp"], json!({ "cammcp": "off" }));
     assert_eq!(
         harness
             .http
@@ -405,7 +408,10 @@ async fn device_enrollment_websocket_rpc_and_revocation() {
     assert_eq!(restored["revision"], 2);
     assert_eq!(restored["files"], json!([]));
     assert_eq!(restored["logins"][0]["kind"], "key");
-    assert_eq!(next_json(&mut socket).await["revision"], 2);
+    let restored_frame = next_json(&mut socket).await;
+    assert_eq!(restored_frame["revision"], 2);
+    // Restoring a revision restores its access rules too.
+    assert_eq!(restored_frame["mcp"], json!({}));
     assert_eq!(
         harness
             .http

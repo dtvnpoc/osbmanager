@@ -718,6 +718,7 @@ type Summary = {
   removed: number
   logins_changed: boolean
   skills_changed: number
+  access_changed?: boolean
 }
 type Detail = {
   changes: {
@@ -759,6 +760,7 @@ function History({ state, api, run, saved }: Controls & { saved: (s: Settings) =
               <small>
                 {when(r.created_at)} · {r.source} · +{r.added} / {r.modified} edited / −{r.removed}{' '}
                 · {r.skills_changed} skills{r.logins_changed ? ' · Logins changed' : ''}
+                {r.access_changed ? ' · Access changed' : ''}
               </small>
             </span>
             <Btn

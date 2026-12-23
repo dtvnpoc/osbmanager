@@ -44,6 +44,15 @@ export type SyncApi = <T>(
   body?: unknown,
 ) => Promise<T>
 
+/** A setting for every computer (`default`) with exceptions by computer name. */
+export type Rule<T> = { default: T; computers: Record<string, T> }
+export type McpState = 'on' | 'off' | 'hidden'
+export type Access = {
+  mcp: Record<string, Rule<McpState>>
+  sources: Record<string, Rule<boolean>>
+  skills: Record<string, Rule<boolean>>
+}
+
 export type Settings = {
   revision: number
   files: SettingsFile[]
@@ -51,6 +60,7 @@ export type Settings = {
   profile: Profile
   groups: { id: string; label: string; patterns: string[] }[]
   skills: Skill[]
+  access: Access
   created_at: number | null
   source: string
   message: string

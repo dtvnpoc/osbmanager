@@ -1,7 +1,16 @@
 import { useEffect, useState } from 'react'
 import { parse, modify, applyEdits, type ParseError } from 'jsonc-parser'
 import { Block, Btn, ConfirmButton, Notice, Empty } from '../ui'
+import type { McpState, Rule } from '../types'
+import { computers, describe, noAccess, RuleEditor, withRule } from './Access'
 import { fileBlob, replaceFile, upload, type Controls } from './SettingsPage'
+
+const MCP_STATES: { value: McpState; label: string }[] = [
+  { value: 'on', label: 'On' },
+  { value: 'off', label: 'Off (listed)' },
+  { value: 'hidden', label: 'Hidden' },
+]
+const mcpLabel = (s: McpState) => MCP_STATES.find((o) => o.value === s)!.label
 
 type Plugin = string | { package: string; options?: Record<string, unknown> }
 type Server = {
@@ -48,6 +57,15 @@ export function ConfigEditor({
     [oauth, setOauth] = useState('automatic'),
     [disabled, setDisabled] = useState(false)
   const [status, setStatus] = useState<string[]>([])
+  const [ruleFor, setRuleFor] = useState('')
+  const [localName, setLocalName] = useState('')
+  const access = state.access ?? noAccess
+  const names = computers(clients)
+  async function saveRule(name: string, rule: Rule<McpState> | undefined) {
+    await commit(rule ? `Set MCP access for ${name}` : `Use the config for MCP server ${name}`, {
+      access: withRule(access, 'mcp', name, rule),
+    })
+  }
   useEffect(() => {
     let live = true
     async function load() {
@@ -204,30 +222,115 @@ export function ConfigEditor({
             >
               {!Object.keys(servers).length && <Empty>No MCP servers in this file.</Empty>}
               {Object.entries(servers).map(([key, s]) => (
-                <div className="row" key={key}>
-                  <span>
-                    <strong>{key}</strong> · {s.type}
-                    {s.disabled ? ' · Disabled' : ''}
-                    {s.type === 'remote' &&
-                    state.logins.some(
-                      (l) => l.integration_id.startsWith('mcp_') && l.integration_name === key,
-                    )
-                      ? ' · Login shared'
-                      : ''}
-                    <small>{s.type === 'remote' ? s.url : s.command?.[0]}</small>
-                  </span>
-                  <Btn onClick={() => editServer(key, s)}>Edit</Btn>
-                  <ConfirmButton
-                    label="Remove"
-                    confirmLabel="Remove & push"
-                    onConfirm={() =>
-                      run(() =>
-                        save(`Remove MCP server ${key}`, ['mcp', 'servers', key], undefined),
+                <div className="entry" key={key}>
+                  <div className="row">
+                    <span>
+                      <strong>{key}</strong> · {s.type}
+                      {s.disabled ? ' · Disabled in config' : ''}
+                      {s.type === 'remote' &&
+                      state.logins.some(
+                        (l) => l.integration_id.startsWith('mcp_') && l.integration_name === key,
                       )
-                    }
-                  />
+                        ? ' · Login shared'
+                        : ''}
+                      <small>{s.type === 'remote' ? s.url : s.command?.[0]}</small>
+                      <small>
+                        Access: {describe(access.mcp[key], mcpLabel) ?? 'As configured everywhere'}
+                      </small>
+                    </span>
+                    <Btn onClick={() => setRuleFor(ruleFor === key ? '' : key)}>Access</Btn>
+                    <Btn onClick={() => editServer(key, s)}>Edit</Btn>
+                    <ConfirmButton
+                      label="Remove"
+                      confirmLabel="Remove & push"
+                      onConfirm={() =>
+                        run(() =>
+                          save(`Remove MCP server ${key}`, ['mcp', 'servers', key], undefined),
+                        )
+                      }
+                    />
+                  </div>
+                  {ruleFor === key && (
+                    <RuleEditor
+                      rule={
+                        access.mcp[key] ?? { default: s.disabled ? 'off' : 'on', computers: {} }
+                      }
+                      options={MCP_STATES}
+                      names={names}
+                      onSave={(rule) => run(() => saveRule(key, rule))}
+                      onReset={
+                        access.mcp[key] ? () => run(() => saveRule(key, undefined)) : undefined
+                      }
+                      resetLabel="Use the config"
+                    />
+                  )}
                 </div>
               ))}
+            </Block>
+            <Block
+              title="Servers configured on one computer"
+              hint="Rules also apply to servers a computer has in its own config, such as a camera server you keep on one laptop. Hidden servers are not listed there, and are never started."
+            >
+              {Object.keys(access.mcp)
+                .filter((key) => !Object.hasOwn(servers, key))
+                .map((key) => (
+                  <div className="entry" key={key}>
+                    <div className="row">
+                      <span>
+                        <strong>{key}</strong>
+                        <small>Access: {describe(access.mcp[key], mcpLabel)}</small>
+                      </span>
+                      <Btn onClick={() => setRuleFor(ruleFor === key ? '' : key)}>Access</Btn>
+                      <ConfirmButton
+                        label="Remove rule"
+                        confirmLabel="Remove & push"
+                        onConfirm={() => run(() => saveRule(key, undefined))}
+                      />
+                    </div>
+                    {ruleFor === key && (
+                      <RuleEditor
+                        rule={access.mcp[key]}
+                        options={MCP_STATES}
+                        names={names}
+                        onSave={(rule) => run(() => saveRule(key, rule))}
+                      />
+                    )}
+                  </div>
+                ))}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  const key = localName.trim()
+                  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(key)) return
+                  setRuleFor(key)
+                  setLocalName('')
+                }}
+              >
+                <input
+                  aria-label="Local server name"
+                  placeholder="Server name, for example cammcp"
+                  value={localName}
+                  onChange={(e) => setLocalName(e.target.value)}
+                />
+                <Btn type="submit" variant="outline" disabled={!localName.trim()}>
+                  Add rule
+                </Btn>
+              </form>
+              {ruleFor &&
+                !Object.hasOwn(servers, ruleFor) &&
+                !Object.hasOwn(access.mcp, ruleFor) && (
+                  <>
+                    <strong>{ruleFor}</strong>
+                    <RuleEditor
+                      rule={{ default: 'hidden', computers: {} }}
+                      options={MCP_STATES}
+                      names={names}
+                      onSave={(rule) => run(() => saveRule(ruleFor, rule))}
+                      onReset={() => setRuleFor('')}
+                      resetLabel="Cancel"
+                    />
+                  </>
+                )}
             </Block>
             <Block title={editing ? `Edit ${editing}` : 'Add MCP server'}>
               <div className="row">

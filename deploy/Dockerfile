@@ -14,7 +14,7 @@
 # memory hungry; raise it on machines with more than 8 GB of RAM.
 
 ARG OSBPLUGIN_REPO=https://github.com/dtvnpoc/osbplugin.git
-ARG OSBPLUGIN_REF=v0.2.1
+ARG OSBPLUGIN_REF=v0.2.2
 
 FROM node:24-bookworm-slim AS ui
 WORKDIR /src/ui
@@ -73,7 +73,7 @@ COPY --from=plugin /opt/osbplugin /app/sandbox-image/osbplugin
 ENV OSB_BIND=0.0.0.0:8080 \
     OSB_DATA_DIR=/data \
     OSB_UI_DIR=/app/ui \
-    OSB_SANDBOX_IMAGE=osb-opencode-sandbox:2.6.7-osb0.2.1 \
+    OSB_SANDBOX_IMAGE=osb-opencode-sandbox:2.6.7-osb0.2.2 \
     OSB_SANDBOX_IMAGE_CONTEXT=/app/sandbox-image
 
 VOLUME ["/data"]

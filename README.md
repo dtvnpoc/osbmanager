@@ -77,7 +77,7 @@ The server listens on `127.0.0.1:8080` by default.
 | `OSB_ADMIN_EMAIL`           |                                       | Create this admin on first start               |
 | `OSB_ADMIN_PASSWORD`        |                                       | Password for that admin                        |
 | `OSB_SANDBOX_DIR`           | `/sandbox`                            | Dedicated sandbox directory on the Docker host |
-| `OSB_SANDBOX_IMAGE`         | `osb-opencode-sandbox:2.6.7-osb0.2.1` | Sandbox image                                  |
+| `OSB_SANDBOX_IMAGE`         | `osb-opencode-sandbox:2.6.7-osb0.2.2` | Sandbox image                                  |
 | `OSB_SANDBOX_NETWORK`       | `osb-sandboxes`                       | Per-worker bridge name prefix                  |
 | `OSB_SANDBOX_ADD_HOST`      | unset                                 | Optional `name:ip` entry for workers           |
 | `OSB_SANDBOX_IMAGE_CONTEXT` |                                       | Build context used if the image is missing     |
@@ -111,7 +111,15 @@ the pasted command. Use `@improve-codebase-architecture` to invoke this skill.
 **Overview** lets you pull default files and custom paths such as
 `oh-my-opencode-slim.jsonc`, review conflicts and commit changes. **Plugins**
 and **MCP servers** edit the global configuration. **Logins** imports credentials
-from one machine. **History** restores files, skills and profiles, not credentials.
+from one machine. **History** restores files, skills, profiles and access rules,
+not credentials.
+
+**Access** on an MCP server sets it on, off (listed, not started) or hidden for
+every computer, with exceptions by computer name. New computers get the
+setting for every computer. Rules match by server name, so a server that only
+one laptop has in its own config, such as `cammcp`, can be hidden everywhere
+else and off by default there. Skills get the same per source, with an
+optional override per skill. See [access per computer](docs/sync.md#access-per-computer).
 See [the sync guide](docs/sync.md) for limits, backup and upgrade details.
 
 ## Security model

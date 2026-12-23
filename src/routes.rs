@@ -398,6 +398,7 @@ async fn client_socket(
             .filter(|v| v.len() <= 64)
             .map(str::to_owned),
         compression: codec.map(Codec::name),
+        access: sync && headers.get("x-osb-access").is_some_and(|h| h == "1"),
     };
     let mut response = upgrade
         .max_message_size(compression::MAX_MESSAGE_BYTES)
@@ -509,9 +510,18 @@ async fn run_client_socket(
     );
 
     let mut current_revision = -1;
-    let Ok(shared_config) = crate::sandbox::shared_client(&state, &client_id) else {
+    let (Ok(shared_config), Ok(computer)) = (
+        crate::sandbox::shared_client(&state, &client_id),
+        state.client_name(&client_id),
+    ) else {
         state.bridge.unregister(&client_id, &generation);
         return;
+    };
+    let peer = crate::settings::Peer {
+        computer: &computer,
+        auth: capabilities.auth,
+        shared: shared_config,
+        access: capabilities.access,
     };
     let mut heartbeat = time::interval(Duration::from_secs(15));
     let mut last_seen = Instant::now();
@@ -537,7 +547,7 @@ async fn run_client_socket(
                     }
                     let settings = settings_rx.borrow_and_update().clone();
                     current_revision = settings.revision;
-                    let mut frame = settings.websocket_frame(capabilities.auth);
+                    let frame = settings.websocket_frame(&peer);
                     if shared_config {
                         match crate::sandbox::publish(&state).await {
                             Ok(revision) if revision != current_revision => continue,
@@ -552,11 +562,6 @@ async fn run_client_socket(
                                 continue;
                             }
                         }
-                        // Files are already present via the read-only bind. The
-                        // plugin still applies logins in this worker's own DB.
-                        frame["files"] = json!([]);
-                        frame["patterns"] = json!([]);
-                        frame["force"] = json!([]);
                     }
                     if socket.send_json(frame).await.is_err() {
                         break;

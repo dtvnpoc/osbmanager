@@ -219,6 +219,18 @@ impl AppState {
         Ok((client_id, token_hash))
     }
 
+    /// The computer a client belongs to, as used by access rules.
+    pub fn client_name(&self, client_id: &str) -> Result<String> {
+        let conn = self.db.lock()?;
+        conn.query_row(
+            "SELECT name FROM clients WHERE id = ?1",
+            [client_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or_else(ApiError::unauthorized)
+    }
+
     pub fn client_token_is_current(&self, client_id: &str, token_hash: &str) -> Result<bool> {
         let conn = self.db.lock()?;
         Ok(conn.query_row(

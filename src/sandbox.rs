@@ -426,6 +426,9 @@ fn sandbox_spec(
         format!("OSB_CLIENT_TOKEN={token}"),
         "OSB_WORKSPACE=/workspace".to_owned(),
         "OSB_SYNC_CONFIG=1".to_owned(),
+        // The global config is the manager's read-only mount. Skills limited
+        // to some computers go to ~/.agents/skills instead.
+        "OSB_SHARED_CONFIG=1".to_owned(),
         "OSB_SYNC_AUTH=1".to_owned(),
     ];
     if manager_url.starts_with("http://") {

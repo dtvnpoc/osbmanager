@@ -95,7 +95,7 @@ The first start takes a few minutes. Wait for these lines:
 
 ```
 First-start setup code: ...        (only without OSB_ADMIN_*)
-Building sandbox image osb-opencode-sandbox:2.6.7-osb0.2.1 (first start only)...
+Building sandbox image osb-opencode-sandbox:2.6.7-osb0.2.2 (first start only)...
 Manager listening on http://0.0.0.0:8080
 ```
 
@@ -230,7 +230,7 @@ git clone https://github.com/dtvnpoc/osbmanager && cd osbmanager
 docker build -f deploy/Dockerfile -t osbmanager .
 ```
 
-osbplugin is fetched from GitHub at `v0.2.1` (`--build-arg OSBPLUGIN_REF=<branch or tag>`).
+osbplugin is fetched from GitHub at `v0.2.2` (`--build-arg OSBPLUGIN_REF=<branch or tag>`).
 To bundle a local checkout instead:
 
 ```sh

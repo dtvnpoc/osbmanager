@@ -248,7 +248,9 @@ whenever the manager can reach the engine socket.
 - `$OSB_SANDBOX_DIR/config` is a shared read-only worker mount. The manager
   publishes the current revision's files and skills through the helper, strips
   machine-specific bridge entries and installs the bundled bridge once.
-  Sandbox settings frames carry credentials but no files. The manager requests
+  The shared tree only holds skills every computer gets. Sandbox settings
+  frames carry credentials, MCP rules and the files of skills limited to that
+  sandbox (written to `~/.agents/skills`), but no other files. The manager requests
   `config.reload` over the existing client socket. Other clients still use
   manifest downloads and conflict resolution.
 - Each sandbox gets its own client token and runs the sandbox image with

@@ -1,6 +1,21 @@
 import { useState } from 'react'
 import { Block, Btn, ConfirmButton, Empty, Notice } from '../ui'
+import type { Rule, Skill } from '../types'
+import { computers, describe, noAccess, RuleEditor, withRule } from './Access'
 import type { Controls } from './SettingsPage'
+
+const INSTALL = [
+  { value: true, label: 'Installed' },
+  { value: false, label: 'Not installed' },
+]
+const installLabel = (v: boolean) => (v ? 'Installed' : 'Not installed')
+
+/** Installed skills by repository, in a stable order. */
+function bySource(skills: Skill[]) {
+  const groups = new Map<string, Skill[]>()
+  for (const s of skills) groups.set(s.repo, [...(groups.get(s.repo) ?? []), s])
+  return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b))
+}
 
 type Candidate = {
   id: string
@@ -42,7 +57,21 @@ function parseSource(input: string, names: string) {
   return { source, picked: picked.map((s) => s.toLowerCase()) }
 }
 
-export function Skills({ state, api, run, commit }: Controls) {
+export function Skills({ state, clients, api, run, commit }: Controls) {
+  const access = state.access ?? noAccess
+  const machines = computers(clients)
+  // `source:<repo>` or `skill:<id>`
+  const [ruleFor, setRuleFor] = useState('')
+  const toggle = (key: string) => setRuleFor(ruleFor === key ? '' : key)
+  const saveRule = (kind: 'sources' | 'skills', key: string, rule: Rule<boolean> | undefined) =>
+    run(() =>
+      commit(
+        rule
+          ? `Set ${kind === 'sources' ? 'source' : 'skill'} access for ${key}`
+          : `Use the source access for skill ${key}`,
+        { access: withRule(access, kind, key, rule) },
+      ),
+    )
   const [source, setSource] = useState(''),
     [names, setNames] = useState(''),
     [ref, setRef] = useState('')
@@ -148,7 +177,7 @@ export function Skills({ state, api, run, commit }: Controls) {
             </div>
             <p className="osb-hint">
               Only install skills you trust. Instructions and supporting scripts will be available
-              to every syncing machine, including future connections.
+              to every syncing machine, including future connections, unless you limit access below.
             </p>
             <Btn
               variant="primary"
@@ -171,7 +200,7 @@ export function Skills({ state, api, run, commit }: Controls) {
       </Block>
       <Block
         title="Installed skills"
-        hint="OpenCode discovers these globally. A skill may require an explicit @mention."
+        hint="Grouped by source. A source's access covers all its skills, including ones you add from it later. A skill can override it. New computers follow the setting for every computer."
       >
         {state.skills.length ? (
           <Btn
@@ -185,30 +214,88 @@ export function Skills({ state, api, run, commit }: Controls) {
         ) : (
           <Empty>No GitHub skills installed.</Empty>
         )}
-        {state.skills.map((s) => {
-          const u = updates?.find((v) => v.id === s.id)
+        {bySource(state.skills).map(([repo, skills]) => {
+          const sourceRule = access.sources[repo]
           return (
-            <div className="entry" key={s.id}>
-              <strong>{s.id}</strong>
-              <small>{s.description}</small>
+            <section className="source" key={repo}>
               <div className="row">
                 <span>
-                  {s.repo} · {s.ref} · {s.commit.slice(0, 10)} · {s.files.length} files
+                  <strong>{repo}</strong> · {skills.length} skill{skills.length === 1 ? '' : 's'}
+                  <small>
+                    Access: {describe(sourceRule, installLabel) ?? 'Installed everywhere'}
+                  </small>
                 </span>
-                {u?.update ? (
-                  <Btn onClick={() => run(() => resolve(s.repo, s.id, s.ref))}>Review update</Btn>
-                ) : (
-                  u && <small>{u.error || 'Up to date'}</small>
-                )}
+                <Btn onClick={() => toggle(`source:${repo}`)}>Access</Btn>
                 <ConfirmButton
-                  label="Remove"
-                  confirmLabel="Remove & push"
+                  label="Remove source"
+                  confirmLabel={`Remove ${skills.length} & push`}
                   onConfirm={() =>
-                    run(() => commit(`Remove skill ${s.id}`, { skills: { remove: [s.id] } }))
+                    run(() =>
+                      commit(`Remove skills from ${repo}`, {
+                        skills: { remove: skills.map((s) => s.id) },
+                      }),
+                    )
                   }
                 />
               </div>
-            </div>
+              {ruleFor === `source:${repo}` && (
+                <RuleEditor
+                  rule={sourceRule ?? { default: true, computers: {} }}
+                  options={INSTALL}
+                  names={machines}
+                  onSave={(rule) => saveRule('sources', repo, rule)}
+                  onReset={sourceRule ? () => saveRule('sources', repo, undefined) : undefined}
+                  resetLabel="Install everywhere"
+                />
+              )}
+              {skills.map((s) => {
+                const u = updates?.find((v) => v.id === s.id)
+                const own = access.skills[s.id]
+                return (
+                  <div className="entry" key={s.id}>
+                    <div className="row">
+                      <span>
+                        <strong>{s.id}</strong>
+                        <small>{s.description}</small>
+                        <small>
+                          {s.ref} · {s.commit.slice(0, 10)} · {s.files.length} files ·{' '}
+                          {own
+                            ? describe(own, installLabel)
+                            : sourceRule
+                              ? 'Same as source'
+                              : 'Installed everywhere'}
+                        </small>
+                      </span>
+                      {u?.update ? (
+                        <Btn onClick={() => run(() => resolve(s.repo, s.id, s.ref))}>
+                          Review update
+                        </Btn>
+                      ) : (
+                        u && <small>{u.error || 'Up to date'}</small>
+                      )}
+                      <Btn onClick={() => toggle(`skill:${s.id}`)}>Access</Btn>
+                      <ConfirmButton
+                        label="Remove"
+                        confirmLabel="Remove & push"
+                        onConfirm={() =>
+                          run(() => commit(`Remove skill ${s.id}`, { skills: { remove: [s.id] } }))
+                        }
+                      />
+                    </div>
+                    {ruleFor === `skill:${s.id}` && (
+                      <RuleEditor
+                        rule={own ?? sourceRule ?? { default: true, computers: {} }}
+                        options={INSTALL}
+                        names={machines}
+                        onSave={(rule) => saveRule('skills', s.id, rule)}
+                        onReset={own ? () => saveRule('skills', s.id, undefined) : undefined}
+                        resetLabel="Same as source"
+                      />
+                    )}
+                  </div>
+                )
+              })}
+            </section>
           )
         })}
         {plain.length > 0 && (

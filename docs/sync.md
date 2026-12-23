@@ -8,7 +8,9 @@ commit the selection once to distribute it to connected and future clients.
 The manager does not continuously monitor local logins or token refreshes.
 
 Host Docker sandboxes share one manager-written, read-only configuration tree
-at `$OSB_SANDBOX_DIR/config`. A commit updates it once, including skills. The
+at `$OSB_SANDBOX_DIR/config`. A commit updates it once, including skills that
+every computer gets; a skill limited by access rules is sent only to the
+sandboxes that get it, which write it to `~/.agents/skills`. The
 manager requests a reload on connected workers; stopped and new workers read
 the same files when they start. Each sandbox keeps separate workspace and
 OpenCode data directories. Login values go over its authenticated socket, not
@@ -278,6 +280,58 @@ from <repo>` unless the request removes the old one in the same commit.
   repository and ref once and reports newer commits. **Update** resolves again
   and commits `skills.upsert` for the same ids.
 
+## Access per computer
+
+By default everything in a revision goes to every computer. Access rules
+narrow that down for MCP servers and skills. They are part of the revision, so
+they show in History (`access_changed`) and come back on restore.
+
+A computer is a client name. Every folder enrolled from one machine has that
+machine's host name, so a rule covers all of them, including folders enrolled
+later. Each sandbox has its own name (`sandbox: <name>`).
+
+Every rule has a setting for every computer, including ones that connect
+later, plus exceptions by computer name:
+
+```ts
+type Rule<T> = { default: T; computers: Record<string, T> }
+
+type Access = {
+  mcp: Record<string, Rule<'on' | 'off' | 'hidden'>> // by MCP server name
+  sources: Record<string, Rule<boolean>> // by skill repository, owner/repo
+  skills: Record<string, Rule<boolean>> // by skill id
+}
+```
+
+MCP servers:
+
+| State    | On the computer                                                       |
+| -------- | --------------------------------------------------------------------- |
+| `on`     | Listed and started (`disabled: false`)                                |
+| `off`    | Listed but not started until someone turns it on (`disabled: true`)   |
+| `hidden` | Not listed and never started                                          |
+
+- A server without a rule keeps what the config files say.
+- Rules match by name, so they also apply to servers that are only in one
+  computer's own config. For example, a camera server kept on one laptop:
+  `cammcp: { default: "hidden", computers: { "laptop": "on" } }`. Every other
+  computer has it removed, even if its config has it.
+- Turning a server on or off in OpenCode (`/mcps` or the app) still works. It
+  lasts until OpenCode restarts or the rule for that computer changes.
+
+Skills:
+
+- A source rule covers every skill installed from that repository, including
+  skills added from it later. A skill rule replaces the source rule for that
+  one skill.
+- `false` means the skill is not installed on that computer: its files are
+  left out of the settings frame, deleted there if they were synced before
+  (unless changed locally), and its blobs refuse that client's token.
+- Removing the last skill of a source or a skill drops its rules.
+
+Limits: 200 MCP rules, 100 source rules, 100 skill rules, 200 exceptions per
+rule; names are 1 to 128 characters without control characters.
+
 ## Plugin and MCP editors
 
 The Plugins and MCP servers pages edit the synced global config instead of
@@ -314,10 +368,14 @@ MCP servers page (`mcp.servers`):
   machine with `/mcps` (or `opencode mcp auth <name>`), then pull logins from
   that machine; the login then syncs everywhere.
 - Shows each online machine's connection status from `catalog.get`.
+- **Access** on each server edits its MCP rule. **Servers configured on one
+  computer** lists rules for servers that are not in the synced config and
+  adds new ones by name (new rules start as hidden everywhere).
 
-Skills page: installed Git skills (id, name, description, repository, commit,
-update available), **Add skill**, **Check for updates**, remove, and the plain
-skill files that sync through the `skills` group.
+Skills page: installed Git skills grouped by repository (id, name,
+description, commit, update available), **Access** for each source and each
+skill, **Add skill**, **Check for updates**, remove a skill or a whole source,
+and the plain skill files that sync through the `skills` group.
 
 Logins page: providers and MCP servers in one table (kind, label, source,
 updated), pull from a machine, add an API key, remove.
@@ -407,6 +465,16 @@ For every `settings` frame the plugin:
    `ctx.provider.reload()` and `ctx.mcp.reload()`.
 7. Sends `settings_applied` with any conflicts.
 
+Before step 2, if the frame has `mcp`, the plugin saves the rules to
+`~/.osbplugin/mcp-<key>.json` (same key as the record) and calls
+`ctx.mcp.reload()` only when they changed. They are applied with an MCP
+transform (`ctx.mcp.transform`) registered during plugin setup, which removes
+`hidden` servers and sets `disabled` for `on` and `off`; config files are never
+changed. The saved rules are loaded during setup, before OpenCode starts any
+server, so a hidden server is not started after a restart even while the
+manager is unreachable. A frame without `mcp` (an older manager) keeps the
+saved rules.
+
 The plugin finds its own OpenCode server, in this order:
 
 1. `service.json` in the OpenCode state directory
@@ -442,7 +510,8 @@ All routes need an admin session unless noted. Errors are
 | GET    | `/api/clients`                         |                                                          | `[ClientSummary]`              |
 
 `GET /api/sync/blobs/{sha256}` also accepts a client token; clients may only
-read blobs referenced by the current revision.
+read blobs referenced by the current revision, excluding skills their computer
+does not get.
 
 ### Types
 
@@ -469,6 +538,7 @@ type SyncState = {
   files: FileEntry[] // plain files, sorted by path
   skills: Skill[] // sorted by id
   logins: Login[] // sorted by integration_id, label
+  access: Access // see Access per computer
   limits: { file_bytes: number; total_bytes: number; files: number }
 }
 
@@ -487,6 +557,7 @@ type Commit = {
     upsert?: { resolve_id: string; id: string }[]
     remove?: string[]
   }
+  access?: Access // replaces all rules; omitted keeps the current ones
 }
 
 type SkillResolve = {
@@ -592,9 +663,11 @@ type ClientSummary = {
   `removed` entries are files in the current revision that the machine does
   not have (they carry the revision's digest). The pulled blobs are stored, so
   a commit can reference them directly.
-- Restoring creates a new revision with the old revision's profile, files and
-  skills. Logins are not restored; they always keep their latest values.
-- `HistoryEntry` also has `skills_changed: number`.
+- Restoring creates a new revision with the old revision's profile, files,
+  skills and access rules. Logins are not restored; they always keep their
+  latest values.
+- `HistoryEntry` also has `skills_changed: number` and `access_changed:
+boolean`. `RevisionDetail` also has `access`.
 - `Login` also has `integration_name: string | null`.
 - The manager keeps the newest 200 revisions. Blobs no longer referenced by
   any revision are pruned at startup once older than 24 hours.
@@ -608,7 +681,10 @@ The plugin opens `/ws/client` with these headers:
 | `Authorization` | `Bearer <client token>`                |
 | `x-osb-sync`    | `1` when sync is enabled               |
 | `x-osb-plugin`  | osbplugin version, for example `0.2.0` |
+| `x-osb-access`  | `1` when the plugin applies access rules (0.2.2 and later) |
 
+Each computer gets its own frame: skills it does not get are left out and
+`mcp` holds the state of every server with a rule, as that computer sees it.
 Settings frames go only to machines that sent `x-osb-sync: 1`. Login values also require `x-osb-sync-auth: 1`. A normal pull previews files only. Set `include_logins: true` for credentials, or `logins_only: true` to skip files.
 
 ```jsonc
@@ -622,7 +698,8 @@ Settings frames go only to machines that sent `x-osb-sync: 1`. Login values also
               "skill": "improve-codebase-architecture" }],
   "credentials": [{ "id": "cred_…", "integrationID": "openrouter", "label": "OpenRouter",
                     "active": true, "value": { "type": "key", "key": "…" } }],
-  "force": []
+  "force": [],
+  "mcp": { "cammcp": "hidden" }
 }
 
 // client → manager

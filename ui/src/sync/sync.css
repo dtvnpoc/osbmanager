@@ -54,6 +54,30 @@
   flex: 1 1 180px;
   min-width: 0;
 }
+/* Access rules: a default for every computer, then exceptions. */
+.sync .access,
+.sync .source {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+}
+.sync .access {
+  background: var(--bg);
+  border-radius: 6px;
+  padding: 12px;
+}
+.sync .access > label {
+  flex-wrap: wrap;
+  align-items: center;
+}
+.sync .source {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.sync .source > .entry {
+  margin-left: 12px;
+}
 .sync .groups {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
@@ -134,5 +158,11 @@
   }
   .sync form > input:not([type='checkbox']) {
     flex-basis: 100%;
+  }
+  .sync .source > .entry {
+    margin-left: 0;
+  }
+  .sync .access {
+    padding: 10px;
   }
 }

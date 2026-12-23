@@ -249,8 +249,15 @@ fn frame(rev: &Revision, logins: &Logins, force: Vec<FileStamp>) -> Result<Setti
             "patterns": rev.manifest.profile.patterns()?,
         }),
         force,
+        access: rev.manifest.access.clone(),
+        sources: rev
+            .manifest
+            .skills
+            .iter()
+            .map(|s| (s.id.clone(), s.repo.clone()))
+            .collect(),
     };
-    if encode(&settings.websocket_frame(true))?.len() > 2 * MIB {
+    if encode(&settings.frame)?.len() > 2 * MIB {
         return Err(ApiError::bad_request("Settings frame exceeds 2 MiB"));
     }
     Ok(settings)
@@ -265,6 +272,13 @@ impl AppState {
             head(&conn)?
         };
         current.manifest.validate()?;
+        // Skills limited to some computers are sent to those workers
+        // separately; the shared tree only has what every worker may use.
+        let mut manifest = current.manifest;
+        let access = manifest.access.clone();
+        manifest
+            .skills
+            .retain(|s| access.skill_everywhere(&s.id, &s.repo));
         let mut archive = tar::Builder::new(Vec::new());
         let mut paths = vec![];
         let mut append = |name: &str, bytes: &[u8]| {
@@ -276,7 +290,7 @@ impl AppState {
                 .append_data(&mut header, name, bytes)
                 .map_err(|_| ApiError::internal("Could not stage sandbox settings"))
         };
-        for (path, file, _) in current.manifest.entries() {
+        for (path, file, _) in manifest.entries() {
             append(
                 &format!("blob-{}", paths.len()),
                 &self.sync.vault.read(&file.sha256)?,
@@ -371,6 +385,8 @@ struct Commit {
     logins: logins::Changes,
     #[serde(default)]
     skills: SkillEdits,
+    /// Replaces the access rules; omitted keeps the current ones.
+    access: Option<Access>,
 }
 
 async fn commit(
@@ -463,6 +479,8 @@ async fn commit(
             skills.push(skill);
         }
         skills.sort_by(|a, b| a.id.cmp(&b.id));
+        let mut access = edit.access.unwrap_or_else(|| prev.manifest.access.clone());
+        access.retain_installed(&skills);
         let changes = edit.logins.apply(logins, &source, &preview)?;
         Ok(Revision {
             source,
@@ -471,6 +489,7 @@ async fn commit(
                 profile: edit.profile,
                 files,
                 skills,
+                access,
             },
             logins: changes,
             ..Default::default()
@@ -553,9 +572,13 @@ async fn blob(
 ) -> Result<Bytes> {
     if state.authorize_admin(&h).is_err() {
         let (id, _) = state.client_for(&h)?;
+        let computer = state.client_name(&id)?;
         let conn = state.db.lock()?;
         if !state.bridge.capabilities(&id).is_some_and(|c| c.sync)
-            || !head(&conn)?.manifest.hashes().any(|s| s == hash)
+            || !head(&conn)?
+                .manifest
+                .hashes_for(&computer)
+                .any(|s| s == hash)
         {
             return Err(ApiError::new(StatusCode::NOT_FOUND, "Unknown file"));
         }
@@ -986,11 +1009,17 @@ mod tests {
         let dashboard = rev.dashboard(logins::list(&logins));
         assert_eq!(dashboard["logins"][0]["integration_name"], "example");
         let push = frame(&rev, &logins, vec![]).unwrap();
-        for view in [dashboard, json!(rev), push.websocket_frame(false)] {
+        let peer = |auth| Peer {
+            computer: "laptop",
+            auth,
+            shared: false,
+            access: true,
+        };
+        for view in [dashboard, json!(rev), push.websocket_frame(&peer(false))] {
             assert!(!view.to_string().contains("private-"));
         }
         assert_eq!(
-            push.websocket_frame(true)["credentials"][0]["value"]["refresh"],
+            push.websocket_frame(&peer(true))["credentials"][0]["value"]["refresh"],
             "private-refresh"
         );
     }

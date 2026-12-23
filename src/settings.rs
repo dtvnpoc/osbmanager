@@ -154,6 +154,114 @@ pub struct Manifest {
     pub profile: Profile,
     pub files: Vec<FileEntry>,
     pub skills: Vec<Skill>,
+    #[serde(default)]
+    pub access: Access,
+}
+
+/// Which computers get something. A computer is a client name: every
+/// enrolled folder on a machine shares its host name, and each sandbox has
+/// its own.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Rule<T> {
+    /// For computers that are not listed, including ones enrolled later.
+    pub default: T,
+    #[serde(default = "BTreeMap::new")]
+    pub computers: BTreeMap<String, T>,
+}
+
+impl<T: Copy> Rule<T> {
+    pub fn get(&self, computer: &str) -> T {
+        self.computers
+            .get(computer)
+            .copied()
+            .unwrap_or(self.default)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum McpState {
+    /// Listed and started.
+    On,
+    /// Listed but not started until turned on.
+    Off,
+    /// Not listed at all.
+    Hidden,
+}
+
+/// Per-computer access. Anything without a rule goes everywhere, as the
+/// synced files say.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Access {
+    /// By MCP server name, including servers that are not in the synced config.
+    #[serde(default)]
+    pub mcp: BTreeMap<String, Rule<McpState>>,
+    /// By skill source (`owner/repo`). Covers every skill installed from it.
+    #[serde(default)]
+    pub sources: BTreeMap<String, Rule<bool>>,
+    /// By skill id. Replaces the source rule for that skill.
+    #[serde(default)]
+    pub skills: BTreeMap<String, Rule<bool>>,
+}
+
+/// Skill ids and repositories are matched without regard to case.
+fn find<'a, T>(rules: &'a BTreeMap<String, Rule<T>>, key: &str) -> Option<&'a Rule<T>> {
+    rules
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        .map(|(_, rule)| rule)
+}
+
+impl Access {
+    /// A skill's own rule wins over its source's rule.
+    fn skill_rule(&self, id: &str, repo: &str) -> Option<&Rule<bool>> {
+        find(&self.skills, id).or_else(|| find(&self.sources, repo))
+    }
+
+    pub fn skill_allowed(&self, id: &str, repo: &str, computer: &str) -> bool {
+        self.skill_rule(id, repo).is_none_or(|r| r.get(computer))
+    }
+
+    /// True when every computer, including future ones, gets the skill.
+    pub fn skill_everywhere(&self, id: &str, repo: &str) -> bool {
+        self.skill_rule(id, repo)
+            .is_none_or(|r| r.default && r.computers.values().all(|v| *v))
+    }
+
+    /// The MCP state of every server with a rule, as one computer sees it.
+    pub fn mcp_for(&self, computer: &str) -> BTreeMap<&str, McpState> {
+        self.mcp
+            .iter()
+            .map(|(name, rule)| (name.as_str(), rule.get(computer)))
+            .collect()
+    }
+
+    /// Rules for skills and sources that are no longer installed are dropped.
+    pub fn retain_installed(&mut self, skills: &[Skill]) {
+        self.skills
+            .retain(|id, _| skills.iter().any(|s| s.id.eq_ignore_ascii_case(id)));
+        self.sources
+            .retain(|repo, _| skills.iter().any(|s| s.repo.eq_ignore_ascii_case(repo)));
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        fn name(value: &str) -> bool {
+            !value.is_empty() && value.len() <= 128 && !value.chars().any(char::is_control)
+        }
+        fn rules<T>(map: &BTreeMap<String, Rule<T>>, limit: usize) -> bool {
+            map.len() <= limit
+                && map.iter().all(|(key, rule)| {
+                    name(key)
+                        && rule.computers.len() <= 200
+                        && rule.computers.keys().all(|c| name(c))
+                })
+        }
+        if rules(&self.mcp, 200) && rules(&self.sources, 100) && rules(&self.skills, 100) {
+            Ok(())
+        } else {
+            Err(ApiError::bad_request("Invalid or too many access rules"))
+        }
+    }
 }
 
 impl Manifest {
@@ -165,6 +273,19 @@ impl Manifest {
             && parts
                 .next()
                 .is_some_and(|id| self.skills.iter().any(|s| s.id.eq_ignore_ascii_case(id)))
+    }
+
+    /// Blobs one computer may download: plain files and its allowed skills.
+    pub fn hashes_for<'a>(&'a self, computer: &'a str) -> impl Iterator<Item = &'a str> {
+        self.files
+            .iter()
+            .chain(
+                self.skills
+                    .iter()
+                    .filter(|s| self.access.skill_allowed(&s.id, &s.repo, computer))
+                    .flat_map(|s| &s.files),
+            )
+            .map(|f| f.sha256.as_str())
     }
 
     pub fn hashes(&self) -> impl Iterator<Item = &str> {
@@ -190,6 +311,7 @@ impl Manifest {
     }
 
     pub fn validate(&self) -> Result<()> {
+        self.access.validate()?;
         let matcher = self.profile.matcher()?;
         if self.files.len() > MAX_FILES
             || self.skills.len() > 100
@@ -246,6 +368,7 @@ impl Revision {
             .collect();
         json!({"revision":self.revision,"created_at":self.created_at,"source":self.source,"message":self.message,
             "profile": self.manifest.profile,"files":self.manifest.files,"skills":self.manifest.skills,
+            "access":self.manifest.access,
             "groups":groups,"logins":logins,"limits":{"file_bytes":MIB,"total_bytes":MAX_TOTAL,"files":MAX_FILES}})
     }
 
@@ -298,7 +421,8 @@ impl Revision {
         }
         json!({"revision":self.revision,"created_at":self.created_at,"source":self.source,"message":self.message,
             "files":self.manifest.files.len(),"added":counts[0],"modified":counts[1],"removed":counts[2],
-            "logins_changed":!self.logins.is_empty(),"skills_changed":self.skill_changes.len()})
+            "logins_changed":!self.logins.is_empty(),"skills_changed":self.skill_changes.len(),
+            "access_changed":before.access != self.manifest.access})
     }
 }
 
@@ -313,17 +437,52 @@ pub struct FileStamp {
 #[derive(Clone, Default)]
 pub struct Settings {
     pub revision: i64,
+    /// Everything, before the per-computer view is cut out of it.
     pub frame: Value,
     pub force: Vec<FileStamp>,
+    pub access: Access,
+    /// Skill id to its source, for source rules.
+    pub sources: BTreeMap<String, String>,
+}
+
+/// The receiving end of a settings frame.
+pub struct Peer<'a> {
+    pub computer: &'a str,
+    /// Login values are included.
+    pub auth: bool,
+    /// The worker reads files from the manager's shared, read-only config.
+    /// Only skills that are not everywhere are sent, to install locally.
+    pub shared: bool,
+    /// The plugin understands access rules. Older plugins in a shared worker
+    /// would try to write limited skills into the read-only config.
+    pub access: bool,
 }
 
 impl Settings {
-    pub fn websocket_frame(&self, auth: bool) -> Value {
+    pub fn websocket_frame(&self, peer: &Peer) -> Value {
         let mut frame = self.frame.clone();
-        if !auth {
+        if !peer.auth {
             frame["credentials"] = json!([]);
         }
         frame["force"] = json!(self.force);
+        let access = &self.access;
+        let wanted = |file: &Value| match file["skill"].as_str() {
+            _ if peer.shared && !peer.access => false,
+            None => !peer.shared,
+            Some(id) => {
+                let repo = self.sources.get(id).map_or("", String::as_str);
+                access.skill_allowed(id, repo, peer.computer)
+                    && !(peer.shared && access.skill_everywhere(id, repo))
+            }
+        };
+        if let Some(files) = frame["files"].as_array_mut() {
+            files.retain(wanted);
+        }
+        if peer.shared {
+            frame["patterns"] = json!([]);
+            frame["force"] = json!([]);
+        }
+        frame["mcp"] = json!(access.mcp_for(peer.computer));
         frame
     }
 }
@@ -360,5 +519,118 @@ mod tests {
             assert!(g.is_match(good));
         }
         assert!(!g.is_match("custom2/icon.png"));
+    }
+
+    fn skill(id: &str, repo: &str, sha: &str) -> Skill {
+        Skill {
+            id: id.into(),
+            name: None,
+            description: None,
+            repo: repo.into(),
+            reference: "main".into(),
+            commit: "0".repeat(40),
+            path: id.into(),
+            files: vec![FileEntry {
+                path: "SKILL.md".into(),
+                sha256: sha.repeat(64),
+                size: 1,
+                binary: false,
+            }],
+            size: 1,
+            updated_at: 0,
+        }
+    }
+
+    fn rule<T>(default: T, computers: &[(&str, T)]) -> Rule<T>
+    where
+        T: Copy,
+    {
+        Rule {
+            default,
+            computers: computers.iter().map(|(c, v)| (c.to_string(), *v)).collect(),
+        }
+    }
+
+    #[test]
+    fn access_rules_pick_skills_and_mcp_per_computer() {
+        // One source with two skills; only the laptop gets the source, and
+        // one of its skills is opened up to every computer.
+        let mut manifest = Manifest {
+            skills: vec![
+                skill("review", "team/skills", "a"),
+                skill("deploy", "team/skills", "b"),
+                skill("public", "other/repo", "c"),
+            ],
+            ..Default::default()
+        };
+        manifest
+            .access
+            .sources
+            .insert("Team/Skills".into(), rule(false, &[("laptop", true)]));
+        manifest
+            .access
+            .skills
+            .insert("review".into(), rule(true, &[]));
+        manifest.access.mcp.insert(
+            "cammcp".into(),
+            rule(McpState::Hidden, &[("laptop", McpState::Off)]),
+        );
+        manifest.validate().unwrap();
+
+        let allowed = |c: &str| -> Vec<&str> {
+            manifest
+                .skills
+                .iter()
+                .filter(|s| manifest.access.skill_allowed(&s.id, &s.repo, c))
+                .map(|s| s.id.as_str())
+                .collect()
+        };
+        assert_eq!(allowed("laptop"), ["review", "deploy", "public"]);
+        assert_eq!(allowed("server"), ["review", "public"]);
+        assert!(!manifest.hashes_for("server").any(|h| h.starts_with('b')));
+        assert!(manifest.hashes_for("laptop").any(|h| h.starts_with('b')));
+
+        let settings = Settings {
+            frame: json!({ "files": [
+                { "path": "AGENTS.md" },
+                { "path": "skills/review/SKILL.md", "skill": "review" },
+                { "path": "skills/deploy/SKILL.md", "skill": "deploy" },
+            ]}),
+            access: manifest.access.clone(),
+            sources: manifest
+                .skills
+                .iter()
+                .map(|s| (s.id.clone(), s.repo.clone()))
+                .collect(),
+            ..Default::default()
+        };
+        let paths = |computer, shared| {
+            let peer = Peer {
+                computer,
+                auth: false,
+                shared,
+                access: true,
+            };
+            let frame = settings.websocket_frame(&peer);
+            let files = frame["files"].as_array().unwrap().iter();
+            let paths: Vec<String> = files.map(|f| f["path"].as_str().unwrap().into()).collect();
+            (paths, frame["mcp"].clone())
+        };
+        let (files, mcp) = paths("laptop", false);
+        assert_eq!(files.len(), 3);
+        assert_eq!(mcp, json!({ "cammcp": "off" }));
+        let (files, mcp) = paths("server", false);
+        assert_eq!(files, ["AGENTS.md", "skills/review/SKILL.md"]);
+        assert_eq!(mcp, json!({ "cammcp": "hidden" }));
+        // A sandbox reads shared files from its mount; it is only sent the
+        // limited skills it may use.
+        assert_eq!(paths("laptop", true).0, ["skills/deploy/SKILL.md"]);
+        assert!(paths("sandbox: ci", true).0.is_empty());
+
+        // Uninstalling a source drops its rules.
+        manifest.skills.retain(|s| s.repo != "team/skills");
+        manifest.access.retain_installed(&manifest.skills);
+        assert!(manifest.access.sources.is_empty() && manifest.access.skills.is_empty());
+        assert_eq!(manifest.access.mcp.len(), 1);
     }
 }

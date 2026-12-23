@@ -31,6 +31,9 @@ pub struct Capabilities {
     pub version: Option<String>,
     /// Negotiated socket compression, for example `zstd-stream`.
     pub compression: Option<&'static str>,
+    /// The plugin applies per-computer MCP rules and installs limited skills
+    /// outside a read-only shared config.
+    pub access: bool,
 }
 
 struct PendingRequest {

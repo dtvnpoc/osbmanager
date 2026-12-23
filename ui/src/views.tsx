@@ -780,11 +780,10 @@ function AddProjectForm({
           open an existing folder.
         </p>
       ) : (
-        <>
-          <input
+        <Field.Root invalid={!!failure}>
+          <Input
             className="osb-input"
             aria-label={creating ? 'New folder path' : 'Existing folder path'}
-            aria-invalid={failure ? true : undefined}
             placeholder={creating ? 'Full path of the new folder' : 'Full path of the folder'}
             autoFocus
             value={directory}
@@ -793,20 +792,18 @@ function AddProjectForm({
               setFailure('')
             }}
           />
-          <p className="osb-hint">
+          <Field.HelperText>
             {creating
               ? 'Made on the client, with parent folders if needed.'
               : 'The folder must already exist on the client.'}
-          </p>
-          {failure ? (
-            <p className="osb-field-error" role="alert">
-              {failure}
-            </p>
-          ) : null}
-          <Btn type="submit" variant="outline" loading={working} disabled={busy || !path}>
-            {creating ? 'Create and add' : 'Add project'}
-          </Btn>
-        </>
+          </Field.HelperText>
+          <Field.ErrorText>{failure}</Field.ErrorText>
+          <div style={{ marginTop: '8px' }}>
+            <Btn type="submit" variant="outline" loading={working} disabled={busy || !path}>
+              {creating ? 'Create and add' : 'Add project'}
+            </Btn>
+          </div>
+        </Field.Root>
       )}
     </form>
   )

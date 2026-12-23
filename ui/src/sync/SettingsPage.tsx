@@ -1,6 +1,7 @@
 import { useState, useEffect, type ReactNode } from 'react'
 import { diffLines } from 'diff'
 import { LuDownload, LuRefreshCw } from 'react-icons/lu'
+import { Tabs } from '@chakra-ui/react'
 import { Block, Btn, ConfirmButton, Empty, Notice, Page, Spinner, ICON_SMALL } from '../ui'
 import type {
   ManagerViewProps,
@@ -106,42 +107,62 @@ export function SettingsPage({
       }
     >
       <div className="sync">
-        <nav aria-label="Settings sections">
-          {tabs.map((t) => (
-            <button
-              key={t}
-              disabled={busy}
-              aria-current={t === tab ? 'page' : undefined}
-              onClick={() => {
-                setTab(t)
-                setError('')
-                setNotice('')
-              }}
-            >
-              {t}
-            </button>
-          ))}
-          <Btn disabled={busy} icon={<LuRefreshCw {...ICON_SMALL} />} onClick={onRefresh}>
-            Refresh
-          </Btn>
-        </nav>
-        {busy && (
-          <span role="status">
-            <Spinner /> Working…
-          </span>
-        )}
-        {error && <Notice tone="error">{error}</Notice>}
-        {notice && <Notice tone="success">{notice}</Notice>}
-        <fieldset disabled={busy} key={`${state.revision}-${tab}`}>
-          {tab === 'Overview' && <Overview {...props} />}
-          {tab === 'Providers' && <Providers {...props} />}
-          {(tab === 'Plugins' || tab === 'MCP servers') && (
-            <ConfigEditor {...props} mcp={tab === 'MCP servers'} />
+        <Tabs.Root
+          variant="plain"
+          lazyMount
+          unmountOnExit
+          value={tab}
+          onValueChange={(e) => {
+            if (e.value) {
+              setTab(e.value as Tab)
+              setError('')
+              setNotice('')
+            }
+          }}
+        >
+          <div className="sync-tabs">
+            <Tabs.List aria-label="Settings sections">
+              {tabs.map((t) => (
+                <Tabs.Trigger key={t} value={t} disabled={busy}>
+                  {t}
+                </Tabs.Trigger>
+              ))}
+            </Tabs.List>
+            <Btn disabled={busy} icon={<LuRefreshCw {...ICON_SMALL} />} onClick={onRefresh}>
+              Refresh
+            </Btn>
+          </div>
+          {busy && (
+            <span role="status">
+              <Spinner /> Working…
+            </span>
           )}
-          {tab === 'Skills' && <Skills {...props} />}
-          {tab === 'Logins' && <Logins {...props} />}
-          {tab === 'Files' && <Files {...props} />}
-        </fieldset>
+          {error && <Notice tone="error">{error}</Notice>}
+          {notice && <Notice tone="success">{notice}</Notice>}
+          <fieldset disabled={busy} key={state.revision}>
+            <Tabs.Content value="Overview">
+              <Overview {...props} />
+            </Tabs.Content>
+            <Tabs.Content value="Providers">
+              <Providers {...props} />
+            </Tabs.Content>
+            <Tabs.Content value="Plugins">
+              <ConfigEditor {...props} mcp={false} />
+            </Tabs.Content>
+            <Tabs.Content value="MCP servers">
+              <ConfigEditor {...props} mcp={true} />
+            </Tabs.Content>
+            <Tabs.Content value="Skills">
+              <Skills {...props} />
+            </Tabs.Content>
+            <Tabs.Content value="Logins">
+              <Logins {...props} />
+            </Tabs.Content>
+            <Tabs.Content value="Files">
+              <Files {...props} />
+            </Tabs.Content>
+          </fieldset>
+        </Tabs.Root>
       </div>
     </Page>
   )

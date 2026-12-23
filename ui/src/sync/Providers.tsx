@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { LuRefreshCw, LuPlus } from 'react-icons/lu'
+import { Field, Input, NativeSelect } from '@chakra-ui/react'
 import { Block, Btn, ConfirmButton, Empty, Notice, Spinner, ICON_SMALL } from '../ui'
 import type { CatalogModel } from '../types'
 import { CONFIG_PATH, isObject, strictObject } from './config'
@@ -248,50 +249,52 @@ export function Providers({ state, clients, api, run, commit }: Controls) {
             }}
           >
             {!editing && (
-              <label>
-                Provider type
-                <select
-                  value={draft.custom ? 'custom' : 'builtin'}
-                  onChange={(e) =>
-                    setDraft((d) => ({
-                      ...d,
-                      custom: e.target.value === 'custom',
-                      discovery: e.target.value === 'custom',
-                    }))
-                  }
-                >
-                  <option value="custom">Custom OpenAI-compatible gateway</option>
-                  <option value="builtin">Built-in provider override</option>
-                </select>
-              </label>
+              <Field.Root>
+                <Field.Label>Provider type</Field.Label>
+                <NativeSelect.Root size="sm">
+                  <NativeSelect.Field
+                    value={draft.custom ? 'custom' : 'builtin'}
+                    onChange={(e) =>
+                      setDraft((d) => ({
+                        ...d,
+                        custom: e.target.value === 'custom',
+                        discovery: e.target.value === 'custom',
+                      }))
+                    }
+                  >
+                    <option value="custom">Custom OpenAI-compatible gateway</option>
+                    <option value="builtin">Built-in provider override</option>
+                  </NativeSelect.Field>
+                  <NativeSelect.Indicator />
+                </NativeSelect.Root>
+              </Field.Root>
             )}
-            <label>
-              Provider ID
-              <input
-                required
+            <Field.Root required>
+              <Field.Label>Provider ID</Field.Label>
+              <Input
                 disabled={!!editing}
                 value={draft.id}
                 placeholder={draft.custom ? 'company-gateway' : 'openai'}
                 onChange={(e) => update('id', e.target.value)}
               />
-            </label>
-            <label>
-              Display name (optional)
-              <input
+            </Field.Root>
+            <Field.Root>
+              <Field.Label>Display name (optional)</Field.Label>
+              <Input
                 value={draft.name}
                 placeholder="Company gateway"
                 onChange={(e) => update('name', e.target.value)}
               />
-            </label>
-            <label>
-              Base URL
-              <input
+            </Field.Root>
+            <Field.Root>
+              <Field.Label>Base URL</Field.Label>
+              <Input
                 value={draft.baseURL}
                 placeholder="https://gateway.example.com/v1"
                 onChange={(e) => update('baseURL', e.target.value)}
               />
-            </label>
-            <small>Enter the API base, not the model list URL.</small>
+              <Field.HelperText>Enter the API base, not the model list URL.</Field.HelperText>
+            </Field.Root>
             <label className="provider-toggle">
               <input
                 type="checkbox"
@@ -306,17 +309,20 @@ export function Providers({ state, clients, api, run, commit }: Controls) {
               </span>
             </label>
             {draft.discovery && (
-              <label>
-                Model list format
-                <select
-                  value={draft.format}
-                  onChange={(e) => update('format', e.target.value as Format)}
-                >
-                  <option value="openai">OpenAI · /models</option>
-                  <option value="openrouter">OpenRouter · /models with metadata</option>
-                  <option value="litellm">LiteLLM · /model/info</option>
-                </select>
-              </label>
+              <Field.Root>
+                <Field.Label>Model list format</Field.Label>
+                <NativeSelect.Root size="sm">
+                  <NativeSelect.Field
+                    value={draft.format}
+                    onChange={(e) => update('format', e.target.value as Format)}
+                  >
+                    <option value="openai">OpenAI · /models</option>
+                    <option value="openrouter">OpenRouter · /models with metadata</option>
+                    <option value="litellm">LiteLLM · /model/info</option>
+                  </NativeSelect.Field>
+                  <NativeSelect.Indicator />
+                </NativeSelect.Root>
+              </Field.Root>
             )}
             {original.identity ? (
               <Notice tone="info">
@@ -324,9 +330,9 @@ export function Providers({ state, clients, api, run, commit }: Controls) {
                 Logins.
               </Notice>
             ) : (
-              <label>
-                API key (optional)
-                <input
+              <Field.Root>
+                <Field.Label>API key (optional)</Field.Label>
+                <Input
                   type="password"
                   autoComplete="new-password"
                   value={draft.key}
@@ -337,12 +343,12 @@ export function Providers({ state, clients, api, run, commit }: Controls) {
                       : 'Leave blank to use a local login'
                   }
                 />
-              </label>
+                <Field.HelperText>
+                  New keys are encrypted separately from config and shared only with auth-enabled
+                  machines. Saved keys are never shown.
+                </Field.HelperText>
+              </Field.Root>
             )}
-            <small>
-              New keys are encrypted separately from config and shared only with auth-enabled
-              machines. Saved keys are never shown.
-            </small>
             <details open={advanced} onToggle={(e) => setAdvanced(e.currentTarget.open)}>
               <summary>Advanced settings</summary>
               <div className="provider-form">
@@ -394,22 +400,25 @@ export function Providers({ state, clients, api, run, commit }: Controls) {
         {online.length ? (
           <>
             <div className="row">
-              <select
-                aria-label="Machine"
-                value={selected?.id ?? ''}
-                onChange={(e) => {
-                  setMachine(e.target.value)
-                  setCatalog(undefined)
-                  setFilter('')
-                  setSearch('')
-                }}
-              >
-                {online.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} · {c.location}
-                  </option>
-                ))}
-              </select>
+              <NativeSelect.Root size="sm" width="auto" flex="1 1 220px">
+                <NativeSelect.Field
+                  aria-label="Machine"
+                  value={selected?.id ?? ''}
+                  onChange={(e) => {
+                    setMachine(e.target.value)
+                    setCatalog(undefined)
+                    setFilter('')
+                    setSearch('')
+                  }}
+                >
+                  {online.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} · {c.location}
+                    </option>
+                  ))}
+                </NativeSelect.Field>
+                <NativeSelect.Indicator />
+              </NativeSelect.Root>
               <Btn
                 variant="outline"
                 icon={<LuRefreshCw {...ICON_SMALL} />}
@@ -421,16 +430,19 @@ export function Providers({ state, clients, api, run, commit }: Controls) {
             {listed && (
               <>
                 <div className="row">
-                  <select
-                    aria-label="Filter by provider"
-                    value={filter}
-                    onChange={(e) => setFilter(e.target.value)}
-                  >
-                    <option value="">All providers</option>
-                    {modelProviders.map((id) => (
-                      <option key={id}>{id}</option>
-                    ))}
-                  </select>
+                  <NativeSelect.Root size="sm" width="auto" flex="0 1 200px">
+                    <NativeSelect.Field
+                      aria-label="Filter by provider"
+                      value={filter}
+                      onChange={(e) => setFilter(e.target.value)}
+                    >
+                      <option value="">All providers</option>
+                      {modelProviders.map((id) => (
+                        <option key={id}>{id}</option>
+                      ))}
+                    </NativeSelect.Field>
+                    <NativeSelect.Indicator />
+                  </NativeSelect.Root>
                   <input
                     aria-label="Search models"
                     placeholder="Search models"

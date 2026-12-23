@@ -20,8 +20,6 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
-    security_opt:
-      - no-new-privileges:true
     environment:
       OSB_PUBLIC_URL: ${OSB_PUBLIC_URL:?set OSB_PUBLIC_URL}
       OSB_SANDBOX_DIR: ${OSB_SANDBOX_DIR:-/sandbox}

@@ -1,7 +1,7 @@
 # OSB Manager uses the host Docker Engine for sandbox workspaces.
 #
 #   cp .env.example .env        # set OSB_PUBLIC_URL (and optionally the admin)
-#   sudo install -d -m 0700 /sandbox  # or the host path in OSB_SANDBOX_DIR
+#   sudo install -d -m 0700 /sandbox  # or the host path in OSB_SANDBOX_HOST_DIR
 #   docker compose up -d
 #
 # The prebuilt image comes from GitHub Container Registry. To build it from
@@ -22,7 +22,7 @@ services:
       dockerfile: deploy/Dockerfile
     environment:
       OSB_PUBLIC_URL: ${OSB_PUBLIC_URL:?set OSB_PUBLIC_URL}
-      OSB_SANDBOX_DIR: ${OSB_SANDBOX_DIR:-/sandbox}
+      OSB_SANDBOX_HOST_DIR: ${OSB_SANDBOX_HOST_DIR:-${OSB_SANDBOX_DIR:-/sandbox}}
       OSB_ADMIN_EMAIL: ${OSB_ADMIN_EMAIL:-}
       OSB_ADMIN_PASSWORD: ${OSB_ADMIN_PASSWORD:-}
       OSB_SECRET_KEY: ${OSB_SECRET_KEY:-}

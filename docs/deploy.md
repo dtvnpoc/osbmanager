@@ -32,15 +32,15 @@ chmod 600 .env
 
 ## 2. Configure `.env`
 
-| Variable             | Example                   | Notes                                                                |
-| -------------------- | ------------------------- | -------------------------------------------------------------------- |
-| `OSB_PUBLIC_URL`     | `https://osb.example.com` | Required. Origin users and clients open                              |
-| `OSB_SANDBOX_DIR`    | `/sandbox`                | Dedicated absolute directory on the Docker host, not a manager mount |
-| `OSB_ADMIN_EMAIL`    | `you@example.com`         | Optional. Creates the admin on first start                           |
-| `OSB_ADMIN_PASSWORD` | a long random password    | Optional. Remove it from `.env` after setup                          |
-| `OSB_LISTEN`         | `127.0.0.1:8080`          | Host address of the UI; keep it on loopback                          |
-| `OSB_SECRET_KEY`     | 64 hex digits             | Optional external key; see Backups                                   |
-| `OSB_GITHUB_TOKEN`   | read-only GitHub token    | Optional for private skill repos and higher API limits               |
+| Variable               | Example                   | Notes                                                                |
+| ---------------------- | ------------------------- | -------------------------------------------------------------------- |
+| `OSB_PUBLIC_URL`       | `https://osb.example.com` | Required. Origin users and clients open                              |
+| `OSB_SANDBOX_HOST_DIR` | `/sandbox`                | Dedicated absolute directory on the Docker host, not a manager mount |
+| `OSB_ADMIN_EMAIL`      | `you@example.com`         | Optional. Creates the admin on first start                           |
+| `OSB_ADMIN_PASSWORD`   | a long random password    | Optional. Remove it from `.env` after setup                          |
+| `OSB_LISTEN`           | `127.0.0.1:8080`          | Host address of the UI; keep it on loopback                          |
+| `OSB_SECRET_KEY`       | 64 hex digits             | Optional external key; see Backups                                   |
+| `OSB_GITHUB_TOKEN`     | read-only GitHub token    | Optional for private skill repos and higher API limits               |
 
 Without `OSB_ADMIN_EMAIL`/`OSB_ADMIN_PASSWORD`, the manager prints a one-time
 setup code in its log and the browser asks for it.
@@ -49,21 +49,36 @@ Create the matching directory on the Docker host first. Use a new, empty,
 root-owned directory, not a symlink or a directory shared with other services:
 
 ```sh
-sudo install -d -m 0700 /sandbox  # or the exact OSB_SANDBOX_DIR you chose
+sudo install -d -m 0700 /sandbox  # or the exact OSB_SANDBOX_HOST_DIR you chose
 ```
 
 The manager does not mount this directory. A networkless helper container
 creates and cleans the UUID folders and publishes the global config. Each
 worker gets just three bind mounts:
 
-| Host path under `OSB_SANDBOX_DIR` | Worker path                        | Access              |
-| --------------------------------- | ---------------------------------- | ------------------- |
-| `config/`                         | `/home/node/.config/opencode`      | Shared, read-only   |
-| `<uuid>/workspace/`               | `/workspace`                       | Private, read/write |
-| `<uuid>/data/`                    | `/home/node/.local/share/opencode` | Private, read/write |
+| Host path under `OSB_SANDBOX_HOST_DIR` | Worker path                        | Access              |
+| -------------------------------------- | ---------------------------------- | ------------------- |
+| `config/`                              | `/home/node/.config/opencode`      | Shared, read-only   |
+| `<uuid>/workspace/`                    | `/workspace`                       | Private, read/write |
+| `<uuid>/data/`                         | `/home/node/.local/share/opencode` | Private, read/write |
 
 Edit the shared configuration through **Settings**, not on disk. The next
-publish removes files that are not in the revision. Secrets written inline
+publish removes files that are not in the revision.
+
+**Deleting a sandbox** in the dashboard cleans up after it: it removes the
+container, its network and client token, and the whole `<uuid>/` folder
+(workspace and OpenCode data). Deleting the last sandbox also removes
+`config/`, leaving the host directory empty; the next sandbox publishes it
+again. Nothing outside `OSB_SANDBOX_HOST_DIR` is touched. Stopping a sandbox
+keeps everything.
+
+To remove all sandbox data by hand (for example after uninstalling), delete
+the sandboxes in the dashboard first, or stop and remove their containers
+(`docker ps -a --filter label=osb.managed=true`), then:
+
+````sh
+sudo rm -rf /sandbox  # the exact OSB_SANDBOX_HOST_DIR you chose
+``` Secrets written inline
 are readable by all workers. Each worker has its own credential database,
 but receives the logins you share through OSB. Treat backups as sensitive.
 
@@ -89,7 +104,7 @@ its `deploy` directory and run `docker compose up -d --build` there.
 docker compose pull
 docker compose up -d
 docker compose logs -f osbmanager
-```
+````
 
 The first start takes a few minutes. Wait for these lines:
 
@@ -173,6 +188,10 @@ targets for host directory deletion. Never point the host daemon at the old
 engine volume. Keep `osbmanager_osb-data` and the original encryption key.
 Do not run `docker compose down -v`.
 
+`OSB_SANDBOX_DIR` was renamed to `OSB_SANDBOX_HOST_DIR` in 0.2.2. The old
+name still works (with a warning in the log); rename it in `.env` when
+convenient and keep the same path.
+
 For subsequent updates with the host deployment:
 
 ```sh
@@ -180,7 +199,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Keep `OSB_SANDBOX_DIR` and the network prefix stable. Workers survive manager
+Keep `OSB_SANDBOX_HOST_DIR` and the network prefix stable. Workers survive manager
 updates and keep their original image. The manager reattaches to their bridges
 on startup. Stopping or removing the manager alone does not stop workers.
 
@@ -192,10 +211,10 @@ set `OSB_SECRET_KEY` (64 hex digits) separately. In that case, back up the
 external key separately and restore it before starting the manager. Do not
 change the key on an existing installation without migrating its data.
 
-| Storage                | Contents                                                      |
-| ---------------------- | ------------------------------------------------------------- |
-| `osbmanager_osb-data`  | DuckDB database: admin, clients, settings                     |
-| Host `OSB_SANDBOX_DIR` | Shared configuration, individual workspaces and OpenCode data |
+| Storage                     | Contents                                                      |
+| --------------------------- | ------------------------------------------------------------- |
+| `osbmanager_osb-data`       | DuckDB database: admin, clients, settings                     |
+| Host `OSB_SANDBOX_HOST_DIR` | Shared configuration, individual workspaces and OpenCode data |
 
 Stop all sandbox workers in the dashboard first, then stop the manager for a
 consistent copy. Replace `/sandbox` below if you chose another host path.

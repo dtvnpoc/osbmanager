@@ -78,17 +78,35 @@ function bridge(bytes, add) {
   )
 }
 
+const CONFIG = join(root, 'config')
+const CONFIG_MARKER = join(root, '.osb-config')
+
+/** Deletes files under `parent` that are not in `keep`, then empty folders. */
+function prune(parent, prefix, keep) {
+  for (const name of fs.readdirSync(parent)) {
+    const path = join(parent, name)
+    const info = stat(path)
+    if (info.isDirectory()) {
+      owned(path)
+      prune(path, `${prefix}${name}/`, keep)
+      if (!fs.readdirSync(path).length) fs.rmdirSync(path)
+    } else {
+      check(info.isFile() && info.nlink === 1 && info.uid === 0)
+      if (!keep.has(prefix + name)) fs.unlinkSync(path)
+    }
+  }
+}
+
 // Keep the bind-mounted directory inode stable. Stage files outside the
 // workers' view, then rename into place. Never write through existing links.
 function publish() {
-  const dir = join(root, 'config')
-  const file = join(root, '.osb-config')
+  const dir = CONFIG
   if (!stat(dir)) {
     fs.mkdirSync(dir, { mode: 0o755 })
-    fs.writeFileSync(file, 'osb-config-v1', { flag: 'wx', mode: 0o600 })
+    fs.writeFileSync(CONFIG_MARKER, 'osb-config-v1', { flag: 'wx', mode: 0o600 })
   }
   owned(dir)
-  marker(file, 'osb-config-v1')
+  marker(CONFIG_MARKER, 'osb-config-v1')
   const files = new Map()
   for (const [index, path] of JSON.parse(fs.readFileSync('/tmp/paths.json', 'utf8')).entries()) {
     check(path.split('/').every((p) => p && p !== '.' && p !== '..'))
@@ -97,21 +115,7 @@ function publish() {
     files.set(path, bytes)
   }
   if (!files.has('opencode.jsonc')) files.set('opencode.jsonc', bridge(Buffer.from('{}'), true))
-  function prune(parent, prefix) {
-    for (const name of fs.readdirSync(parent)) {
-      const path = join(parent, name)
-      const info = stat(path)
-      if (info.isDirectory()) {
-        owned(path)
-        prune(path, `${prefix}${name}/`)
-        if (!fs.readdirSync(path).length) fs.rmdirSync(path)
-      } else {
-        check(info.isFile() && info.nlink === 1 && info.uid === 0)
-        if (!files.has(prefix + name)) fs.unlinkSync(path)
-      }
-    }
-  }
-  prune(dir, '')
+  prune(dir, '', files)
   for (const [path, bytes] of files) {
     const dest = join(dir, path)
     if (stat(dest) && fs.readFileSync(dest).equals(bytes)) continue
@@ -126,6 +130,17 @@ function publish() {
   }
 }
 
+// After the last sandbox is deleted. The next sandbox publishes it again.
+function clear() {
+  if (!stat(CONFIG)) return
+  owned(CONFIG)
+  marker(CONFIG_MARKER, 'osb-config-v1')
+  prune(CONFIG, '', new Set())
+  fs.rmdirSync(CONFIG)
+  fs.unlinkSync(CONFIG_MARKER)
+}
+
 owned(root)
 if (action === 'publish') publish()
+else if (action === 'clear') clear()
 else workspace()

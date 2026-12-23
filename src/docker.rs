@@ -97,7 +97,7 @@ pub fn host_directory(value: &str) -> std::result::Result<String, &'static str> 
         .iter()
         .any(|prefix| path == *prefix || path.starts_with(&format!("{prefix}/")))
     {
-        return Err("OSB_SANDBOX_DIR must be a dedicated absolute Linux host directory");
+        return Err("OSB_SANDBOX_HOST_DIR must be a dedicated absolute Linux host directory");
     }
     Ok(path.into())
 }
@@ -117,6 +117,8 @@ pub enum StorageAction<'a> {
     Create(&'a str),
     Remove(&'a str),
     Publish(Vec<u8>),
+    /// Removes the shared config once no sandbox uses it.
+    Clear,
 }
 
 fn storage_body(
@@ -129,6 +131,7 @@ fn storage_body(
         StorageAction::Create(id) => ("create", crate::sandbox::validate_id(id)?),
         StorageAction::Remove(id) => ("remove", crate::sandbox::validate_id(id)?),
         StorageAction::Publish(_) => ("publish", ""),
+        StorageAction::Clear => ("clear", ""),
     };
     let host_config = HostConfig {
         mounts: Some(vec![bind(root, "/storage")]),
@@ -714,6 +717,8 @@ mod tests {
             Some(true)
         );
         assert!(storage_body("worker", "/srv/osb", &StorageAction::Remove("../config")).is_err());
+        let clear = storage_body("worker", "/srv/osb", &StorageAction::Clear).unwrap();
+        assert_eq!(clear.cmd, Some(vec!["clear".to_owned(), String::new()]));
     }
 
     #[test]

@@ -483,12 +483,10 @@ export function SandboxesPage({
       </form>
 
       <Notice tone="info" title="Persistent workspace">
-        Each sandbox keeps its own workspace, config and data volumes under its workspace root.
-        Stopping a sandbox keeps them;{' '}
-        <strong>
-          deleting a sandbox permanently removes those volumes and everything in them.
-        </strong>{' '}
-        Nothing from the host is mounted.
+        Each sandbox keeps its own workspace and OpenCode data in a folder on the Docker host, and
+        shares the synced config read-only. Stopping a sandbox keeps them;{' '}
+        <strong>deleting a sandbox permanently removes its folder and everything in it.</strong>{' '}
+        Nothing else from the host is mounted.
       </Notice>
 
       {sandboxes.length === 0 ? (

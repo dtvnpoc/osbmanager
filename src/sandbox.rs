@@ -286,9 +286,37 @@ async fn delete_sandbox(
         )
         .await?;
 
-    let conn = state.db.lock()?;
-    conn.execute("DELETE FROM sandboxes WHERE id = ?1", [&row.id])?;
+    state
+        .db
+        .lock()?
+        .execute("DELETE FROM sandboxes WHERE id = ?1", [&row.id])?;
+
+    if stored_sandboxes(&state)?.is_empty() {
+        clear_shared_config(&state, &engine).await;
+    }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// With the last sandbox gone, only the shared config is left in the host
+/// directory. Remove it so the directory is empty again; the next sandbox
+/// publishes it again. A failure leaves stale files that the next publish
+/// replaces, so it does not fail the delete.
+async fn clear_shared_config(state: &AppState, engine: &Engine) {
+    let mut published = state.sandbox_revision.lock().await;
+    let cleared = engine
+        .storage(
+            &state.config.sandbox_image,
+            &state.config.sandbox_root,
+            StorageAction::Clear,
+        )
+        .await;
+    match cleared {
+        Ok(()) => *published = None,
+        Err(error) => eprintln!(
+            "Could not remove the shared sandbox config: {}",
+            error.message()
+        ),
+    }
 }
 
 struct StoredSandbox {

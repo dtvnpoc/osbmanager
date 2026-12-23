@@ -38,7 +38,7 @@ async fn main() -> Result<(), BoxError> {
     };
     let config = AppConfig {
         public_url,
-        sandbox_root: docker::host_directory(&env_or("OSB_SANDBOX_DIR", "/sandbox"))?,
+        sandbox_root: docker::host_directory(&sandbox_host_dir())?,
         sandbox_manager_url,
         sandbox_image: env_or("OSB_SANDBOX_IMAGE", "osb-opencode-sandbox:2.6.7-osb0.2.2"),
         sandbox_add_host: env_opt("OSB_SANDBOX_ADD_HOST"),
@@ -108,6 +108,18 @@ async fn prepare_docker(state: &AppState) {
     } else if let Err(error) = osbmanager::sandbox::reconnect(state).await {
         eprintln!("Sandbox setup failed: {}", error.message());
     }
+}
+
+/// `OSB_SANDBOX_DIR` is the name before 0.2.2; it still works so an upgrade
+/// keeps finding existing sandboxes.
+fn sandbox_host_dir() -> String {
+    env_opt("OSB_SANDBOX_HOST_DIR")
+        .or_else(|| {
+            let old = env_opt("OSB_SANDBOX_DIR")?;
+            eprintln!("OSB_SANDBOX_DIR is deprecated; rename it to OSB_SANDBOX_HOST_DIR");
+            Some(old)
+        })
+        .unwrap_or_else(|| "/sandbox".into())
 }
 
 fn parse_origin(value: &str) -> Result<String, BoxError> {

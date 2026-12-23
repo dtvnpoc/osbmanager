@@ -30,8 +30,8 @@ Quick start on a Linux host with Docker:
 mkdir osbmanager && cd osbmanager
 curl -fsSLO https://raw.githubusercontent.com/dtvnpoc/osbmanager/main/deploy/docker-compose.yml
 curl -fsSL https://raw.githubusercontent.com/dtvnpoc/osbmanager/main/deploy/.env.example -o .env
-nano .env                                   # set OSB_PUBLIC_URL and OSB_SANDBOX_DIR
-sudo install -d -m 0700 /sandbox            # use your OSB_SANDBOX_DIR here
+nano .env                                   # set OSB_PUBLIC_URL and OSB_SANDBOX_HOST_DIR
+sudo install -d -m 0700 /sandbox            # use your OSB_SANDBOX_HOST_DIR here
 docker compose pull
 docker compose up -d
 docker compose logs -f osbmanager           # setup code, first-start progress
@@ -41,7 +41,7 @@ Compose mounts only the manager data volume and the host Docker socket. It
 does not require `privileged: true` or mount Docker's data directory. **Socket
 access still gives the manager host-level control.** Use a dedicated host.
 
-`OSB_SANDBOX_DIR` is an absolute directory on that host, not a manager mount.
+`OSB_SANDBOX_HOST_DIR` is an absolute directory on that host, not a manager mount.
 Workers share its `config/` read-only and have separate workspaces and OpenCode
 data. The manager detects its own container, whatever it is named, and each
 worker connects to it at `http://osb-manager:8080` on its own Docker bridge,
@@ -76,7 +76,7 @@ The server listens on `127.0.0.1:8080` by default.
 | `OSB_UI_DIR`                | `ui/dist`                             | Built web UI                                   |
 | `OSB_ADMIN_EMAIL`           |                                       | Create this admin on first start               |
 | `OSB_ADMIN_PASSWORD`        |                                       | Password for that admin                        |
-| `OSB_SANDBOX_DIR`           | `/sandbox`                            | Dedicated sandbox directory on the Docker host |
+| `OSB_SANDBOX_HOST_DIR`           | `/sandbox`                            | Dedicated sandbox directory on the Docker host |
 | `OSB_SANDBOX_IMAGE`         | `osb-opencode-sandbox:2.6.7-osb0.2.2` | Sandbox image                                  |
 | `OSB_SANDBOX_NETWORK`       | `osb-sandboxes`                       | Per-worker bridge name prefix                  |
 | `OSB_SANDBOX_ADD_HOST`      | unset                                 | Optional `name:ip` entry for workers           |

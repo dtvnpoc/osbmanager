@@ -242,10 +242,10 @@ whenever the manager can reach the engine socket.
   recreation and checks ownership labels before managing existing containers
   and networks. A manager on the host (or with host networking) uses the
   engine's default bridge and gives workers `OSB_PUBLIC_URL`.
-- The host path `$OSB_SANDBOX_DIR/<uuid>/` contains `workspace/`, `data/`
+- The host path `$OSB_SANDBOX_HOST_DIR/<uuid>/` contains `workspace/`, `data/`
   and a root-owned `.osb-sandbox` marker. A short-lived, networkless helper
   manages those paths. Neither the manager nor workers mount the entire tree.
-- `$OSB_SANDBOX_DIR/config` is a shared read-only worker mount. The manager
+- `$OSB_SANDBOX_HOST_DIR/config` is a shared read-only worker mount. The manager
   publishes the current revision's files and skills through the helper, strips
   machine-specific bridge entries and installs the bundled bridge once.
   The shared tree only holds skills every computer gets. Sandbox settings
@@ -261,7 +261,9 @@ whenever the manager can reach the engine socket.
   `no-new-privileges`, publish no ports, and never see a Docker socket.
 - Delete removes the container, revokes the client token, and removes the
   sandbox directory only if it is a canonical UUID directory with a matching
-  marker.
+  marker. Deleting the last sandbox also removes the shared `config/`
+  (checked against its `.osb-config` marker); the next sandbox publishes it
+  again.
 
 ## Transport security
 

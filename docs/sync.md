@@ -8,7 +8,7 @@ commit the selection once to distribute it to connected and future clients.
 The manager does not continuously monitor local logins or token refreshes.
 
 Host Docker sandboxes share one manager-written, read-only configuration tree
-at `$OSB_SANDBOX_DIR/config`. A commit updates it once, including skills that
+at `$OSB_SANDBOX_HOST_DIR/config`. A commit updates it once, including skills that
 every computer gets; a skill limited by access rules is sent only to the
 sandboxes that get it, which write it to `~/.agents/skills`. The
 manager requests a reload on connected workers; stopped and new workers read

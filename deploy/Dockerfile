@@ -14,7 +14,7 @@
 # memory hungry; raise it on machines with more than 8 GB of RAM.
 
 ARG OSBPLUGIN_REPO=https://github.com/dtvnpoc/osbplugin.git
-ARG OSBPLUGIN_REF=v0.2.6
+ARG OSBPLUGIN_REF=v0.2.7
 
 FROM node:24-bookworm-slim AS ui
 WORKDIR /src/ui

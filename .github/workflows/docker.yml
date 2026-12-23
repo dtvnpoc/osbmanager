@@ -23,7 +23,7 @@ on:
     inputs:
       osbplugin_ref:
         description: osbplugin branch or tag to bundle into the sandbox image
-        default: v0.2.5
+        default: v0.2.6
 
 # Publishing runs (main, tags, manual) wait for each other, so a cleanup never
 # deletes the per-platform images another run is still building. Pull
@@ -34,7 +34,7 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io
-  OSBPLUGIN_REF: ${{ inputs.osbplugin_ref || 'v0.2.5' }}
+  OSBPLUGIN_REF: ${{ inputs.osbplugin_ref || 'v0.2.6' }}
 
 jobs:
   build:

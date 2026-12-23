@@ -81,3 +81,10 @@ export function findModel(catalog: Catalog | null, ref: ModelRef | null | undefi
 export function isTouchDevice() {
   return typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches
 }
+
+/** Readable text for the sync error codes clients report. */
+export function syncErrorText(error: string) {
+  return error === 'upgrade_required'
+    ? 'Plugin too old for synced opencode.json. Rerun the install command, then restart OpenCode.'
+    : error
+}

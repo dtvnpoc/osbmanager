@@ -2,7 +2,7 @@
 import { useMemo, useState, type RefObject } from 'react'
 import { Checkbox } from '@chakra-ui/react'
 import { LuPlus, LuSearch, LuX } from 'react-icons/lu'
-import { letterOf, projectFor, projectLabel, shortId, timeAgo, inProject } from './format'
+import { letterOf, projectFor, projectLabel, shortId, syncErrorText, timeAgo, inProject } from './format'
 import { PluginSlot } from './plugins/PluginViews'
 import type { Device, ManagerViewProps } from './types'
 import {
@@ -28,7 +28,7 @@ function isLocalUrl(url: string) {
 export function ConnectGuide({ publicUrl }: { publicUrl: string }) {
   const [copied, setCopied] = useState(false)
   const url = publicUrl.trim().replace(/\/+$/, '')
-  const command = `npx --yes --package=https://github.com/dtvnpoc/osbplugin/releases/download/v0.2.5/setup-osb-0.2.5.tgz -- setup-osb --host ${url || '<publicUrl>'} --sync`
+  const command = `npx --yes --package=https://github.com/dtvnpoc/osbplugin/releases/download/v0.2.6/setup-osb-0.2.6.tgz -- setup-osb --host ${url || '<publicUrl>'} --sync`
   const insecure = url !== '' && !url.toLowerCase().startsWith('https://') && !isLocalUrl(url)
   const local = url !== '' && isLocalUrl(url)
 
@@ -210,7 +210,7 @@ export function HomePage({
                     : ''}
                 </Tag>
                 {client.sync_error ? (
-                  <span className="osb-client-error osb-wrap">{client.sync_error}</span>
+                  <span className="osb-client-error osb-wrap">{syncErrorText(client.sync_error)}</span>
                 ) : null}
               </div>
             </div>

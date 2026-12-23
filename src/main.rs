@@ -6,7 +6,7 @@ use osbmanager::{
     docker, routes,
     state::{AppConfig, AppState},
 };
-use std::{env, net::SocketAddr, path::PathBuf};
+use std::{env, net::SocketAddr, path::PathBuf, time::Duration};
 use tower_http::{
     services::{ServeDir, ServeFile},
     set_header::SetResponseHeaderLayer,
@@ -54,7 +54,11 @@ async fn main() -> Result<(), BoxError> {
         env_opt("OSB_ADMIN_PASSWORD"),
         config,
     )?;
-    prepare_docker(&state).await;
+    // Sandboxes become available once the image is ready; the UI and API start now.
+    tokio::spawn({
+        let state = state.clone();
+        async move { prepare_docker(&state).await }
+    });
 
     let spa = ServeDir::new(&ui_dir).not_found_service(ServeFile::new(ui_dir.join("index.html")));
     let app = routes::router()
@@ -100,15 +104,29 @@ async fn prepare_docker(state: &AppState) {
         ),
     }
     let image_context = env_opt("OSB_SANDBOX_IMAGE_CONTEXT").map(PathBuf::from);
-    let result = docker::bootstrap(docker::Bootstrap {
-        image: &state.config.sandbox_image,
-        image_context: image_context.as_deref(),
-    })
-    .await;
-
-    if let Err(error) = result {
-        eprintln!("Docker engine setup failed: {}", error.message());
-    } else if let Err(error) = osbmanager::sandbox::reconnect(state).await {
+    // The image may be published after the manager starts (first release,
+    // registry hiccup), so keep retrying instead of giving up once.
+    let mut delay = Duration::from_secs(15);
+    loop {
+        let result = docker::bootstrap(docker::Bootstrap {
+            image: &state.config.sandbox_image,
+            image_context: image_context.as_deref(),
+        })
+        .await;
+        match result {
+            Ok(()) => break,
+            Err(error) => {
+                eprintln!(
+                    "Docker engine setup failed: {}; retrying in {}s",
+                    error.message(),
+                    delay.as_secs()
+                );
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(600));
+            }
+        }
+    }
+    if let Err(error) = osbmanager::sandbox::reconnect(state).await {
         eprintln!("Sandbox setup failed: {}", error.message());
     }
 }

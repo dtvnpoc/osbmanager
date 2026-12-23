@@ -16,6 +16,7 @@ import { ConfigEditor } from './ConfigEditor'
 import { Skills } from './Skills'
 import { Providers } from './Providers'
 import { CONFIG_PATH, canonicalPath, strictObject, canonicalConfig } from './config'
+import { syncErrorText } from '../format'
 import './sync.css'
 
 export type Controls = {
@@ -480,7 +481,7 @@ function Machines({ state, clients, api, run, commit }: Controls) {
               Sync now
             </Btn>
           </div>
-          {c.sync_error && <Notice tone="error">{c.sync_error}</Notice>}
+          {c.sync_error && <Notice tone="error">{syncErrorText(c.sync_error)}</Notice>}
           {c.conflicts.map((f) => {
             const remote =
               state.files.find((v) => v.path === canonicalPath(f.path)) ??

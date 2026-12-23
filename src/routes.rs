@@ -1,6 +1,7 @@
 use crate::{
     auth,
     bridge::{validate_rpc, Capabilities, PeerHandle},
+    compression::{self, Codec},
     state::{insert_client, AppState, ClientSummary},
     ApiError, Result,
 };
@@ -384,6 +385,10 @@ async fn client_socket(
 ) -> Result<Response> {
     let (client_id, token_hash) = state.client_for(&headers)?;
     let sync = headers.get("x-osb-sync").is_some_and(|h| h == "1");
+    let codec = headers
+        .get(compression::HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(Codec::negotiate);
     let capabilities = Capabilities {
         sync,
         auth: sync && headers.get("x-osb-sync-auth").is_some_and(|h| h == "1"),
@@ -392,21 +397,93 @@ async fn client_socket(
             .and_then(|v| v.to_str().ok())
             .filter(|v| v.len() <= 64)
             .map(str::to_owned),
+        compression: codec.map(Codec::name),
     };
-    Ok(upgrade
-        .max_message_size(2 * 1024 * 1024)
-        .max_frame_size(2 * 1024 * 1024)
+    let mut response = upgrade
+        .max_message_size(compression::MAX_MESSAGE_BYTES)
+        .max_frame_size(compression::MAX_MESSAGE_BYTES)
         .on_upgrade(move |socket| {
+            let socket = ClientSocket::new(socket, codec);
             run_client_socket(state, client_id, token_hash, socket, capabilities)
         })
-        .into_response())
+        .into_response();
+    if let Some(codec) = codec {
+        response.headers_mut().insert(
+            compression::HEADER,
+            axum::http::HeaderValue::from_static(codec.name()),
+        );
+    }
+    Ok(response)
+}
+
+/// The client socket with the negotiated compression stream, if any.
+struct ClientSocket {
+    socket: WebSocket,
+    stream: Option<compression::Stream>,
+}
+
+impl ClientSocket {
+    fn new(socket: WebSocket, codec: Option<Codec>) -> Self {
+        let stream = codec.and_then(|codec| {
+            compression::Stream::new(codec)
+                .inspect_err(|e| eprintln!("Could not start {} stream: {e}", codec.name()))
+                .ok()
+        });
+        Self { socket, stream }
+    }
+
+    /// Small messages stay text frames; larger ones become the next chunk
+    /// of the compressed stream.
+    async fn send_json(&mut self, value: Value) -> std::result::Result<(), ()> {
+        let text = value.to_string();
+        let message = match &mut self.stream {
+            Some(stream) if text.len() >= compression::MIN_COMPRESSED_BYTES => {
+                Message::Binary(stream.compress(text.as_bytes()).map_err(|_| ())?.into())
+            }
+            _ => Message::Text(text.into()),
+        };
+        time::timeout(Duration::from_secs(10), self.socket.send(message))
+            .await
+            .map_err(|_| ())?
+            .map_err(|_| ())
+    }
+
+    /// The next JSON frame. `Err` closes the connection.
+    async fn recv(&mut self) -> std::result::Result<Incoming, ()> {
+        let Some(Ok(message)) = self.socket.recv().await else {
+            return Err(());
+        };
+        Ok(match message {
+            Message::Text(text) => Incoming::Json(serde_json::from_str(&text).ok()),
+            Message::Binary(chunk) => {
+                // A chunk that does not decompress breaks the shared stream.
+                let stream = self.stream.as_mut().ok_or(())?;
+                let text = stream.decompress(&chunk).map_err(|_| ())?;
+                Incoming::Json(serde_json::from_slice(&text).ok())
+            }
+            Message::Close(_) => return Err(()),
+            _ => Incoming::Control,
+        })
+    }
+
+    async fn ping(&mut self) -> std::result::Result<(), ()> {
+        self.socket
+            .send(Message::Ping(Vec::new().into()))
+            .await
+            .map_err(|_| ())
+    }
+}
+
+enum Incoming {
+    Json(Option<Value>),
+    Control,
 }
 
 async fn run_client_socket(
     state: AppState,
     client_id: String,
     token_hash: String,
-    mut socket: WebSocket,
+    mut socket: ClientSocket,
     capabilities: Capabilities,
 ) {
     if !state
@@ -450,7 +527,7 @@ async fn run_client_socket(
                 _ = close_rx.changed() => break,
                 _ = heartbeat.tick() => {
                     let expired = last_seen.elapsed() > Duration::from_secs(45);
-                    if expired || socket.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    if expired || socket.ping().await.is_err() {
                         break;
                     }
                 }
@@ -481,7 +558,7 @@ async fn run_client_socket(
                         frame["patterns"] = json!([]);
                         frame["force"] = json!([]);
                     }
-                    if send_json(&mut socket, frame).await.is_err() {
+                    if socket.send_json(frame).await.is_err() {
                         break;
                     }
                     if shared_config {
@@ -497,21 +574,15 @@ async fn run_client_socket(
                 }
                 outbound = outbound_rx.recv() => {
                     let Some(frame) = outbound else { break };
-                    if send_json(&mut socket, frame).await.is_err() {
+                    if socket.send_json(frame).await.is_err() {
                         break;
                     }
                 }
                 inbound = socket.recv() => {
-                    let Some(Ok(message)) = inbound else { break };
+                    let Ok(message) = inbound else { break };
                     last_seen = Instant::now();
-                    match message {
-                        Message::Text(text) => {
-                            if let Ok(frame) = serde_json::from_str::<Value>(&text) {
-                                handle_client_frame(&state, &client_id, &generation, current_revision, frame);
-                            }
-                        }
-                        Message::Close(_) => break,
-                        _ => {}
+                    if let Incoming::Json(Some(frame)) = message {
+                        handle_client_frame(&state, &client_id, &generation, current_revision, frame);
                     }
                 }
             }
@@ -519,16 +590,6 @@ async fn run_client_socket(
     }
 
     state.bridge.unregister(&client_id, &generation);
-}
-
-async fn send_json(socket: &mut WebSocket, value: Value) -> std::result::Result<(), ()> {
-    time::timeout(
-        Duration::from_secs(10),
-        socket.send(Message::Text(value.to_string().into())),
-    )
-    .await
-    .map_err(|_| ())?
-    .map_err(|_| ())
 }
 
 fn handle_client_frame(

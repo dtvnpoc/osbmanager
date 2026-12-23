@@ -40,10 +40,7 @@ async fn main() -> Result<(), BoxError> {
         public_url,
         sandbox_root: docker::host_directory(&env_or("OSB_SANDBOX_DIR", "/sandbox"))?,
         sandbox_manager_url,
-        sandbox_image: env_or(
-            "OSB_SANDBOX_IMAGE",
-            "osb-opencode-sandbox:2.6.7-osb0.2.0-host1",
-        ),
+        sandbox_image: env_or("OSB_SANDBOX_IMAGE", "osb-opencode-sandbox:2.6.7-osb0.2.1"),
         sandbox_add_host: env_opt("OSB_SANDBOX_ADD_HOST"),
         sandbox_network: env_or("OSB_SANDBOX_NETWORK", "osb-sandboxes"),
         manager_container,

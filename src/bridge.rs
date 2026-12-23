@@ -29,6 +29,8 @@ pub struct Capabilities {
     pub sync: bool,
     pub auth: bool,
     pub version: Option<String>,
+    /// Negotiated socket compression, for example `zstd-stream`.
+    pub compression: Option<&'static str>,
 }
 
 struct PendingRequest {

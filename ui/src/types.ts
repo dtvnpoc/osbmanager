@@ -10,6 +10,7 @@ export type Client = {
   sync: boolean | null
   sync_auth: boolean
   plugin_version: string | null
+  compression: string | null
   conflicts: FileStamp[]
   synced_at: number | null
 }

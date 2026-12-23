@@ -4,6 +4,7 @@
 
 use futures_util::{SinkExt, StreamExt};
 use osbmanager::{
+    compression::{self, Codec},
     routes,
     state::{AppConfig, AppState},
 };
@@ -447,6 +448,165 @@ async fn device_enrollment_websocket_rpc_and_revocation() {
         format!("Bearer {client_token}").parse().unwrap(),
     );
     assert!(tokio_tungstenite::connect_async(retry).await.is_err());
+}
+
+impl Harness {
+    /// Enrolls a client through the device flow and returns its token.
+    async fn enroll(&self, admin: &str) -> String {
+        let device: Value = self
+            .http
+            .post(self.url("/oauth/device/code"))
+            .form(&[
+                ("client_id", "osbplugin"),
+                ("name", "zstd"),
+                ("location", "/p"),
+            ])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        self.http
+            .post(self.url("/api/devices/approve"))
+            .bearer_auth(admin)
+            .json(&json!({ "user_code": device["user_code"] }))
+            .send()
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        let (_, issued) = self
+            .token_poll(device["device_code"].as_str().unwrap())
+            .await;
+        issued["access_token"].as_str().unwrap().to_owned()
+    }
+}
+
+#[tokio::test]
+async fn websocket_negotiates_the_best_compression_stream() {
+    let harness = Harness::start().await;
+    let admin = harness.login().await;
+    let token = harness.enroll(&admin).await;
+
+    let mut request = format!("{}/ws/client", harness.base.replace("http", "ws"))
+        .into_client_request()
+        .unwrap();
+    let headers = request.headers_mut();
+    headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+    headers.insert("x-osb-sync", "1".parse().unwrap());
+    headers.insert(
+        compression::HEADER,
+        "zlib-stream, zstd-stream".parse().unwrap(),
+    );
+    let (mut socket, response) = tokio_tungstenite::connect_async(request).await.unwrap();
+    assert_eq!(response.headers()[compression::HEADER], "zstd-stream");
+    let mut stream = compression::Stream::new(Codec::Zstd).unwrap();
+
+    // The initial snapshot is small and arrives as plain text.
+    assert_eq!(next_json(&mut socket).await["type"], "settings");
+
+    // A large RPC request is compressed by the manager.
+    let rpc_http = harness.http.clone();
+    let rpc_url = harness.url(&format!(
+        "/api/clients/{}/rpc",
+        harness.clients(&admin).await[0]["id"].as_str().unwrap()
+    ));
+    let text = "x".repeat(4_000);
+    let rpc_admin = admin.clone();
+    let rpc = tokio::spawn(async move {
+        rpc_http
+            .post(rpc_url)
+            .bearer_auth(rpc_admin)
+            .json(&json!({ "method": "sessions.list", "params": {} }))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    });
+    let forwarded = next_json(&mut socket).await;
+    assert_eq!(forwarded["method"], "sessions.list");
+
+    // A large response goes back as the next chunk of the client's stream.
+    let reply = json!({ "type": "response", "id": forwarded["id"], "result": [{ "title": text }] });
+    let chunk = stream.compress(reply.to_string().as_bytes()).unwrap();
+    assert!(chunk.len() < 200);
+    socket.send(Message::Binary(chunk.into())).await.unwrap();
+    assert_eq!(rpc.await.unwrap()["result"][0]["title"], text);
+
+    // Commit a large settings revision: the push arrives compressed.
+    let blob: Value = harness
+        .http
+        .post(harness.url("/api/sync/blobs"))
+        .bearer_auth(&admin)
+        .body("{}")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let files: Vec<Value> = (0..20)
+        .map(|i| json!({ "path": format!("agents/agent-{i}.md"), "sha256": blob["sha256"] }))
+        .collect();
+    let saved = harness
+        .http
+        .post(harness.url("/api/sync/commit"))
+        .bearer_auth(&admin)
+        .json(&json!({
+            "base_revision": 0, "message": "many files",
+            "profile": { "defaults": ["agents"], "custom": [] }, "files": files
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(saved.status(), 200, "{}", saved.text().await.unwrap());
+    let pushed = loop {
+        match socket.next().await.unwrap().unwrap() {
+            Message::Binary(chunk) => {
+                break serde_json::from_slice::<Value>(&stream.decompress(&chunk).unwrap()).unwrap()
+            }
+            Message::Text(_) | Message::Ping(_) => continue,
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    assert_eq!(pushed["revision"], 1);
+    assert_eq!(pushed["files"].as_array().unwrap().len(), 20);
+    assert_eq!(
+        harness.clients(&admin).await[0]["compression"],
+        "zstd-stream"
+    );
+
+    // A chunk that is not part of the stream closes the connection.
+    socket
+        .send(Message::Binary(b"not zstd".to_vec().into()))
+        .await
+        .unwrap();
+    let closed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match socket.next().await {
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+                Some(Ok(_)) => continue,
+            }
+        }
+    })
+    .await;
+    assert!(closed.is_ok(), "socket stayed open after a corrupt chunk");
+}
+
+impl Harness {
+    async fn clients(&self, admin: &str) -> Vec<Value> {
+        self.http
+            .get(self.url("/api/clients"))
+            .bearer_auth(admin)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    }
 }
 
 async fn next_json<S>(socket: &mut S) -> Value

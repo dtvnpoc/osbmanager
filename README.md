@@ -68,20 +68,20 @@ OSB_UI_DIR=ui/dist OSB_DATA_DIR=./data cargo run
 
 The server listens on `127.0.0.1:8080` by default.
 
-| Variable                    | Default                                     | Purpose                                        |
-| --------------------------- | ------------------------------------------- | ---------------------------------------------- |
-| `OSB_BIND`                  | `127.0.0.1:8080`                            | Listen address                                 |
-| `OSB_PUBLIC_URL`            | `http://127.0.0.1:8080`                     | Origin used in device links                    |
-| `OSB_DATA_DIR`              | `data`                                      | DuckDB database directory                      |
-| `OSB_UI_DIR`                | `ui/dist`                                   | Built web UI                                   |
-| `OSB_ADMIN_EMAIL`           |                                             | Create this admin on first start               |
-| `OSB_ADMIN_PASSWORD`        |                                             | Password for that admin                        |
-| `OSB_SANDBOX_DIR`           | `/sandbox`                                  | Dedicated sandbox directory on the Docker host |
-| `OSB_SANDBOX_IMAGE`         | `osb-opencode-sandbox:2.6.7-osb0.2.0-host1` | Sandbox image                                  |
-| `OSB_SANDBOX_NETWORK`       | `osb-sandboxes`                             | Per-worker bridge name prefix                  |
-| `OSB_SANDBOX_ADD_HOST`      | unset                                       | Optional `name:ip` entry for workers           |
-| `OSB_SANDBOX_IMAGE_CONTEXT` |                                             | Build context used if the image is missing     |
-| `DOCKER_HOST`               | `/var/run/docker.sock`                      | Engine API socket (`unix://` or `npipe://`)    |
+| Variable                    | Default                               | Purpose                                        |
+| --------------------------- | ------------------------------------- | ---------------------------------------------- |
+| `OSB_BIND`                  | `127.0.0.1:8080`                      | Listen address                                 |
+| `OSB_PUBLIC_URL`            | `http://127.0.0.1:8080`               | Origin used in device links                    |
+| `OSB_DATA_DIR`              | `data`                                | DuckDB database directory                      |
+| `OSB_UI_DIR`                | `ui/dist`                             | Built web UI                                   |
+| `OSB_ADMIN_EMAIL`           |                                       | Create this admin on first start               |
+| `OSB_ADMIN_PASSWORD`        |                                       | Password for that admin                        |
+| `OSB_SANDBOX_DIR`           | `/sandbox`                            | Dedicated sandbox directory on the Docker host |
+| `OSB_SANDBOX_IMAGE`         | `osb-opencode-sandbox:2.6.7-osb0.2.1` | Sandbox image                                  |
+| `OSB_SANDBOX_NETWORK`       | `osb-sandboxes`                       | Per-worker bridge name prefix                  |
+| `OSB_SANDBOX_ADD_HOST`      | unset                                 | Optional `name:ip` entry for workers           |
+| `OSB_SANDBOX_IMAGE_CONTEXT` |                                       | Build context used if the image is missing     |
+| `DOCKER_HOST`               | `/var/run/docker.sock`                | Engine API socket (`unix://` or `npipe://`)    |
 
 Sandboxes are enabled whenever the Docker socket is reachable. A manager run
 from source on the host gives workers `OSB_PUBLIC_URL` as the manager address.

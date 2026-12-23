@@ -202,6 +202,17 @@ replaces the old one.
 
 The plugin reconnects with exponential backoff (1 s up to 60 s).
 
+Messages are JSON, at most 2 MB before compression. The plugin offers
+`x-osb-compression: zstd-stream, zlib-stream` (zlib only on older Node). The
+manager picks the best codec both support (zstd, then zlib), returns it in
+the same response header and shows it on the client. Each direction then
+keeps one compression stream per connection. A binary frame is the next
+flushed chunk of that stream, so later messages reuse earlier history.
+Messages under 512 bytes stay text frames, as does everything without a
+codec. A chunk that fails to decompress or expands past 2 MB closes the
+socket. See the plugin's
+[protocol notes](https://github.com/dtvnpoc/osbplugin/blob/main/docs/protocol.md#compression).
+
 ## Settings sync on the client
 
 `--sync` enables file and skill sync. `--sync --sync-auth` also enables

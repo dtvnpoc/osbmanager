@@ -38,6 +38,7 @@ pub struct ClientSummary {
     pub sync: Option<bool>,
     pub sync_auth: bool,
     pub plugin_version: Option<String>,
+    pub compression: Option<&'static str>,
     pub synced_at: Option<i64>,
     pub conflicts: Vec<FileStamp>,
     pub id: String,
@@ -254,6 +255,7 @@ impl AppState {
                 online: caps.is_some(),
                 sync: caps.as_ref().map(|c| c.sync),
                 sync_auth: caps.as_ref().is_some_and(|c| c.auth),
+                compression: caps.as_ref().and_then(|c| c.compression),
                 plugin_version: caps.and_then(|c| c.version),
                 conflicts: serde_json::from_str(conflicts.as_deref().unwrap_or("[]"))
                     .unwrap_or_default(),

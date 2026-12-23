@@ -438,6 +438,7 @@ function Machines({ state, clients, api, run, commit }: Controls) {
             <span>
               <strong>{c.name}</strong> · {c.online ? (c.sync ? 'Sync on' : 'Sync off') : 'Offline'}{' '}
               · {c.plugin_version || 'Unknown version'}
+              {c.compression ? ` · ${c.compression}` : ''}
               {c.sync_auth ? ' · Logins enabled' : ''}
               <small>
                 {c.location} · Revision {c.applied_revision ?? '–'} · {when(c.synced_at)}

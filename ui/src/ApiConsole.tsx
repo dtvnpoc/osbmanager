@@ -126,8 +126,17 @@ function shouldHideOrRestrict(path: string, op: OpenApiOperation): { hidden: boo
   if (p.startsWith('/api/pair') || p.startsWith('/auth/') || p.startsWith('/api/debug/') || p.startsWith('/api/rpc/osbplugin')) {
     return { hidden: true, restricted: false, reason: 'Pairing or debug endpoint excluded' }
   }
-  if (p.endsWith('/connect') || p === '/api/event' || p === '/api/experimental/browser/tunnel' || /\/session\/[^/]+\/log$/.test(p)) {
-    return { hidden: false, restricted: true, reason: 'WebSocket connection endpoint' }
+  if (/\/session\/[^/]+\/log$/.test(p)) {
+    return { hidden: false, restricted: true, reason: 'Open Session menu ? Session log in chat' }
+  }
+  if (/^\/api\/pty\/[^/]+\/connect$/.test(p)) {
+    return { hidden: false, restricted: true, reason: 'Open Terminal in the chat header' }
+  }
+  if (/^\/api\/experimental\/persistent-pty\/[^/]+\/connect$/.test(p) || p === '/api/experimental/browser/tunnel') {
+    return { hidden: false, restricted: true, reason: 'This WebSocket endpoint is not relayed' }
+  }
+  if (p === '/api/event') {
+    return { hidden: false, restricted: true, reason: 'Chat uses a filtered event stream; the raw feed is not relayed' }
   }
   const okResp = op.responses?.['200'] || op.responses?.['201'] || op.responses?.['2xx']
   if (okResp && okResp.content) {

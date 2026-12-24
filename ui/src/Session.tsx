@@ -14,6 +14,7 @@ import {
   LuSparkles,
   LuTrash2,
   LuTerminal,
+  LuList,
   LuUndo2,
   LuX,
   LuListOrdered,
@@ -58,6 +59,7 @@ import {
   type PickItem,
 } from './ui'
 
+const SessionLog = lazy(() => import('./SessionLog').then((m) => ({ default: m.SessionLog })))
 const TerminalPanel = lazy(() => import('./TerminalPanel').then((m) => ({ default: m.TerminalPanel })))
 
 /** A request from the shell (palette, header) for the session page to act on. */
@@ -448,6 +450,8 @@ export function SessionPage(
     // Only the desktop column is remembered; the mobile drawer always starts closed.
     if (wide) localStorage.setItem(PANEL_KEY, open ? '1' : '0')
   }
+  const [logOpen, setLogOpen] = useState(false)
+  const logAvailable = hasSession && atLeast(clientVersion, '0.2.102') && !!props.terminalToken
   const [terminalOpen, setTerminalOpen] = useState(false)
   const terminalDirectory = info?.directory ?? session?.directory ?? draft?.directory ?? client?.location
   const terminalAvailable = atLeast(clientVersion, '0.2.101') && !!terminalDirectory && !!props.terminalToken && !!props.clientRpc
@@ -849,6 +853,10 @@ export function SessionPage(
     : []
 
   const menuItems: PickItem[] = [
+    ...(logAvailable ? [{
+      id: 'session-log', label: 'Session log', title: 'Session log', icon: <LuList {...ICON_SMALL} />,
+      onSelect: () => { closePopup(); setLogOpen(true); setTerminalOpen(false) },
+    }] : []),
     ...(supportsActivity && !offline ? [{
       id: 'goal', label: 'Session goal', title: 'Session goal', icon: <LuFlag {...ICON_SMALL} />,
       onSelect: () => {
@@ -1115,7 +1123,7 @@ export function SessionPage(
           <PluginSlot name="session.header" />
           {terminalAvailable ? (
             <button type="button" className="osb-iconbtn" title="Terminal" aria-label="Terminal"
-              aria-pressed={terminalOpen} onClick={() => setTerminalOpen((open) => !open)}>
+              aria-pressed={terminalOpen} onClick={() => { setLogOpen(false); setTerminalOpen((open) => !open) }}>
               <LuTerminal {...ICON} />
             </button>
           ) : null}
@@ -1210,6 +1218,12 @@ export function SessionPage(
         </div>
       </div>
 
+      {logAvailable && logOpen && props.terminalToken ? (
+        <Suspense fallback={<p className="osb-muted">Loading session log</p>}>
+          <SessionLog key={selectedSession} token={props.terminalToken} clientID={selectedClient}
+            sessionID={selectedSession} onClose={() => setLogOpen(false)} />
+        </Suspense>
+      ) : null}
       {terminalAvailable && terminalOpen && terminalDirectory && props.terminalToken && props.clientRpc ? (
         <Suspense fallback={<p className="osb-muted">Loading terminal</p>}>
           <TerminalPanel key={terminalDirectory} token={props.terminalToken} clientID={selectedClient}

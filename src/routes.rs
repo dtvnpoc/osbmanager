@@ -48,7 +48,7 @@ pub fn router() -> Router<AppState> {
         .route("/ws/client", get(client_socket))
         .route("/ws/client/events", get(events_socket))
         .route("/ws/ui", get(ui_socket))
-        .merge(crate::pty::routes())
+        .merge(crate::streams::routes())
         .merge(crate::webhooks::routes())
         .merge(crate::sandbox::routes())
 }

@@ -1,0 +1,193 @@
+.osb-session-log-dock {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  height: min(260px, 38dvh);
+  min-height: 100px;
+  flex-shrink: 0;
+  border-top: 1px solid var(--card-border);
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.osb-session-log-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  background: #202024;
+  border-bottom: 1px solid #27272a;
+}
+
+.osb-session-log-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #fafafa;
+}
+
+.osb-session-log-icon {
+  color: #a1a1aa;
+}
+
+.osb-session-log-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.osb-session-log-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #a1a1aa;
+}
+
+.osb-session-log-status .osb-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #71717a;
+}
+
+.osb-session-log-status .osb-status-dot.connected {
+  background: #22c55e;
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.4);
+}
+
+.osb-session-log-status .osb-status-dot.disconnected {
+  background: #ef4444;
+}
+
+.osb-session-log-close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  color: #a1a1aa;
+  cursor: pointer;
+  padding: 4px;
+  border-radius: 4px;
+  transition: background 0.15s, color 0.15s;
+}
+
+.osb-session-log-close:hover {
+  background: #27272a;
+  color: #fafafa;
+}
+
+.osb-session-log-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  font-size: 12px;
+  border-bottom: 1px solid #27272a;
+}
+
+.osb-session-log-banner.error {
+  background: rgba(239, 68, 68, 0.15);
+  color: #fca5a5;
+  border-bottom-color: rgba(239, 68, 68, 0.3);
+}
+
+.osb-session-log-banner.connecting {
+  background: rgba(59, 130, 246, 0.15);
+  color: #93c5fd;
+  border-bottom-color: rgba(59, 130, 246, 0.3);
+}
+
+.osb-session-log-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.osb-session-log-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: #71717a;
+  font-style: italic;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+}
+
+.osb-log-entry {
+  border-bottom: 1px solid #222225;
+}
+
+.osb-log-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 16px;
+  transition: background 0.1s;
+}
+
+.osb-log-row:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.osb-log-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow: hidden;
+}
+
+.osb-expand-icon {
+  color: #71717a;
+  flex-shrink: 0;
+}
+
+.osb-expand-spacer {
+  width: 14px;
+  flex-shrink: 0;
+}
+
+.osb-log-name {
+  color: #e4e4e7;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.osb-log-seq {
+  color: #71717a;
+  font-size: 11px;
+}
+
+.osb-log-time {
+  color: #71717a;
+  font-size: 11px;
+  flex-shrink: 0;
+  margin-left: 12px;
+}
+
+.osb-log-details {
+  padding: 8px 16px 12px 38px;
+  background: #141416;
+  border-top: 1px solid #222225;
+}
+
+.osb-log-details pre {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: #d4d4d8;
+  font-size: 11px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.osb-session-log-body { min-height: 0; }
+.osb-log-row { width: 100%; font: inherit; border: 0; background: transparent; text-align: left; }
+.osb-log-row:not(:disabled) { cursor: pointer; }
+.osb-log-name { overflow: hidden; text-overflow: ellipsis; }

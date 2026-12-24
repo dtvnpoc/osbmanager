@@ -342,23 +342,33 @@ async fn terminal_ticket_is_one_use_and_scoped_to_a_live_client() {
     assert_eq!(open["cursor"], 7);
     assert_eq!(open["ptyID"], "pty_test");
     let ticket = open["ticket"].as_str().unwrap();
-    let request = |bearer: &str| {
-        let mut req = harness.ws("/ws/client/pty").into_client_request().unwrap();
+    let request = |path: &str, bearer: &str| {
+        let mut req = harness.ws(path).into_client_request().unwrap();
         req.headers_mut()
             .insert("authorization", format!("Bearer {bearer}").parse().unwrap());
         req.headers_mut()
             .insert("x-osb-ticket", ticket.parse().unwrap());
         req
     };
-    assert!(tokio_tungstenite::connect_async(request(&"f".repeat(64)))
-        .await
-        .is_err());
-    let (mut agent, _) = tokio_tungstenite::connect_async(request(&token))
+    assert!(
+        tokio_tungstenite::connect_async(request("/ws/client/pty", &"f".repeat(64)))
+            .await
+            .is_err()
+    );
+    assert!(
+        tokio_tungstenite::connect_async(request("/ws/client/session-log", &token))
+            .await
+            .is_err(),
+        "ticket is bound to its route"
+    );
+    let (mut agent, _) = tokio_tungstenite::connect_async(request("/ws/client/pty", &token))
         .await
         .unwrap();
-    assert!(tokio_tungstenite::connect_async(request(&token))
-        .await
-        .is_err());
+    assert!(
+        tokio_tungstenite::connect_async(request("/ws/client/pty", &token))
+            .await
+            .is_err()
+    );
     send(&mut agent, json!({"type":"ready"})).await;
     next_of(&mut browser, "ready").await;
     send(&mut browser, json!({"type":"input","data":"abc\r"})).await;
@@ -371,6 +381,30 @@ async fn terminal_ticket_is_one_use_and_scoped_to_a_live_client() {
     )
     .await;
     assert_eq!(next_of(&mut browser, "output").await["cursor"], 12);
+    let (mut log, _) = tokio_tungstenite::connect_async(harness.ws("/ws/ui/session-log"))
+        .await
+        .unwrap();
+    send(
+        &mut log,
+        json!({"type":"open","token":admin,"clientID":id,"sessionID":"ses_test","after":7}),
+    )
+    .await;
+    let log_open = next_of(&mut control, "session-log.open").await;
+    assert_eq!(log_open["after"], 7);
+    let mut log_request = request("/ws/client/session-log", &token);
+    log_request.headers_mut().insert(
+        "x-osb-ticket",
+        log_open["ticket"].as_str().unwrap().parse().unwrap(),
+    );
+    let (mut log_agent, _) = tokio_tungstenite::connect_async(log_request).await.unwrap();
+    send(
+        &mut log_agent,
+        json!({"type":"event","name":"session.renamed","seq":8,"data":{"title":"Renamed"}}),
+    )
+    .await;
+    assert_eq!(next_of(&mut log, "event").await["seq"], 8);
+    send(&mut log, json!({"type":"input","data":"not accepted"})).await;
+    assert_eq!(close_code(&mut log).await, Some(1008));
     let logged_out = harness
         .http
         .post(harness.url("/api/logout"))

@@ -19,6 +19,7 @@ import { CONFIG_PATH, canonicalPath, strictObject, canonicalConfig } from './con
 import { syncErrorText } from '../format'
 import { Select } from '../Select'
 import { WebhooksSettings } from '../Webhooks'
+import { AppearanceSettings } from '../Appearance'
 import './sync.css'
 
 export type Controls = {
@@ -37,6 +38,7 @@ const tabs = [
   'Logins',
   'Files',
   'Webhooks',
+  'Appearance',
 ] as const
 type Tab = (typeof tabs)[number]
 const when = (n: number | null) => (n ? new Date(n * 1000).toLocaleString() : 'Never')
@@ -167,6 +169,9 @@ export function SettingsPage({
             </Tabs.Content>
             <Tabs.Content value="Webhooks">
               <WebhooksSettings api={api} clients={clients} />
+            </Tabs.Content>
+            <Tabs.Content value="Appearance">
+              <AppearanceSettings />
             </Tabs.Content>
           </fieldset>
         </Tabs.Root>

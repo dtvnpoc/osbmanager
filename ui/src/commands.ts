@@ -120,6 +120,14 @@ const BUILTIN: SlashCommand[] = [
     needsSession: true,
   },
   {
+    name: 'goal',
+    description: 'Set a goal the agent keeps working toward until it is met',
+    scope: 'session',
+    arg: 'optional',
+    hint: '[goal]',
+    needsSession: true,
+  },
+  {
     name: 'btw',
     description: 'Get a one-shot answer without adding to the conversation',
     scope: 'session',
@@ -155,8 +163,10 @@ const BUILTIN: SlashCommand[] = [
 export function buildCommands(
   catalogCommands: Catalog['commands'] | undefined,
   pluginCommands: PluginSlashCommand[] = [],
+  supportsGoal = false,
 ): SlashCommand[] {
-  const taken = new Set(BUILTIN.map((command) => command.name))
+  const builtins = supportsGoal ? BUILTIN : BUILTIN.filter((command) => command.name !== 'goal')
+  const taken = new Set(builtins.map((command) => command.name))
   const server: SlashCommand[] = []
   const fromPlugins: SlashCommand[] = []
 
@@ -189,7 +199,7 @@ export function buildCommands(
     })
   }
 
-  return [...server, ...fromPlugins, ...BUILTIN]
+  return [...server, ...fromPlugins, ...builtins]
 }
 
 export function filterCommands(commands: SlashCommand[], query: string): SlashCommand[] {

@@ -1,3 +1,4 @@
+import { getPrefs } from './prefs'
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
   LuArrowUp,
@@ -290,9 +291,13 @@ export function Composer(props: ComposerProps) {
       }
     }
 
-    if (event.key === 'Enter' && !event.shiftKey) {
-      event.preventDefault()
-      onSubmit()
+    if (event.key === 'Enter') {
+      const mod = event.ctrlKey || event.metaKey
+      const send = getPrefs().sendKey === 'enter' ? !event.shiftKey && !mod : mod
+      if (send || (getPrefs().sendKey === 'enter' && mod)) {
+        event.preventDefault()
+        onSubmit()
+      }
     }
   }
 

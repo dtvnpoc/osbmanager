@@ -1116,23 +1116,43 @@ export default function App() {
             setBusy(false)
           }
         }}
-        onCreateSession={(title, directory) =>
-          void perform(async () => {
-            const clientId = clientRef.current
-            const params = {
-              ...(title ? { title } : {}),
+        onCreateAndPrompt={async (directory, text, extra) => {
+          if (actionRef.current) return { id: null, sent: false }
+          const requestToken = tokenRef.current
+          const clientId = clientRef.current
+          if (!clientId) return { id: null, sent: false }
+          actionRef.current = true
+          setBusy(true)
+          setError('')
+          try {
+            const session = await rpc<Session>(clientId, 'sessions.create', {
               ...(extended && directory ? { directory } : {}),
-            }
-            const session = await rpc<Session>(clientId, 'sessions.create', params)
-            if (clientRef.current === clientId) {
-              setSessions((current) => [
-                session,
-                ...current.filter((item) => item.id !== session.id),
-              ])
+            })
+            if (clientRef.current !== clientId || tokenRef.current !== requestToken)
+              return { id: null, sent: false }
+            setSessions((current) => [session, ...current.filter((s) => s.id !== session.id)])
+            try {
+              await rpc(clientId, 'sessions.prompt', {
+                sessionID: session.id,
+                text,
+                ...(extra ?? {}),
+              })
+            } catch (caught) {
+              // The session exists; open it so the text can be sent again there.
+              handleError(caught, requestToken)
               selectSession(session.id)
+              return { id: session.id, sent: false }
             }
-          }, 'Session created')
-        }
+            selectSession(session.id)
+            return { id: session.id, sent: true }
+          } catch (caught) {
+            handleError(caught, requestToken)
+            return { id: null, sent: false }
+          } finally {
+            actionRef.current = false
+            setBusy(false)
+          }
+        }}
         onPrompt={async (text: string, delivery?: Delivery, extra?: PromptExtra) => {
           if (actionRef.current) {
             return false

@@ -391,8 +391,25 @@ pub fn insert_client(
     name: &str,
     location: &str,
 ) -> Result<(String, String)> {
-    let id = uuid::Uuid::new_v4().to_string();
     let token = auth::random_token();
+    // The same computer and folder enrolling again (lost enrollment file, a new
+    // install) gets its existing client back with a new token, instead of a
+    // second entry. The old token stops working.
+    let existing: Option<String> = conn
+        .query_row(
+            "SELECT id FROM clients WHERE name = ?1 AND location = ?2 ORDER BY id LIMIT 1",
+            params![name, location],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(id) = existing {
+        conn.execute(
+            "UPDATE clients SET token_hash = ?2 WHERE id = ?1",
+            params![id, auth::token_hash(&token)],
+        )?;
+        return Ok((id, token));
+    }
+    let id = uuid::Uuid::new_v4().to_string();
     conn.execute(
         "INSERT INTO clients (id, name, location, token_hash) VALUES (?1, ?2, ?3, ?4)",
         params![id, name, location, auth::token_hash(&token)],

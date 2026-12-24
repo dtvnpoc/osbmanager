@@ -264,7 +264,7 @@ pub fn rpc_timeout(method: &str) -> Duration {
     match method {
         "sessions.btw" | "sessions.rename" | "sync.scan" | "sync.read" | "sync.credentials"
         | "config.reload" | "mcp.connect" | "sessions.shell" | "sessions.fork" | "fs.read"
-        | "sessions.diff" | "vcs.diff" => LONG_RPC_TIMEOUT,
+        | "sessions.diff" | "vcs.diff" | "api.request" | "api.spec" => LONG_RPC_TIMEOUT,
         _ => RPC_TIMEOUT,
     }
 }
@@ -326,11 +326,37 @@ pub fn validate_rpc(method: &str, params: &Value) -> Result<()> {
                 && rules.mentions("skills", "id", ID)
                 && rules.attachments("attachments")
         }
+        "api.spec" => rules.only(&[]),
+        "api.request" => {
+            rules.only(&["method", "path", "query", "body", "directory"])
+                && rules.choice("method", &["GET", "POST", "PUT", "PATCH", "DELETE"])
+                && rules.text("path", 2048)
+                && rules.api_path("path")
+                && rules.optional_text("directory", 4096)
+                && rules.json_size("query", 16 * 1024)
+                && rules.json_size("body", MAX_ATTACHMENT_DATA + PROMPT)
+        }
         "sessions.diff" => {
             rules.only(&["sessionID", "from", "to"])
                 && rules.session()
                 && rules.optional_text("from", ID)
                 && rules.optional_text("to", ID)
+        }
+        "goal.get" => rules.only(&["sessionID"]) && rules.session(),
+        "goal.set" => {
+            rules.only(&["sessionID", "text", "done"])
+                && rules.session()
+                && rules.optional_string("text", 4000)
+                && rules.params.get("done").is_none_or(Value::is_boolean)
+        }
+        "jobs.list" | "sessions.children" | "sessions.background" => {
+            rules.only(&["sessionID"]) && rules.session()
+        }
+        "jobs.cancel" => {
+            rules.only(&["sessionID", "jobID"]) && rules.session() && rules.text("jobID", ID)
+        }
+        "shell.output" => {
+            rules.only(&["sessionID", "shellID"]) && rules.session() && rules.text("shellID", ID)
         }
         "vcs.status" | "sessions.revert.commit" | "sessions.revert.clear" => {
             rules.only(&["sessionID"]) && rules.session()
@@ -541,7 +567,38 @@ impl RpcParams<'_> {
                     return false;
                 };
                 total += data.len();
-                item.as_object().is_some_and(|o| o.len() == 3) && total <= MAX_ATTACHMENT_DATA
+                let Some(object) = item.as_object() else {
+                    return false;
+                };
+                // Optional inline `@name` token offsets, both or neither.
+                let offsets = ["start", "end"]
+                    .iter()
+                    .filter(|k| object.contains_key(**k))
+                    .count();
+                (offsets == 0
+                    || (offsets == 2
+                        && ["start", "end"]
+                            .iter()
+                            .all(|k| object.get(*k).is_some_and(Value::is_u64))))
+                    && object.len() == 3 + offsets
+                    && total <= MAX_ATTACHMENT_DATA
+            })
+    }
+
+    /// OpenCode API paths only; pairing, auth links and debug stay local.
+    fn api_path(&self, key: &str) -> bool {
+        self.params
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|path| {
+                path.starts_with("/api/")
+                    && !path.starts_with("/api/pair")
+                    && !path.starts_with("/api/debug/")
+                    && path != "/api/rpc/osbplugin"
+                    && !path.starts_with("/api/rpc/osbplugin/")
+                    && !path.contains(['?', '#', '\\'])
+                    && !path.chars().any(|c| c.is_control() || c == ' ')
+                    && !path.split('/').any(|part| part == ".." || part == ".")
             })
     }
 
@@ -608,6 +665,33 @@ mod tests {
     }
 
     #[test]
+    fn api_passthrough_blocks_pairing_debug_and_the_bridge() {
+        let ok = |p: Value| validate_rpc("api.request", &p).is_ok();
+        assert!(ok(json!({"method":"GET","path":"/api/worktree"})));
+        assert!(ok(
+            json!({"method":"POST","path":"/api/pty","body":{"command":"bash"},"directory":"/p"})
+        ));
+        assert!(ok(
+            json!({"method":"GET","path":"/api/session","query":{"limit":"5"}})
+        ));
+        for path in [
+            "/api/pair",
+            "/auth/connect/x",
+            "/api/debug/heap-dump",
+            "/api/rpc/osbplugin/authorize",
+            "/api/../x",
+            "/api/x?y=1",
+            "/x",
+            "/api/a b",
+        ] {
+            assert!(!ok(json!({"method":"GET","path":path})), "{path}");
+        }
+        assert!(!ok(json!({"method":"TRACE","path":"/api/info"})));
+        assert!(!ok(json!({"method":"GET","path":"/api/info","extra":1})));
+        assert!(validate_rpc("api.spec", &json!({})).is_ok());
+    }
+
+    #[test]
     fn parity_rpcs_are_allowlisted_with_bounds() {
         let ok = |m: &str, p: Value| validate_rpc(m, &p).is_ok();
         assert!(ok("sessions.diff", json!({"sessionID":"s"})));
@@ -638,6 +722,14 @@ mod tests {
         assert!(!ok(
             "sessions.prompt",
             json!({"sessionID":"s","text":"x","attachments":[{"name":"a","mime":"image/png","data":"x","extra":1}]})
+        ));
+        assert!(ok(
+            "sessions.prompt",
+            json!({"sessionID":"s","text":"@a.png x","attachments":[{"name":"a.png","mime":"image/png","data":"aGk=","start":0,"end":6}]})
+        ));
+        assert!(!ok(
+            "sessions.prompt",
+            json!({"sessionID":"s","text":"x","attachments":[{"name":"a","mime":"image/png","data":"aGk=","start":0}]})
         ));
         let big = json!({"name":"a","mime":"image/png","data":"A".repeat(1024 * 1024)});
         assert!(!ok(

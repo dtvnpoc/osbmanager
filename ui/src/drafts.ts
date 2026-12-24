@@ -71,6 +71,18 @@ function toolTitle(data: Record<string, any>): string {
   return ''
 }
 
+/** Scalar inputs only, like the plugin sends for finished tools. */
+function toolInput(data: Record<string, any>): Record<string, string | number | boolean> | undefined {
+  const input = data.input
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined
+  const out: Record<string, string | number | boolean> = {}
+  for (const [key, value] of Object.entries(input as Record<string, unknown>).slice(0, 8)) {
+    if (typeof value === 'string') out[key] = value.slice(0, 2000)
+    else if (typeof value === 'number' || typeof value === 'boolean') out[key] = value
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
 const joined = (parts: Record<number, string>) =>
   Object.keys(parts)
     .map(Number)
@@ -140,6 +152,7 @@ export function applyDraftEvents(
           name: String(data.name ?? existing?.name ?? 'tool'),
           title: toolTitle(data) || existing?.title || '',
           status: 'running' as const,
+          ...(toolInput(data) ? { input: toolInput(data) } : {}),
         }
         if (existing) Object.assign(existing, patch)
         else draft.tools.push({ id: toolId, output: '', ...patch })
@@ -157,6 +170,8 @@ export function applyDraftEvents(
         }
         const title = toolTitle(data)
         if (title) tool.title = title
+        const input = toolInput(data)
+        if (input) tool.input = input
         if (event.type === 'session.tool.progress') {
           const text = textOf(data.output ?? data.text ?? data.delta)
           if (text) tool.output = text

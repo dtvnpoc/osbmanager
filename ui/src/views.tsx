@@ -1,7 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Field, Input } from '@chakra-ui/react'
 import {
-  LuBell,
+  LuMonitorSmartphone,
+  LuBraces,
+  LuWrench,
+  LuSquarePen,
   LuBox,
   LuFolder,
   LuHouse,
@@ -17,11 +20,13 @@ import {
   LuX,
 } from 'react-icons/lu'
 import { buildCommands, type SlashCommand } from './commands'
-import { letterOf, projectFor, shortId } from './format'
+import { letterOf, projectFor, shortId, timeAgo } from './format'
 import { ConnectGuide, DevicesPage, HomePage, SandboxesPage, SettingsPage } from './pages'
 import { usePlugins } from './plugins/PluginHost'
 import { PluginDialog, PluginSlot, PluginsPage } from './plugins/PluginViews'
 import { SessionPage, type SessionIntent } from './Session'
+import { ApiConsolePage, type ApiConsoleProps } from './ApiConsole'
+import { WorkspaceTools } from './WorkspaceTools'
 import { ClientLiveSummary, LiveIndicator, SessionBadge } from './LiveBadges'
 import type {
   AddProjectResult,
@@ -29,6 +34,7 @@ import type {
   LoginViewProps,
   ManagerViewProps,
   Project,
+  Session,
   SetupViewProps,
 } from './types'
 import {
@@ -217,17 +223,19 @@ export function LoginView({ busy, error, onLogin }: LoginViewProps) {
 
 /* ---------- Manager shell ---------- */
 
-type View = 'home' | 'session' | 'devices' | 'settings' | 'sandboxes' | 'connect' | 'plugins'
+type View = 'home' | 'session' | 'devices' | 'settings' | 'sandboxes' | 'connect' | 'plugins' | 'api' | 'workspace'
 
 type Tab = { id: string; clientId: string; title: string; letter: string }
 
 const VIEW_TITLES: Record<Exclude<View, 'session'>, string> = {
-  home: 'Home',
+  home: 'Sessions',
   devices: 'Devices',
   settings: 'Settings sync',
   sandboxes: 'Sandboxes',
   connect: 'Connect a client',
   plugins: 'Plugins',
+  api: 'OpenCode API',
+  workspace: 'Workspace',
 }
 
 export function ManagerView(props: ManagerViewProps) {
@@ -250,7 +258,6 @@ export function ManagerView(props: ManagerViewProps) {
     onRefresh,
     onSelectClient,
     onSelectSession,
-    onCreateSession,
     onReload,
     onNavigate,
   } = props
@@ -260,6 +267,8 @@ export function ManagerView(props: ManagerViewProps) {
   const [navOpen, setNavOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [projectId, setProjectId] = useState('')
+  const [workspaceProjectId, setWorkspaceProjectId] = useState('')
+  const [workspacePicker, setWorkspacePicker] = useState(false)
   const query = props.sessionQuery
   const setQuery = props.onSearchSessions
   const [tabs, setTabs] = useState<Tab[]>([])
@@ -270,6 +279,14 @@ export function ManagerView(props: ManagerViewProps) {
 
   const client = clients.find((c) => c.id === selectedClient)
   const activeSession = sessions.find((s) => s.id === selectedSession)
+  const workspaceProject = projects.find((p) => p.id === workspaceProjectId) ?? projects[0]
+  const workspaceOnline = !!client?.online && atLeast(client.plugin_version, '0.2.100')
+  const { clientRpc } = props
+  const apiCall = useCallback<ApiConsoleProps['call']>(
+    (request) => clientRpc!('api.request', request),
+    [clientRpc],
+  )
+  const apiSpec = useCallback<ApiConsoleProps['spec']>(() => clientRpc!('api.spec'), [clientRpc])
 
   useEffect(() => {
     if (approvalCode) setView('devices')
@@ -291,6 +308,8 @@ export function ManagerView(props: ManagerViewProps) {
 
   useEffect(() => {
     setProjectId('')
+    setWorkspaceProjectId('')
+    setWorkspacePicker(false)
   }, [selectedClient])
 
   /* ----- tabs and navigation ----- */
@@ -314,6 +333,7 @@ export function ManagerView(props: ManagerViewProps) {
   }
 
   const openSession = (id: string) => {
+    if (id !== selectedSession) setComposeKey((key) => key + 1)
     onSelectSession(id)
     trackSession(id)
     setNavOpen(false)
@@ -327,13 +347,40 @@ export function ManagerView(props: ManagerViewProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedSession])
 
-  const createSession = (title: string) => {
-    openAfterCreate.current = true
-    onCreateSession(title, projects.find((p) => p.id === projectId)?.directory)
+  /** New session = a draft. Nothing is created until the first message is sent. */
+  const [draftDir, setDraftDir] = useState<string | null>(null)
+  // Keep a failed first prompt in the composer when its draft becomes a real session.
+  const [composeKey, setComposeKey] = useState(0)
+  const defaultDraftDir = () => {
+    const filtered = projects.find((p) => p.id === projectId)?.directory
+    if (filtered) return filtered
+    const latest = [...sessions].sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0))[0]
+    return latest?.directory || projects[0]?.directory || client?.location || ''
   }
+  const startDraft = (directory?: string) => {
+    setComposeKey((key) => key + 1)
+    setDraftDir(directory ?? defaultDraftDir())
+    onSelectSession('')
+    setView('session')
+    setNavOpen(false)
+  }
+  const createSession = (_title: string) => startDraft()
+  const createAndPrompt: ManagerViewProps['onCreateAndPrompt'] = async (directory, text, extra) => {
+    openAfterCreate.current = true
+    const result = await props.onCreateAndPrompt(directory, text, extra)
+    if (result.id) setDraftDir(null)
+    else openAfterCreate.current = false
+    return result
+  }
+  // Any real session leaves draft mode.
+  useEffect(() => {
+    if (selectedSession) setDraftDir(null)
+  }, [selectedSession])
+  const drafting = view === 'session' && !selectedSession && draftDir !== null
 
   const openTab = (tab: Tab) => {
     if (tab.clientId !== selectedClient) onSelectClient(tab.clientId)
+    if (tab.id !== selectedSession) setComposeKey((key) => key + 1)
     onSelectSession(tab.id)
     setView('session')
   }
@@ -436,7 +483,7 @@ export function ManagerView(props: ManagerViewProps) {
     }
 
     const hasSession = !!selectedSession
-    for (const command of buildCommands(catalog?.commands, plugins.commands)) {
+    for (const command of buildCommands(catalog?.commands, plugins.commands, atLeast(client?.plugin_version, '0.2.100'))) {
       const blocked = command.needsSession && !hasSession
       items.push({
         id: 'command:' + command.name,
@@ -455,7 +502,7 @@ export function ManagerView(props: ManagerViewProps) {
 
     return items
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessions, projects, catalog, selectedSession, plugins.commands])
+  }, [sessions, projects, catalog, selectedSession, plugins.commands, client?.plugin_version])
 
   function runCommandFromPalette(command: SlashCommand) {
     if (command.plugin) {
@@ -601,10 +648,11 @@ export function ManagerView(props: ManagerViewProps) {
           open={navOpen}
           view={view}
           clients={clients}
+          sessions={sessions}
           projects={projects}
           selectedClient={selectedClient}
-          projectId={projectId}
-          onAddProject={props.onAddProject}
+          selectedSession={selectedSession}
+          sessionStatus={props.sessionStatus}
           deviceCount={devices.length}
           email={email}
           busy={busy}
@@ -615,10 +663,8 @@ export function ManagerView(props: ManagerViewProps) {
             setProjectId('')
             go('home')
           }}
-          onPickProject={(id) => {
-            setProjectId(id)
-            go('home')
-          }}
+          onOpenSession={openSession}
+          onNewSession={() => startDraft()}
           onNavigate={go}
         />
         {navOpen ? (
@@ -656,12 +702,27 @@ export function ManagerView(props: ManagerViewProps) {
           ) : null}
           {view === 'session' ? (
             <SessionPage
+              key={`${selectedClient}:${composeKey}`}
               {...props}
               fallbackTitle={selectedTab?.title ?? ''}
               intent={intent}
               onIntentHandled={() => setIntent(null)}
               onGlobalCommand={runGlobal}
               onOpenSession={openSession}
+              onCreateAndPrompt={createAndPrompt}
+              draft={
+                drafting
+                  ? {
+                      directory: draftDir ?? '',
+                      projects,
+                      canPickDirectory: atLeast(client?.plugin_version, '0.2.3'),
+                      canAdd: !!client?.online && atLeast(client?.plugin_version, ADD_VERSION),
+                      canCreate: atLeast(client?.plugin_version, CREATE_VERSION),
+                      onDirectory: setDraftDir,
+                      onAddProject: props.onAddProject,
+                    }
+                  : null
+              }
               onDeleted={() => {
                 closeTab(selectedSession)
                 setView('home')
@@ -671,6 +732,61 @@ export function ManagerView(props: ManagerViewProps) {
           {view === 'settings' ? <SettingsPage {...props} /> : null}
           {view === 'devices' ? <DevicesPage {...props} /> : null}
           {view === 'sandboxes' ? <SandboxesPage {...props} /> : null}
+          {view === 'workspace' ? (
+            <Page title="Workspace" hint={client?.name}>
+              {!workspaceOnline || !props.clientRpc ? (
+                <p className="osb-muted">Select an online client with plugin 0.2.100 or newer.</p>
+              ) : (
+                <>
+                  {projects.length ? (
+                    <div className="osb-anchor osb-workspace-project">
+                      <Btn variant="outline" onClick={() => setWorkspacePicker((open) => !open)}>
+                        {workspaceProject?.name ?? 'Choose project'}
+                      </Btn>
+                      {workspacePicker ? (
+                        <Picker
+                          title="Choose project"
+                          placement="dropdown"
+                          onClose={() => setWorkspacePicker(false)}
+                          items={projects.map((project) => ({
+                            id: project.id,
+                            label: `${project.name} ${project.directory}`,
+                            title: project.name,
+                            description: project.directory,
+                            onSelect: () => {
+                              setWorkspaceProjectId(project.id)
+                              setWorkspacePicker(false)
+                            },
+                          }))}
+                        />
+                      ) : null}
+                    </div>
+                  ) : null}
+                  <WorkspaceTools
+                    key={`${client?.id}:${workspaceProject?.id ?? ''}`}
+                    rpc={props.clientRpc}
+                    directory={workspaceProject?.directory ?? client?.location}
+                    projectID={workspaceProject?.id}
+                  />
+                </>
+              )}
+            </Page>
+          ) : null}
+          {view === 'api' ? (
+            props.clientRpc && client ? (
+              <ApiConsolePage
+                key={client.id}
+                online={!!client.online && atLeast(client.plugin_version, '0.2.100')}
+                directories={projects.map((p) => ({ name: p.name, directory: p.directory }))}
+                call={apiCall}
+                spec={apiSpec}
+              />
+            ) : (
+              <Page title="OpenCode API" hint="Select an online client first.">
+                {null}
+              </Page>
+            )
+          ) : null}
           {view === 'plugins' ? (
             <PluginsPage clientName={client?.name ?? ''} online={!!client?.online} />
           ) : null}
@@ -725,7 +841,7 @@ function atLeast(version: string | null | undefined, min: string) {
   return !!version && version.localeCompare(min, undefined, { numeric: true }) >= 0
 }
 
-function AddProjectForm({
+export function AddProjectForm({
   busy,
   canCreate,
   onAdd,
@@ -818,44 +934,49 @@ function Sidebar({
   open,
   view,
   clients,
+  sessions,
   projects,
   selectedClient,
-  projectId,
+  selectedSession,
+  sessionStatus,
   deviceCount,
   email,
   busy,
   onRefresh,
   onLogout,
   onPickClient,
-  onPickProject,
-  onAddProject,
+  onOpenSession,
+  onNewSession,
   onNavigate,
 }: {
   open: boolean
   view: View
   clients: Client[]
+  sessions: Session[]
   projects: Project[]
   selectedClient: string
-  projectId: string
+  selectedSession: string
+  sessionStatus?: ManagerViewProps['sessionStatus']
   deviceCount: number
   email: string
   busy: boolean
   onRefresh: () => void
   onLogout: () => void
   onPickClient: (id: string) => void
-  onPickProject: (id: string) => void
-  onAddProject: (directory: string, create?: boolean) => Promise<AddProjectResult>
+  onOpenSession: (id: string) => void
+  onNewSession: () => void
   onNavigate: (view: View) => void
 }) {
-  const [projectSearch, setProjectSearch] = useState('')
-  const [adding, setAdding] = useState(false)
-  useEffect(() => {
-    setProjectSearch('')
-    setAdding(false)
-  }, [selectedClient])
-  const matching = projects.filter((p) =>
-    `${p.name} ${p.directory}`.toLowerCase().includes(projectSearch.toLowerCase()),
+  const client = clients.find((c) => c.id === selectedClient)
+  const recent = useMemo(
+    () => [...sessions].sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0)).slice(0, 15),
+    [sessions],
   )
+  const folder = (session: Session) => {
+    const project = projectFor(session, projects)
+    const dir = project?.directory || session.directory || ''
+    return project?.name || dir.split(/[\\/]/).filter(Boolean).pop() || ''
+  }
   return (
     <aside className={'osb-sidebar' + (open ? ' is-open' : '')}>
       <div className="osb-side-scroll">
@@ -865,97 +986,81 @@ function Sidebar({
         </div>
 
         {clients.length === 0 ? (
-          <p className="osb-side-empty">No clients yet. Use “Connect a client” below.</p>
+          <p className="osb-side-empty">No clients yet. Use ?Connect a client? below.</p>
         ) : (
-          clients.map((c) => {
-            const selected = c.id === selectedClient
-            return (
-              <div key={c.id} className="osb-side-group">
-                <button
-                  type="button"
-                  className={'osb-side-item' + (selected && view === 'home' ? ' is-active' : '')}
-                  title={c.location || c.name}
-                  onClick={() => onPickClient(c.id)}
-                >
-                  <StatusDot on={c.online} />
-                  <span className="osb-ellipsis">{c.name || shortId(c.id)}</span>
-                  {c.online ? <ClientLiveSummary clientId={c.id} /> : null}
-                </button>
-
-                {selected ? (
-                  <div className="osb-side-projects">
-                    <div className="osb-side-label osb-side-label-sub">
-                      <span>Projects</span>
-                      <button
-                        type="button"
-                        className="osb-iconbtn"
-                        title="Add project"
-                        aria-label="Add project"
-                        disabled={!c.online || busy || !atLeast(c.plugin_version, ADD_VERSION)}
-                        onClick={() => setAdding((v) => !v)}
-                      >
-                        <LuPlus {...ICON_SMALL} />
-                      </button>
-                    </div>
-                    {c.online && (
-                      <input
-                        className="osb-input"
-                        aria-label="Search projects"
-                        placeholder="Search projects"
-                        value={projectSearch}
-                        onChange={(e) => setProjectSearch(e.target.value)}
-                      />
-                    )}
-                    {adding && c.online && (
-                      <AddProjectForm
-                        busy={busy}
-                        canCreate={atLeast(c.plugin_version, CREATE_VERSION)}
-                        onAdd={onAddProject}
-                        onDone={(project) => {
-                          setAdding(false)
-                          onPickProject(project.id)
-                        }}
-                      />
-                    )}
-                    {!c.online ? (
-                      <p className="osb-side-empty">Not available while offline.</p>
-                    ) : projects.length === 0 ? (
-                      <p className="osb-side-empty">No projects reported.</p>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          className={
-                            'osb-side-item osb-side-item-sub' + (!projectId ? ' is-current' : '')
-                          }
-                          onClick={() => onPickProject('')}
-                        >
-                          <LuFolder {...ICON_SMALL} />
-                          <span className="osb-ellipsis">All sessions</span>
-                        </button>
-                        {matching.map((p) => (
-                          <button
-                            key={p.id}
-                            type="button"
-                            title={p.directory}
-                            className={
-                              'osb-side-item osb-side-item-sub' +
-                              (p.id === projectId ? ' is-current' : '')
-                            }
-                            onClick={() => onPickProject(p.id)}
-                          >
-                            <span className="osb-badge">{letterOf(p.name || p.directory)}</span>
-                            <span className="osb-ellipsis">{p.name || p.directory}</span>
-                          </button>
-                        ))}
-                      </>
-                    )}
-                  </div>
-                ) : null}
-              </div>
-            )
-          })
+          clients.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              className={'osb-side-item' + (c.id === selectedClient ? ' is-current' : '')}
+              title={c.location || c.name}
+              onClick={() => onPickClient(c.id)}
+            >
+              <StatusDot on={c.online} />
+              <span className="osb-ellipsis">{c.name || shortId(c.id)}</span>
+              {c.online ? <ClientLiveSummary clientId={c.id} /> : null}
+            </button>
+          ))
         )}
+
+        <div className="osb-side-label osb-side-recent-label">
+          <span>Recent</span>
+          <button
+            type="button"
+            className="osb-iconbtn"
+            title="New session"
+            aria-label="New session"
+            disabled={busy || !client?.online}
+            onClick={onNewSession}
+          >
+            <LuSquarePen {...ICON_SMALL} />
+          </button>
+        </div>
+        {!client ? null : recent.length === 0 ? (
+          <p className="osb-side-empty">{client.online ? 'No sessions yet.' : 'Client is offline.'}</p>
+        ) : (
+          <ul className="osb-recent">
+            {recent.map((session) => {
+              const current = view === 'session' && session.id === selectedSession
+              const where = folder(session)
+              return (
+                <li key={session.id}>
+                  <button
+                    type="button"
+                    className={'osb-recent-row' + (current ? ' is-current' : '')}
+                    title={session.directory ? `${session.title}\n${session.directory}` : session.title}
+                    aria-current={current ? 'page' : undefined}
+                    onClick={() => onOpenSession(session.id)}
+                  >
+                    <span className="osb-recent-top">
+                      <span className="osb-recent-title osb-ellipsis">
+                        {session.title || 'Untitled'}
+                      </span>
+                      <SessionBadge entry={sessionStatus?.[session.id]} compact />
+                    </span>
+                    <span className="osb-recent-meta">
+                      <span className="osb-ellipsis">
+                        {client.name || shortId(client.id)}
+                        {where ? ` / ${where}` : ''}
+                      </span>
+                      {session.updated ? (
+                        <span className="osb-recent-time">{timeAgo(session.updated)}</span>
+                      ) : null}
+                    </span>
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+        <button
+          type="button"
+          className={'osb-side-item osb-side-all' + (view === 'home' ? ' is-active' : '')}
+          onClick={() => onNavigate('home')}
+        >
+          <LuMessageSquare {...ICON_SMALL} />
+          <span className="osb-ellipsis">All sessions</span>
+        </button>
 
         <div className="osb-side-divider" />
 
@@ -964,7 +1069,7 @@ function Sidebar({
           className={'osb-side-item' + (view === 'devices' ? ' is-active' : '')}
           onClick={() => onNavigate('devices')}
         >
-          <LuBell {...ICON} />
+          <LuMonitorSmartphone {...ICON} />
           <span className="osb-ellipsis">Devices</span>
           {deviceCount ? <Count value={deviceCount} tone="alert" /> : null}
         </button>
@@ -991,6 +1096,22 @@ function Sidebar({
         >
           <LuPuzzle {...ICON} />
           <span className="osb-ellipsis">Plugins</span>
+        </button>
+        <button
+          type="button"
+          className={'osb-side-item' + (view === 'workspace' ? ' is-active' : '')}
+          onClick={() => onNavigate('workspace')}
+        >
+          <LuWrench {...ICON} />
+          <span className="osb-ellipsis">Workspace</span>
+        </button>
+        <button
+          type="button"
+          className={'osb-side-item' + (view === 'api' ? ' is-active' : '')}
+          onClick={() => onNavigate('api')}
+        >
+          <LuBraces {...ICON} />
+          <span className="osb-ellipsis">OpenCode API</span>
         </button>
         <button
           type="button"

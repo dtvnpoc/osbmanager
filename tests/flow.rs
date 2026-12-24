@@ -630,3 +630,82 @@ where
     .expect("timed out waiting for a frame");
     frame
 }
+
+#[tokio::test]
+async fn enrolling_the_same_computer_twice_reuses_its_client() {
+    let harness = Harness::start().await;
+    let admin = harness.login().await;
+    let mut issued = Vec::new();
+    for _ in 0..2 {
+        let device: Value = harness
+            .http
+            .post(harness.url("/oauth/device/code"))
+            .form(&[
+                ("client_id", "osbplugin"),
+                ("name", "laptop"),
+                ("location", "/home/me/project"),
+            ])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let approved = harness
+            .http
+            .post(harness.url("/api/devices/approve"))
+            .bearer_auth(&admin)
+            .json(&json!({ "user_code": device["user_code"] }))
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(approved, 204);
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        let (status, body) = harness
+            .token_poll(device["device_code"].as_str().unwrap())
+            .await;
+        assert_eq!(status, 200, "{body}");
+        issued.push(body);
+    }
+    assert_eq!(
+        issued[0]["client_id"], issued[1]["client_id"],
+        "same client"
+    );
+    assert_ne!(
+        issued[0]["access_token"], issued[1]["access_token"],
+        "new token"
+    );
+    let clients: Vec<Value> = harness
+        .http
+        .get(harness.url("/api/clients"))
+        .bearer_auth(&admin)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(clients.len(), 1, "no duplicate client entry");
+    // The old token no longer connects.
+    let status = |token: &str| {
+        let request = harness
+            .http
+            .get(harness.url("/ws/client"))
+            .bearer_auth(token)
+            .header("connection", "upgrade")
+            .header("upgrade", "websocket")
+            .header("sec-websocket-version", "13")
+            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+            .send();
+        async move { request.await.unwrap().status().as_u16() }
+    };
+    assert_eq!(
+        status(issued[0]["access_token"].as_str().unwrap()).await,
+        401
+    );
+    assert_ne!(
+        status(issued[1]["access_token"].as_str().unwrap()).await,
+        401
+    );
+}

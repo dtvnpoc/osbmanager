@@ -130,6 +130,9 @@ export type ToolCall = {
   title: string
   output: string
   error?: string
+  input?: Record<string, string | number | boolean>
+  diff?: string
+  exit?: number
 }
 
 export type MessageRole =
@@ -149,10 +152,13 @@ export type Message = {
   pending?: boolean
   /** Built from live events; replaced by the next snapshot. */
   streaming?: boolean
+  /** A steer message waiting to join the running reply (not sent to the model yet). */
+  delivery?: Delivery
 }
 
 /** A file sent with a prompt. `data` is base64 without the data: prefix. */
-export type Attachment = { name: string; mime: string; data: string }
+/** `start`/`end`: the `@name` token for this file in the prompt text, when there is one. */
+export type Attachment = { name: string; mime: string; data: string; start?: number; end?: number }
 
 export type PromptExtra = PromptAttachment & { attachments?: Attachment[] }
 
@@ -185,6 +191,8 @@ export type FormField = {
   required?: boolean
   placeholder?: string
   options?: { value: string; label: string; description?: string }[]
+  /** Options are suggestions; a typed answer is allowed too. */
+  custom?: boolean
   default?: string | number | boolean | string[]
 }
 
@@ -265,7 +273,15 @@ export type ManagerViewProps = {
   onRefresh: () => void
   onSelectClient: (id: string) => void
   onSelectSession: (id: string) => void
-  onCreateSession: (title: string, directory?: string) => void
+  /**
+   * Creates a session on first send, then prompts it. `sent` is false when the prompt
+   * failed, so the composer keeps the text; `id` is null when nothing was created.
+   */
+  onCreateAndPrompt: (
+    directory: string | undefined,
+    text: string,
+    extra?: PromptExtra,
+  ) => Promise<{ id: string | null; sent: boolean }>
   sessionQuery: string
   onSearchSessions: (query: string) => void
   nextCursor: string | null

@@ -1,8 +1,13 @@
+import { GoalBar } from './Goal'
+import { ActivityStrip } from './Activity'
+import { DraftBar, type DraftInfo } from './ProjectPicker'
+import { getPrefs, usePrefs } from './prefs'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   LuDownload,
   LuEllipsis,
   LuGitFork,
+  LuFlag,
   LuMinimize2,
   LuPanelRight,
   LuPencil,
@@ -10,8 +15,9 @@ import {
   LuTrash2,
   LuUndo2,
   LuX,
+  LuListOrdered,
 } from 'react-icons/lu'
-import { addFiles, releasePreviews, type Pending } from './attachments'
+import { addFiles, mentionOffsets, releasePreviews, type Pending } from './attachments'
 import { buildCommands, parseSlash, type SlashCommand } from './commands'
 import { Composer } from './Composer'
 import { SessionSidePanel } from './SidePanel'
@@ -30,7 +36,15 @@ import {
 import { usePlugins } from './plugins/PluginHost'
 import { PluginSlot } from './plugins/PluginViews'
 import { MessageView, type MessageAction } from './Transcript'
-import type { Delivery, CatalogModel, ManagerViewProps, Permission, PromptExtra } from './types'
+import type {
+  Delivery,
+  CatalogModel,
+  InboxItem,
+  ManagerViewProps,
+  Message,
+  Permission,
+  PromptExtra,
+} from './types'
 import {
   Btn,
   ConfirmButton,
@@ -236,6 +250,8 @@ export function SessionPage(
     onDeleted: () => void
     /** Opens a session (by id) as the current tab. Used after a fork. */
     onOpenSession?: (id: string) => void
+    /** Set while composing a new session that does not exist yet. */
+    draft?: DraftInfo | null
   },
 ) {
   const {
@@ -275,14 +291,24 @@ export function SessionPage(
   const session = sessions.find((s) => s.id === selectedSession)
   const info = sessionInfo && sessionInfo.id === selectedSession ? sessionInfo : null
   const offline = !!client && !client.online
+  const draft = props.draft ?? null
   const hasSession = !!selectedSession
-  const disabled = !hasSession || offline
+  const disabled = !client || (!hasSession && !draft) || offline
 
-  const [inboxItems, setInboxItems] = useState<any[]>([])
+  const [inboxItems, setInboxItems] = useState<InboxItem[]>([])
+  const queued = inboxItems.filter((item) => item.type === 'user' && item.delivery === 'queue')
+  const steered = inboxItems.filter((item) => item.type === 'user' && item.delivery === 'steer')
+  const inboxAction = async (fn: () => Promise<boolean>) => {
+    if (!props.onInboxUpdate || !props.onInboxCancel) return
+    await fn()
+    const next = await props.onInboxList?.()
+    if (next) setInboxItems(next)
+  }
   const [mcpServers, setMcpServers] = useState<any[]>([])
   const [mcpOpen, setMcpOpen] = useState(false)
   const clientVersion = client?.plugin_version
   const supportsNew = atLeast(clientVersion, '0.2.8')
+  const supportsActivity = atLeast(clientVersion, '0.2.100')
 
   const liveCapable = !!props.liveCapable
   const liveTick = props.liveTick ?? 0
@@ -319,12 +345,16 @@ export function SessionPage(
   }, [supportsNew, hasSession, offline, selectedSession, liveCapable, liveTick, inboxCount])
 
   const [text, setText] = useState('')
-  const [delivery, setDelivery] = useState<Delivery>('queue')
+  const prefs = usePrefs()
+  const [delivery, setDelivery] = useState<Delivery>(() => getPrefs().delivery)
+  // A new default from Settings applies right away; a per-message choice still overrides.
+  useEffect(() => setDelivery(prefs.delivery), [prefs.delivery, selectedSession])
   const [sending, setSending] = useState(false)
   const [working, setWorking] = useState('')
   const [popup, setPopup] = useState<PopupKind>(null)
   const [variantFor, setVariantFor] = useState<CatalogModel | null>(null)
   const [cards, setCards] = useState<CardState[]>([])
+  const [goalRequest, setGoalRequest] = useState<{ sessionID: string; nonce: number; text: string } | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
 
   const areaRef = useRef<HTMLTextAreaElement>(null)
@@ -334,7 +364,7 @@ export function SessionPage(
 
   const plugins = usePlugins()
   const commands = useMemo(
-    () => buildCommands(catalog?.commands, plugins.commands),
+    () => buildCommands(catalog?.commands, plugins.commands, supportsActivity),
     [catalog, plugins.commands],
   )
 
@@ -355,13 +385,42 @@ export function SessionPage(
   const attachRef = useRef<Pending[]>([])
   attachRef.current = attachments
   const attach = async (files: File[]) => {
-    const { next, error } = await addFiles(attachRef.current, files)
+    const before = attachRef.current
+    const { next, error } = await addFiles(before, files)
     setAttachments(next)
     setAttachError(error)
+    // Insert `@name` tokens at the caret, like OpenCode does for pasted files.
+    const added = next.filter((item) => !before.includes(item))
+    if (added.length) {
+      const el = areaRef.current
+      const tokens = added.map((item) => '@' + item.name).join(' ')
+      setText((current) => {
+        const at = el && document.activeElement === el ? el.selectionStart ?? current.length : current.length
+        const pre = current.slice(0, at)
+        const post = current.slice(at)
+        const lead = pre && !/\s$/.test(pre) ? ' ' : ''
+        const trail = post && !/^\s/.test(post) ? ' ' : post ? '' : ' '
+        const value = pre + lead + tokens + trail + post
+        const caret = (pre + lead + tokens + trail).length
+        window.setTimeout(() => {
+          el?.focus()
+          el?.setSelectionRange(caret, caret)
+        }, 0)
+        return value
+      })
+    }
   }
   const removeAttachment = (id: string) => {
     const item = attachRef.current.find((entry) => entry.id === id)
-    if (item) releasePreviews([item])
+    if (item) {
+      releasePreviews([item])
+      setText((current) => {
+        const [token] = mentionOffsets(current, [item])
+        if (!token) return current
+        const end = current[token.end] === ' ' ? token.end + 1 : token.end
+        return current.slice(0, token.start) + current.slice(end)
+      })
+    }
     setAttachments((current) => current.filter((entry) => entry.id !== id))
     setAttachError('')
   }
@@ -377,7 +436,10 @@ export function SessionPage(
   const [staged, setStaged] = useState<string | null>(null)
   const [revertBusy, setRevertBusy] = useState(false)
   const wide = useWide()
-  const [panelOpen, setPanelOpen] = useState(() => localStorage.getItem(PANEL_KEY) === '1')
+  const [panelOpen, setPanelOpen] = useState(() => {
+    const mode = getPrefs().sidePanel
+    return mode === 'remember' ? localStorage.getItem(PANEL_KEY) === '1' : mode === 'open'
+  })
   const togglePanel = (open: boolean) => {
     setPanelOpen(open)
     // Only the desktop column is remembered; the mobile drawer always starts closed.
@@ -408,7 +470,7 @@ export function SessionPage(
     setPopup(null)
     setConfirmDelete(false)
     setStaged(null)
-    clearAttachments()
+    setInboxItems([])
     if (!wide) setPanelOpen(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedSession])
@@ -418,7 +480,7 @@ export function SessionPage(
   useEffect(() => {
     const el = listRef.current
     if (el && stickRef.current) el.scrollTop = el.scrollHeight
-  }, [messages, permissions, forms, cards])
+  }, [messages, permissions, forms, cards, steered.length])
 
   /* ----- cards and commands ----- */
 
@@ -509,6 +571,10 @@ export function SessionPage(
         clear()
         setPopup('agent')
         return
+      case 'goal':
+        clear()
+        setGoalRequest({ sessionID: selectedSession, nonce: Date.now(), text: arg })
+        return
       case 'btw':
         if (!arg) {
           note('Usage: /btw <question>')
@@ -547,7 +613,7 @@ export function SessionPage(
     if (!value || disabled || sending) return
 
     // `!command` runs in the session's shell, like OpenCode's shell mode.
-    if (value.startsWith('!') && supportsNew && props.onShell) {
+    if (value.startsWith('!') && supportsNew && props.onShell && hasSession) {
       const command = value.slice(1).trim()
       if (!command) return
       stickRef.current = true
@@ -557,7 +623,7 @@ export function SessionPage(
 
     const parsed = parseSlash(value)
     const known = parsed ? commands.find((command) => command.name === parsed.name) : undefined
-    if (parsed && known && attachments.length === 0) {
+    if (parsed && known && attachments.length === 0 && (hasSession || known.scope === 'global')) {
       await runCommand(known, parsed.arg, true)
       return
     }
@@ -570,6 +636,8 @@ export function SessionPage(
       const agentsList: { name: string; start: number; end: number }[] = []
       const skillsList: { id: string; start: number; end: number }[] = []
 
+      const inline = mentionOffsets(value, attachments)
+      const inlineStarts = new Set(inline.map((m) => m.start))
       // Match @tokens like @path/to/file, @agentName, @skillId
       // Let's find all @tokens in value
       const regex = /@([^\s@]+)/g
@@ -578,6 +646,7 @@ export function SessionPage(
         const tokenStr = match[1]
         const start = match.index
         const end = start + match[0].length
+        if (inlineStarts.has(start)) continue
         // Check if tokenStr matches a known agent or skill
         const matchedAgent = agents.find((a) => a.name.toLowerCase() === tokenStr.toLowerCase() || a.id.toLowerCase() === tokenStr.toLowerCase())
         const subagentsList: { id: string; name: string; description?: string }[] = (catalog?.subagents || []).map(s => ({ id: s.name, name: s.name, description: s.description }))
@@ -593,18 +662,31 @@ export function SessionPage(
         }
       }
 
-      if (files.length || agentsList.length || skillsList.length || attachments.length) {
+      if (files.length || agentsList.length || skillsList.length || inline.length) {
         extra = {
           ...(files.length ? { files } : {}),
           ...(agentsList.length ? { agents: agentsList } : {}),
           ...(skillsList.length ? { skills: skillsList } : {}),
-          ...(attachments.length
+          ...(inline.length
             ? {
-                attachments: attachments.map(({ name, mime, data }) => ({ name, mime, data })),
+                attachments: inline.map(({ item, start, end }) => ({
+                  name: item.name, mime: item.mime, data: item.data, start, end,
+                })),
               }
             : {}),
         }
       }
+    }
+
+    if (draft && !hasSession) {
+      const result = await props.onCreateAndPrompt(draft.directory || undefined, value, extra)
+      setSending(false)
+      if (result.sent) {
+        stickRef.current = true
+        setText('')
+        clearAttachments()
+      }
+      return
     }
 
     const ok = await onPrompt(value, running ? delivery : undefined, extra)
@@ -760,6 +842,14 @@ export function SessionPage(
     : []
 
   const menuItems: PickItem[] = [
+    ...(supportsActivity && !offline ? [{
+      id: 'goal', label: 'Session goal', title: 'Session goal', icon: <LuFlag {...ICON_SMALL} />,
+      onSelect: () => {
+        closePopup()
+        setGoalRequest({ sessionID: selectedSession, nonce: Date.now(), text: '' })
+        listRef.current?.scrollTo({ top: 0 })
+      },
+    }] : []),
     {
       id: 'rename',
       label: 'Rename',
@@ -1063,18 +1153,41 @@ export function SessionPage(
         }}
       >
         <div className="osb-thread">
-          {!hasSession ? (
+          {supportsActivity && hasSession && !offline ? (
+            <GoalBar
+              key={selectedSession}
+              rpc={props.clientRpc}
+              sessionID={selectedSession}
+              editRequest={goalRequest?.sessionID === selectedSession ? goalRequest : null}
+            />
+          ) : null}
+          {draft && !hasSession ? (
+            <div className="osb-draft-empty" aria-hidden>
+              <span className="osb-wordmark">opencode</span>
+            </div>
+          ) : !hasSession ? (
             <Empty>Select a session from Home or from the tabs above.</Empty>
-          ) : messages.length === 0 ? (
+          ) : messages.length === 0 && steered.length === 0 ? (
             <Empty>No messages yet. Ask anything, or type / for commands.</Empty>
           ) : (
-            messages.map((message, index) => (
+            [
+              ...messages,
+              ...steered.map(
+                (item): Message => ({
+                  id: 'inbox-' + item.id,
+                  role: 'user',
+                  text: item.text ?? '',
+                  time: item.created,
+                  delivery: 'steer',
+                }),
+              ),
+            ].map((message, index) => (
               <MessageView
                 key={message.id}
                 message={message}
                 reverted={stagedIndex >= 0 && index >= stagedIndex}
                 actions={
-                  message.role === 'user' && canAct && !message.id.startsWith('draft')
+                  message.role === 'user' && !message.delivery && canAct && !message.id.startsWith('draft')
                     ? actionsFor(message.id)
                     : undefined
                 }
@@ -1103,55 +1216,43 @@ export function SessionPage(
           </div>
         ) : null}
         <PluginSlot name="composer.before" />
-        {supportsNew && inboxItems.length > 0 ? (
-          <div className="osb-inbox-panel">
-            <div className="osb-inbox-head">Pending Queue / Steer Inbox ({inboxItems.length})</div>
-            <ul className="osb-inbox-list">
-              {inboxItems.map((item) => (
-                <li key={item.id} className="osb-inbox-item">
-                  <span className="osb-inbox-type">{item.type}</span>
-                  <span className="osb-inbox-text osb-ellipsis">{item.text || '(empty prompt)'}</span>
-                  <div className="osb-delivery osb-inbox-switch">
-                    <button
-                      type="button"
-                      className={item.delivery === 'queue' ? 'is-on' : ''}
-                      onClick={async () => {
-                        if (props.onInboxUpdate) {
-                          await props.onInboxUpdate(item.id, 'queue')
-                          const next = await props.onInboxList?.()
-                          if (next) setInboxItems(next)
-                        }
-                      }}
-                    >
-                      Queue
-                    </button>
-                    <button
-                      type="button"
-                      className={item.delivery === 'steer' ? 'is-on' : ''}
-                      onClick={async () => {
-                        if (props.onInboxUpdate) {
-                          await props.onInboxUpdate(item.id, 'steer')
-                          const next = await props.onInboxList?.()
-                          if (next) setInboxItems(next)
-                        }
-                      }}
-                    >
-                      Steer
-                    </button>
-                  </div>
-                  <Btn
-                    size="xs"
-                    variant="outline"
-                    onClick={async () => {
-                      if (props.onInboxCancel) {
-                        await props.onInboxCancel(item.id)
-                        const next = await props.onInboxList?.()
-                        if (next) setInboxItems(next)
-                      }
-                    }}
+        {supportsActivity && hasSession && !offline ? (
+          <ActivityStrip
+            key={selectedSession}
+            rpc={props.clientRpc}
+            sessionID={selectedSession}
+            tick={liveTick}
+            running={running}
+            onOpenSession={props.onOpenSession}
+          />
+        ) : null}
+        {queued.length > 0 ? (
+          <div className="osb-queue" aria-label="Queued messages">
+            <div className="osb-queue-head">
+              <LuListOrdered {...ICON_SMALL} /> Queued
+              <span className="osb-muted">Sent when the current reply ends</span>
+            </div>
+            <ul className="osb-queue-list">
+              {queued.map((item) => (
+                <li key={item.id} className="osb-queue-item">
+                  <span className="osb-queue-text">{item.text || '(empty message)'}</span>
+                  <button
+                    type="button"
+                    className="osb-queue-act"
+                    title="Steer: add to the running reply now"
+                    onClick={() => void inboxAction(() => props.onInboxUpdate!(item.id, 'steer'))}
                   >
-                    Cancel
-                  </Btn>
+                    Steer
+                  </button>
+                  <button
+                    type="button"
+                    className="osb-queue-act"
+                    title="Remove"
+                    aria-label="Remove queued message"
+                    onClick={() => void inboxAction(() => props.onInboxCancel!(item.id))}
+                  >
+                    <LuX {...ICON_SMALL} />
+                  </button>
                 </li>
               ))}
             </ul>
@@ -1223,7 +1324,13 @@ export function SessionPage(
           text={text}
           onText={setText}
           placeholder={
-            !hasSession ? 'Select a session first' : offline ? 'Client is offline' : 'Ask anything…'
+            offline
+              ? 'Client is offline'
+              : draft && !hasSession
+                ? 'Ask anything, / for commands, @ for context'
+                : !hasSession
+                  ? 'Select a session first'
+                  : 'Ask anything'
           }
           disabled={disabled}
           running={running}
@@ -1257,8 +1364,10 @@ export function SessionPage(
           attachError={attachError}
           shellEnabled={supportsNew && !!props.onShell}
         />
+        {draft && !hasSession ? <DraftBar draft={draft} /> : null}
         <p className="osb-dock-hint">
-          Enter to send, Shift+Enter for a new line, / for commands
+          {prefs.sendKey === 'enter' ? 'Enter' : 'Ctrl+Enter'} to send,{' '}
+          {prefs.sendKey === 'enter' ? 'Shift+Enter' : 'Enter'} for a new line, / for commands
           {supportsNew ? ', ! for a shell command' : ''}. Prompts are sent once and never retried
           automatically.
         </p>

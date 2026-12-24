@@ -273,6 +273,9 @@ async fn device_token(
         [code_hash],
     )?;
     transaction.commit()?;
+    drop(conn);
+    // A re-enrolled client may still hold a socket with its old token.
+    state.bridge.disconnect(&client_id);
 
     Ok(Json(json!({
         "access_token": access_token,

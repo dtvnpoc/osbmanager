@@ -22,7 +22,7 @@ on:
   workflow_dispatch:
     inputs:
       osbplugin_ref:
-        description: osbplugin branch or tag to bundle (default: OSBPLUGIN_REF in deploy/Dockerfile)
+        description: 'osbplugin branch or tag to bundle (empty: OSBPLUGIN_REF in deploy/Dockerfile)'
         default: ''
 
 # Publishing runs (main, tags, manual) wait for each other, so a cleanup never
@@ -58,15 +58,17 @@ jobs:
 
       - name: Image name
         run: |
-          echo "IMAGE=${REGISTRY}/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
-          echo "ARCH=${PLATFORM#linux/}" >> "$GITHUB_ENV"
-          echo "SANDBOX=${REGISTRY}/${GITHUB_REPOSITORY,,}-sandbox" >> "$GITHUB_ENV"
           # One plugin version for the manager image and the sandbox image.
-          if [ -z "$OSBPLUGIN_REF" ]; then
-            ref=$(sed -n 's/^ARG OSBPLUGIN_REF=//p' deploy/Dockerfile)
-            [ -n "$ref" ] || { echo "::error::No OSBPLUGIN_REF in deploy/Dockerfile"; exit 1; }
-            echo "OSBPLUGIN_REF=$ref" >> "$GITHUB_ENV"
-          fi
+          ref="$OSBPLUGIN_REF"
+          [ -n "$ref" ] || ref=$(sed -n 's/^ARG OSBPLUGIN_REF=//p' deploy/Dockerfile)
+          [ -n "$ref" ] || { echo "::error::No OSBPLUGIN_REF in deploy/Dockerfile"; exit 1; }
+          {
+            echo "IMAGE=${REGISTRY}/${GITHUB_REPOSITORY,,}"
+            echo "ARCH=${PLATFORM#linux/}"
+            echo "SANDBOX=${REGISTRY}/${GITHUB_REPOSITORY,,}-sandbox"
+            echo "OSBPLUGIN_REF=$ref"
+          } >> "$GITHUB_ENV"
+          echo "Bundling osbplugin $ref"
         env:
           PLATFORM: ${{ matrix.platform }}
 

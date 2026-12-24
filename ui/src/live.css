@@ -1381,20 +1381,6 @@
   .osb-act-pill { height: 36px; }
   .osb-act-btn { width: 34px; height: 34px; }
 }
-/* ---------- session goal ---------- */
-.osb-goal {
-  position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-  padding: 7px 10px; border: 1px solid rgba(210, 153, 34, .45); border-radius: 10px;
-  background: rgba(40, 32, 14, .92); backdrop-filter: blur(6px);
-}
-.osb-goal.is-done { border-color: rgba(46, 160, 67, .45); background: rgba(16, 36, 22, .92); }
-.osb-goal-icon { flex: none; display: inline-flex; color: #e3b341; }
-.osb-goal.is-done .osb-goal-icon { color: #7ee787; }
-.osb-goal-text { flex: 1; min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
-.osb-goal-label { margin-right: 6px; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); }
-.osb-goal-actions { flex: none; display: inline-flex; gap: 2px; }
-.osb-goal-form { flex: 1; min-width: 0; display: flex; gap: 6px; align-items: center; }
-.osb-goal-form .osb-input { flex: 1; min-width: 0; }
-.osb-goal-error { flex-basis: 100%; }
+/* session goal: see goal.css */
 
 

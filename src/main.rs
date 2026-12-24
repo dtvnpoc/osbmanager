@@ -107,14 +107,14 @@ async fn prepare_docker(state: &AppState) {
     // The image may be published after the manager starts (first release,
     // registry hiccup), so keep retrying instead of giving up once.
     let mut delay = Duration::from_secs(15);
-    loop {
+    let was_present = loop {
         let result = docker::bootstrap(docker::Bootstrap {
             image: &state.config.sandbox_image,
             image_context: image_context.as_deref(),
         })
         .await;
         match result {
-            Ok(()) => break,
+            Ok(present) => break present,
             Err(error) => {
                 eprintln!(
                     "Docker engine setup failed: {}; retrying in {}s",
@@ -125,9 +125,13 @@ async fn prepare_docker(state: &AppState) {
                 delay = (delay * 2).min(Duration::from_secs(600));
             }
         }
-    }
+    };
     if let Err(error) = osbmanager::sandbox::reconnect(state).await {
         eprintln!("Sandbox setup failed: {}", error.message());
+    }
+    // After reconnecting, so running workers are reachable meanwhile.
+    if was_present && image_context.is_none() {
+        docker::refresh_image(&state.config.sandbox_image).await;
     }
 }
 

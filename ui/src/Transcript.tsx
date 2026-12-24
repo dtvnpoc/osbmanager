@@ -1,7 +1,13 @@
 import { usePrefs } from './prefs'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { Markdown } from './Markdown'
+import './message-extras.css'
 import {
   LuBrain,
+  LuImage,
+  LuInfo,
+  LuX,
   LuCheck,
   LuChevronDown,
   LuChevronRight,
@@ -17,81 +23,172 @@ import {
   LuWrench,
 } from 'react-icons/lu'
 import type { Message, ToolCall } from './types'
-import { ICON_SMALL, Spinner } from './ui'
+import { ICON, ICON_SMALL, Spinner } from './ui'
 
-/* ---------- text with fenced code blocks ---------- */
+/* ---------- rich text ---------- */
 
-type Piece = { kind: 'text' | 'code'; value: string; lang?: string }
-
-/** Splits ``` fences out of the text. An unclosed fence (still streaming) is treated as code. */
-function splitFences(text: string): Piece[] {
-  const pieces: Piece[] = []
-  const lines = text.split('\n')
-  let buffer: string[] = []
-  let inCode = false
-  let lang = ''
-
-  const flush = (kind: Piece['kind']) => {
-    if (buffer.length === 0) return
-    pieces.push({ kind, value: buffer.join('\n'), lang: kind === 'code' ? lang : undefined })
-    buffer = []
-  }
-
-  for (const line of lines) {
-    const fence = /^\s*```\s*([\w+-]*)\s*$/.exec(line)
-    if (fence) {
-      flush(inCode ? 'code' : 'text')
-      inCode = !inCode
-      lang = inCode ? fence[1] : ''
-      continue
-    }
-    buffer.push(line)
-  }
-  flush(inCode ? 'code' : 'text')
-
-  return pieces
+/** Assistant text: Markdown with a streaming caret. Kept as an alias for older imports. */
+export function RichText({ text, caret }: { text: string; caret?: boolean }) {
+  return <Markdown text={text} caret={caret} />
 }
 
-/** `inline code` inside a paragraph. */
-function InlineText({ value }: { value: string }) {
-  const parts = value.split(/(`[^`\n]+`)/g)
+/* ---------- user attachments ---------- */
+
+/** Loads one attachment of a user message (plugin 0.2.108+). */
+export type AttachmentSource = {
+  sessionID: string
+  load: (messageID: string, index: number) => Promise<{ mime: string; base64: string }>
+}
+
+type FileRef = { name: string; mime?: string; index: number }
+
+const THUMB_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|svg|avif|heic|ico)$/i
+const FILE_LINE = /^\[file: (.*)\]$/
+
+/**
+ * Splits the trailing `[file: NAME]` lines (one per attachment) off a user
+ * message. Uses `files` when the plugin sent them, else the names in the text.
+ */
+export function splitUserText(message: Pick<Message, 'text' | 'files'>): { text: string; files: FileRef[] } {
+  const lines = (message.text ?? '').split('\n')
+  const names: string[] = []
+  let end = lines.length
+  while (end > 0 && !lines[end - 1].trim()) end--
+  while (end > 0) {
+    const match = FILE_LINE.exec(lines[end - 1].trim())
+    if (!match) break
+    names.unshift(match[1])
+    end--
+  }
+  const text = lines.slice(0, end).join('\n').replace(/\s+$/, '')
+  const files: FileRef[] = message.files?.length
+    ? message.files.map((file, index) => ({ name: file.name, mime: file.mime, index }))
+    : names.map((name, index) => ({ name, index }))
+  return { text, files }
+}
+
+function isImage(file: FileRef) {
+  return file.mime ? file.mime.startsWith('image/') : IMAGE_EXT.test(file.name)
+}
+
+/** Decoded attachment blobs, shared across remounts. Small LRU so scrolling back does not refetch. */
+const blobCache = new Map<string, Promise<Blob>>()
+function loadBlob(key: string, fetcher: () => Promise<{ mime: string; base64: string }>): Promise<Blob> {
+  const hit = blobCache.get(key)
+  if (hit) {
+    blobCache.delete(key)
+    blobCache.set(key, hit)
+    return hit
+  }
+  const promise = fetcher().then(({ mime, base64 }) => {
+    const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))
+    return new Blob([bytes], { type: mime })
+  })
+  promise.catch(() => blobCache.delete(key))
+  blobCache.set(key, promise)
+  while (blobCache.size > 48) blobCache.delete(blobCache.keys().next().value!)
+  return promise
+}
+
+function FileChip({ file }: { file: FileRef }) {
   return (
-    <>
-      {parts.map((part, index) =>
-        part.length > 2 && part.startsWith('`') && part.endsWith('`') ? (
-          <code key={index} className="osb-inline-code">
-            {part.slice(1, -1)}
-          </code>
-        ) : (
-          <span key={index}>{part}</span>
-        ),
-      )}
-    </>
+    <span className="osb-file-chip" title={file.name}>
+      {isImage(file) ? <LuImage {...ICON_SMALL} /> : <LuFileText {...ICON_SMALL} />}
+      <span className="osb-file-chip-name">{file.name}</span>
+    </span>
   )
 }
 
-export function RichText({ text, caret }: { text: string; caret?: boolean }) {
-  const pieces = splitFences(text)
-  const last = pieces.length - 1
-  const mark = <span className="osb-caret" aria-hidden />
+function Lightbox({ src, name, onClose }: { src: string; name: string; onClose: () => void }) {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+  return createPortal(
+    <div className="osb-lightbox" role="dialog" aria-modal="true" aria-label={name} onClick={onClose}>
+      <img src={src} alt={name} />
+      <button type="button" className="osb-lightbox-close" aria-label="Close" onClick={onClose}>
+        <LuX {...ICON} />
+      </button>
+      <span className="osb-lightbox-name">{name}</span>
+    </div>,
+    document.body,
+  )
+}
+
+/** A lazy thumbnail; falls back to a chip when it cannot be loaded. */
+function Thumb({
+  file,
+  messageID,
+  source,
+  onFail,
+}: {
+  file: FileRef
+  messageID: string
+  source: AttachmentSource
+  onFail: () => void
+}) {
+  const ref = useRef<HTMLButtonElement>(null)
+  const [visible, setVisible] = useState(false)
+  const [url, setUrl] = useState<string | null>(null)
+  const [zoom, setZoom] = useState(false)
+
+  useEffect(() => {
+    const el = ref.current
+    if (!el || visible) return
+    if (typeof IntersectionObserver === 'undefined') {
+      setVisible(true)
+      return
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) setVisible(true)
+      },
+      { rootMargin: '200px' },
+    )
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [visible])
+
+  useEffect(() => {
+    if (!visible) return
+    let alive = true
+    let objectUrl: string | null = null
+    loadBlob(`${source.sessionID}:${messageID}:${file.index}`, () => source.load(messageID, file.index))
+      .then((blob) => {
+        if (!alive) return
+        if (!THUMB_MIMES.has(blob.type)) throw new Error('unsupported')
+        objectUrl = URL.createObjectURL(blob)
+        setUrl(objectUrl)
+      })
+      .catch(() => {
+        if (alive) onFail()
+      })
+    return () => {
+      alive = false
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, source.sessionID, messageID, file.index])
 
   return (
     <>
-      {pieces.map((piece, index) =>
-        piece.kind === 'code' ? (
-          <pre key={index} className="osb-codeblock" data-lang={piece.lang || undefined}>
-            <code>
-              {piece.value}
-              {caret && index === last ? mark : null}
-            </code>
-          </pre>
-        ) : (
-          <div key={index} className="osb-prose">
-            <InlineText value={piece.value} />
-            {caret && index === last ? mark : null}
-          </div>
-        ),
-      )}
+      <button
+        ref={ref}
+        type="button"
+        className={'osb-thumb' + (url ? '' : ' is-loading')}
+        title={file.name}
+        aria-label={`Open ${file.name}`}
+        disabled={!url}
+        onClick={() => setZoom(true)}
+      >
+        {url ? <img src={url} alt={file.name} /> : <LuImage {...ICON} />}
+      </button>
+      {zoom && url ? <Lightbox src={url} name={file.name} onClose={() => setZoom(false)} /> : null}
     </>
   )
 }
@@ -115,7 +212,11 @@ function Reasoning({ text, live }: { text: string; live: boolean }) {
         <span>Thinking</span>
         {live ? <Spinner /> : null}
       </button>
-      {open ? <div className="osb-fold-body osb-muted">{text}</div> : null}
+      {open ? (
+        <div className="osb-fold-body osb-muted osb-fold-md">
+          <Markdown text={text} muted />
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -402,15 +503,78 @@ function MessageActions({ actions }: { actions: MessageAction[] }) {
   )
 }
 
+function UserMessage({
+  message,
+  actions,
+  reverted,
+  attachments,
+}: {
+  message: Message
+  actions?: MessageAction[]
+  reverted?: boolean
+  attachments?: AttachmentSource
+}) {
+  const { text, files } = useMemo(() => splitUserText(message), [message.text, message.files])
+  const [failed, setFailed] = useState<ReadonlySet<number>>(() => new Set())
+  // Thumbnails need the plugin's file list (exact MIME) and a loader; pseudo-messages have neither.
+  const canThumb = !!attachments && !!message.files?.length && !message.delivery && !message.id.startsWith('inbox-')
+  const thumbs = canThumb ? files.filter((file) => THUMB_MIMES.has(file.mime ?? '') && !failed.has(file.index)) : []
+  const chips = files.filter((file) => !thumbs.includes(file))
+  const steer = message.delivery === 'steer'
+
+  return (
+    <div className={'osb-msg-user-wrap' + (reverted ? ' is-reverted' : '')}>
+      {thumbs.length ? (
+        <div className="osb-thumbs" aria-label="Attached images">
+          {thumbs.map((file) => (
+            <Thumb
+              key={file.index}
+              file={file}
+              messageID={message.id}
+              source={attachments!}
+              onFail={() => setFailed((current) => new Set(current).add(file.index))}
+            />
+          ))}
+        </div>
+      ) : null}
+      <div
+        className={'osb-msg osb-msg-user' + (steer ? ' is-steer' : '')}
+        title={steer ? 'Steering: joins the running reply' : undefined}
+      >
+        <div className="osb-msg-user-body">
+          {text ? (
+            <div className="osb-msg-user-text">{text}</div>
+          ) : !files.length ? (
+            <div className="osb-msg-user-text">
+              <em className="osb-muted">(no text)</em>
+            </div>
+          ) : null}
+          {chips.length ? (
+            <div className="osb-file-chips">
+              {chips.map((file) => (
+                <FileChip key={file.index} file={file} />
+              ))}
+            </div>
+          ) : null}
+        </div>
+        {actions?.length ? <MessageActions actions={actions} /> : null}
+      </div>
+    </div>
+  )
+}
+
 export function MessageView({
   message,
   actions,
   reverted,
+  attachments,
 }: {
   message: Message
   actions?: MessageAction[]
   /** Part of a staged revert: shown faded until it is committed or undone. */
   reverted?: boolean
+  /** Loads image attachments of user messages for thumbnails; omit to show chips only. */
+  attachments?: AttachmentSource
 }) {
   const prefs = usePrefs()
   const { role } = message
@@ -426,19 +590,16 @@ export function MessageView({
   }
 
   if (role === 'user') {
+    return <UserMessage message={message} actions={actions} reverted={reverted} attachments={attachments} />
+  }
+
+  // Automated notes (goal kickoffs, system notes): one muted line, like OpenCode's "ⓘ Goal: …".
+  if ((role === 'system' || role === 'synthetic') && message.text && !message.tools?.length && !message.reasoning) {
     return (
-      <div
-        className={
-          'osb-msg osb-msg-user' +
-          (reverted ? ' is-reverted' : '') +
-          (message.delivery === 'steer' ? ' is-steer' : '')
-        }
-        title={message.delivery === 'steer' ? 'Steering: joins the running reply' : undefined}
-      >
-        <div className="osb-msg-user-text">
-          {message.text || <em className="osb-muted">(no text)</em>}
-        </div>
-        {actions?.length ? <MessageActions actions={actions} /> : null}
+      <div className={'osb-msg osb-msg-info' + (reverted ? ' is-reverted' : '')}>
+        <LuInfo {...ICON_SMALL} className="osb-ico osb-msg-info-icon" />
+        <span className="osb-msg-info-text">{message.text.trim()}</span>
+        {message.pending ? <Spinner /> : null}
       </div>
     )
   }
@@ -465,8 +626,11 @@ export function MessageView({
           <LuSparkles {...ICON_SMALL} /> Skill
         </div>
       ) : null}
-      {role === 'system' ? <div className="osb-msg-label">System</div> : null}
-      {role === 'synthetic' ? <div className="osb-msg-label">Automated</div> : null}
+      {(role === 'system' || role === 'synthetic') && message.text ? (
+        <div className="osb-msg-label">
+          <LuInfo {...ICON_SMALL} /> {role === 'system' ? 'System' : 'Automated'}
+        </div>
+      ) : null}
 
       {message.reasoning && prefs.reasoning !== 'hidden' ? (
         <Reasoning text={message.reasoning} live={!!message.pending && !message.text} />
@@ -480,7 +644,7 @@ export function MessageView({
         </div>
       ) : null}
 
-      {message.text ? <RichText text={message.text} caret={streaming} /> : null}
+      {message.text ? <Markdown text={message.text} caret={streaming} /> : null}
 
       {message.error ? (
         <div className="osb-msg-error" role="alert">

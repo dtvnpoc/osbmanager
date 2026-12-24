@@ -531,7 +531,7 @@ export function ManagerView(props: ManagerViewProps) {
     }
 
     const hasSession = !!selectedSession
-    for (const command of buildCommands(catalog?.commands, plugins.commands, atLeast(client?.plugin_version, '0.2.100'))) {
+    for (const command of buildCommands(catalog?.commands, plugins.commands)) {
       const blocked = command.needsSession && !hasSession
       items.push({
         id: 'command:' + command.name,

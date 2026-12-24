@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from 'react'
-import { LuPlus, LuRefreshCw, LuPencil, LuX, LuInfo } from 'react-icons/lu'
+import { LuPlus, LuRefreshCw, LuPencil, LuX } from 'react-icons/lu'
 import { Btn, ICON_SMALL, Spinner, ConfirmButton } from './ui'
 import './session-instructions.css'
 
@@ -74,7 +74,6 @@ export function SessionInstructions({ sessionID, directory, rpc }: Props) {
   }
 
   const handleStartEdit = (entry: Entry) => {
-    if (entry.key === 'osb-goal') return
     setEditingKey(entry.key)
     setFormKey(entry.key)
     try {
@@ -99,11 +98,6 @@ export function SessionInstructions({ sessionID, directory, rpc }: Props) {
 
     if (!KEY_REGEX.test(trimmedKey)) {
       setFormError('Key must start with a-z, 0-9 and contain only a-z, 0-9, ., _, -')
-      return
-    }
-
-    if (trimmedKey === 'osb-goal') {
-      setFormError('osb-goal is reserved and managed via the Session Goal bar.')
       return
     }
 
@@ -149,7 +143,7 @@ export function SessionInstructions({ sessionID, directory, rpc }: Props) {
   }
 
   const handleDelete = async (key: string) => {
-    if (key === 'osb-goal' || loading || saving || error || editingKey !== null) return
+    if (loading || saving || error || editingKey !== null) return
     setSaving(true)
     setError('')
     setNotice('')
@@ -262,20 +256,13 @@ export function SessionInstructions({ sessionID, directory, rpc }: Props) {
       ) : entries.length > 0 ? (
         <ul className="osb-instructions-list" aria-label="Durable instruction entries">
           {entries.map((entry) => {
-            const isGoal = entry.key === 'osb-goal'
-
             return (
-              <li key={entry.key} className={'osb-instruction-card' + (isGoal ? ' is-reserved' : '')}>
+              <li key={entry.key} className="osb-instruction-card">
                 <div className="osb-instruction-top">
                   <span className="osb-instruction-key" title={entry.key}>
                     {entry.key}
-                    {isGoal && (
-                      <span className="osb-muted" style={{ marginLeft: '6px', fontSize: '10px' }}>
-                        (reserved goal)
-                      </span>
-                    )}
                   </span>
-                  {!isGoal && editingKey === null && (
+                  {editingKey === null && (
                     <div style={{ display: 'flex', gap: '4px' }}>
                       <button
                         type="button"
@@ -297,11 +284,6 @@ export function SessionInstructions({ sessionID, directory, rpc }: Props) {
                   )}
                 </div>
                 <pre className="osb-instruction-val">{JSON.stringify(entry.value, null, 2)}</pre>
-                {isGoal && (
-                  <div className="osb-muted" style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11px' }}>
-                    <LuInfo {...ICON_SMALL} /> Managed via the Session Goal banner above.
-                  </div>
-                )}
               </li>
             )
           })}

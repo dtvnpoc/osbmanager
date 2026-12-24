@@ -101,6 +101,9 @@ retried automatically. Calls to offline clients fail immediately.
 | `sessions.create`   | `{ title?, directory? }`                                   | `SessionSummary`                 | `/new`           |
 | `sessions.delete`   | `{ sessionID }`                                | `{}`                             |                  |
 | `sessions.messages` | `{ sessionID }`                                | `[Message]` (last 200)           |                  |
+| `sessions.attachment` | `{ sessionID, messageID, index }`            | `{ mime, base64 }`               | Image thumbnails |
+| `goal.get`          | `{ sessionID }`                                | `{ goal: Goal or null }`         | Goal pill        |
+| `goal.set`          | `{ sessionID, action, objective? }`            | `{ goal: Goal or null }`         | Goal pill        |
 | `sessions.prompt`   | `{ sessionID, text, delivery? }`               | `{ id }`                         |                  |
 | `sessions.command`  | `{ sessionID, name, text? }`                   | `{}`                             | `/init` etc.     |
 | `sessions.btw`      | `{ sessionID, text }`                          | `{ text, cost }`                 | `/btw`           |
@@ -130,9 +133,18 @@ retried automatically. Calls to offline clients fail immediately.
 - `SessionSummary` is `{ id, title, directory, updated, busy }`. `SessionInfo`
   adds `agent`, `model`, `cost` and `tokens`.
 - `Message` is a compact projection: `{ id, role, time, text, reasoning?,
-tools?, agent?, model?, error?, pending? }`. Roles are `user`, `assistant`,
+tools?, agent?, model?, error?, pending?, files? }`. Roles are `user`, `assistant`,
   `synthetic`, `system`, `shell`, `skill` and `compaction`. Long text and tool
-  output are truncated.
+  output are truncated. User messages list their attachments in `files`
+  (`{ name, mime }`, plugin 0.2.108+), and their text still ends with one
+  `[file: name]` line per file for older managers.
+- `sessions.attachment` returns one inline PNG, JPEG, GIF or WebP a user
+  attached (index into `files`), up to 1 MiB. Anything else fails.
+- `goal.get` and `goal.set` use OpenCode's own `/goal` (plugin 0.2.108+), the
+  same goal the TUI and Desktop show. `Goal` is `{ objective, status, reason?,
+rounds, maxRounds, updatedAt }` with `status` `active`, `paused` or
+  `complete`. `goal.set` takes `action` `set` (with `objective`), `pause`,
+  `resume` or `clear`, and runs `/goal` so OpenCode posts its usual notes.
 - `Catalog` lists primary agents, enabled chat models, the default model,
   server commands, skills and MCP server status.
 - Responses larger than about 2 MB fail with `response_too_large` instead of

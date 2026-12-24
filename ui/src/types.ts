@@ -164,6 +164,8 @@ export type Message = {
   streaming?: boolean
   /** A steer message waiting to join the running reply (not sent to the model yet). */
   delivery?: Delivery
+  /** Files sent with a user message, in order (plugin 0.2.108+). The text still ends with `\n[file: NAME]` lines. */
+  files?: { name: string; mime: string }[]
 }
 
 /** A file sent with a prompt. `data` is base64 without the data: prefix. */

@@ -343,11 +343,27 @@ pub fn validate_rpc(method: &str, params: &Value) -> Result<()> {
                 && rules.optional_text("to", ID)
         }
         "goal.get" => rules.only(&["sessionID"]) && rules.session(),
+        // OpenCode's own /goal: set an objective, or pause, resume or clear it.
         "goal.set" => {
-            rules.only(&["sessionID", "text", "done"])
+            rules.only(&["sessionID", "action", "objective"])
                 && rules.session()
-                && rules.optional_string("text", 4000)
-                && rules.params.get("done").is_none_or(Value::is_boolean)
+                && rules.choice("action", &["set", "pause", "resume", "clear"])
+                && if rules.params.get("action").and_then(Value::as_str) == Some("set") {
+                    rules.text("objective", 4000)
+                } else {
+                    !rules.params.contains_key("objective")
+                }
+        }
+        // One image a user attached, for thumbnails.
+        "sessions.attachment" => {
+            rules.only(&["sessionID", "messageID", "index"])
+                && rules.session()
+                && rules.text("messageID", ID)
+                && rules
+                    .params
+                    .get("index")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|index| index < 20)
         }
         "jobs.list" | "sessions.children" | "sessions.background" => {
             rules.only(&["sessionID"]) && rules.session()
@@ -836,6 +852,41 @@ mod tests {
         assert!(ok("catalog.get", json!({})));
         assert!(!ok("catalog.get", json!({"all": true})));
         assert!(!ok("sessions.delete", json!({})));
+
+        // OpenCode's native /goal.
+        assert!(ok("goal.get", json!({"sessionID": "s"})));
+        assert!(ok(
+            "goal.set",
+            json!({"sessionID": "s", "action": "set", "objective": "Ship it"})
+        ));
+        assert!(ok("goal.set", json!({"sessionID": "s", "action": "pause"})));
+        assert!(ok("goal.set", json!({"sessionID": "s", "action": "clear"})));
+        assert!(!ok("goal.set", json!({"sessionID": "s", "action": "set"})));
+        assert!(!ok(
+            "goal.set",
+            json!({"sessionID": "s", "action": "pause", "objective": "x"})
+        ));
+        assert!(!ok(
+            "goal.set",
+            json!({"sessionID": "s", "text": "old shape"})
+        ));
+
+        assert!(ok(
+            "sessions.attachment",
+            json!({"sessionID": "s", "messageID": "m", "index": 0})
+        ));
+        assert!(!ok(
+            "sessions.attachment",
+            json!({"sessionID": "s", "messageID": "m", "index": 20})
+        ));
+        assert!(!ok(
+            "sessions.attachment",
+            json!({"sessionID": "s", "messageID": "m", "index": -1})
+        ));
+        assert!(!ok(
+            "sessions.attachment",
+            json!({"sessionID": "s", "messageID": "m", "index": 1.5})
+        ));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { VoiceConnection } from './VoiceConnection'
-import { GoalBar } from './Goal'
+import { GoalPill } from './Goal'
 import { ContextUsage } from './ContextUsage'
 import { useLiveSession } from './useLive'
 import { ActivityStrip } from './Activity'
@@ -46,7 +46,7 @@ import {
 } from './format'
 import { usePlugins } from './plugins/PluginHost'
 import { PluginSlot } from './plugins/PluginViews'
-import { MessageView, type MessageAction } from './Transcript'
+import { MessageView, splitUserText, type AttachmentSource, type MessageAction } from './Transcript'
 import type {
   Delivery,
   CatalogModel,
@@ -391,7 +391,6 @@ export function SessionPage(
     },
     onGap: () => setAssetRevision((n) => n + 1),
   })
-  const [goalRequest, setGoalRequest] = useState<{ sessionID: string; nonce: number; text: string } | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
 
   const areaRef = useRef<HTMLTextAreaElement>(null)
@@ -401,7 +400,7 @@ export function SessionPage(
 
   const plugins = usePlugins()
   const commands = useMemo(
-    () => buildCommands(catalog?.commands, plugins.commands, supportsActivity),
+    () => buildCommands(catalog?.commands, plugins.commands),
     [catalog, plugins.commands],
   )
 
@@ -647,10 +646,6 @@ export function SessionPage(
       case 'agent':
         clear()
         setPopup('agent')
-        return
-      case 'goal':
-        clear()
-        setGoalRequest({ sessionID: selectedSession, nonce: Date.now(), text: arg })
         return
       case 'btw':
         if (!arg) {
@@ -984,12 +979,12 @@ export function SessionPage(
         void props.onBackground!()
       },
     }] : []),
-    ...(supportsActivity && !offline ? [{
+    ...(!offline && commands.some((command) => command.name === 'goal') ? [{
       id: 'goal', label: 'Session goal', title: 'Session goal', icon: <LuFlag {...ICON_SMALL} />,
       onSelect: () => {
         closePopup()
-        setGoalRequest({ sessionID: selectedSession, nonce: Date.now(), text: '' })
-        listRef.current?.scrollTo({ top: 0 })
+        setText('/goal ')
+        window.setTimeout(() => areaRef.current?.focus(), 0)
       },
     }] : []),
     {
@@ -1114,7 +1109,7 @@ export function SessionPage(
       setStaged(messageID)
       // Put the reverted prompt back in the composer, like OpenCode does.
       const message = messages.find((item) => item.id === messageID)
-      if (message?.text && !text.trim()) setText(message.text.replace(/\n\[file: [^\]]*\]/g, ''))
+      if (message?.text && !text.trim()) setText(splitUserText(message).text)
     }
   }
 
@@ -1158,6 +1153,24 @@ export function SessionPage(
   }
 
   const stagedIndex = staged ? messages.findIndex((message) => message.id === staged) : -1
+
+  // Image thumbnails of user attachments (plugin 0.2.108+).
+  const supportsGoal = atLeast(clientVersion, '0.2.108')
+  const attachmentSource = useMemo<AttachmentSource | undefined>(
+    () =>
+      supportsGoal && clientRpc && hasSession && client?.online
+        ? {
+            sessionID: selectedSession,
+            load: (messageID, index) =>
+              clientRpc<{ mime: string; base64: string }>('sessions.attachment', {
+                sessionID: selectedSession,
+                messageID,
+                index,
+              }),
+          }
+        : undefined,
+    [supportsGoal, clientRpc, hasSession, client?.online, selectedSession],
+  )
 
   return (
     <div className={'osb-session-wrap' + (panelShown && wide ? ' has-panel' : '')}>
@@ -1310,14 +1323,6 @@ export function SessionPage(
         }}
       >
         <div className="osb-thread">
-          {supportsActivity && hasSession && !offline ? (
-            <GoalBar
-              key={selectedSession}
-              rpc={props.clientRpc}
-              sessionID={selectedSession}
-              editRequest={goalRequest?.sessionID === selectedSession ? goalRequest : null}
-            />
-          ) : null}
           {draft && !hasSession ? (
             <div className="osb-draft-empty" aria-hidden>
               <span className="osb-wordmark">opencode</span>
@@ -1343,6 +1348,7 @@ export function SessionPage(
                 key={message.id}
                 message={message}
                 reverted={stagedIndex >= 0 && index >= stagedIndex}
+                attachments={attachmentSource}
                 actions={
                   message.role === 'user' && !message.delivery && canAct && !message.id.startsWith('draft')
                     ? actionsFor(message.id)
@@ -1401,14 +1407,25 @@ export function SessionPage(
           />
         ) : null}
         {supportsActivity && hasSession && !offline ? (
-          <ActivityStrip
-            key={selectedSession}
-            rpc={props.clientRpc}
-            sessionID={selectedSession}
-            tick={liveTick}
-            running={running}
-            onOpenSession={props.onOpenSession}
-          />
+          <div className="osb-pillrow">
+            <ActivityStrip
+              key={selectedSession}
+              rpc={props.clientRpc}
+              sessionID={selectedSession}
+              tick={liveTick}
+              running={running}
+              onOpenSession={props.onOpenSession}
+            />
+            {supportsGoal ? (
+              <GoalPill
+                key={'goal:' + selectedSession}
+                rpc={props.clientRpc}
+                sessionID={selectedSession}
+                running={running}
+                tick={liveTick}
+              />
+            ) : null}
+          </div>
         ) : null}
         {queued.length > 0 ? (
           <div className="osb-queue" aria-label="Queued messages">

@@ -1,149 +1,205 @@
-import { useCallback, useEffect, useState } from 'react'
-import { LuCheck, LuFlag, LuPencil, LuX } from 'react-icons/lu'
-import { Btn, ICON_SMALL } from './ui'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { LuCheck, LuChevronDown, LuChevronUp, LuPause, LuPlay, LuX } from 'react-icons/lu'
+import { ICON_SMALL, Spinner } from './ui'
+import './goal.css'
 
-type Goal = { text: string; done: boolean } | null
+export type GoalState = {
+  objective: string
+  status: 'active' | 'paused' | 'complete'
+  reason?: string
+  rounds: number
+  maxRounds: number
+  updatedAt: number
+}
+
 type Rpc = <T>(method: string, params?: Record<string, unknown>) => Promise<T>
+type GoalAction = 'pause' | 'resume' | 'clear'
+
+const LABEL: Record<GoalState['status'], string> = {
+  active: 'Following goal',
+  paused: 'Goal paused',
+  complete: 'Goal met',
+}
+
+function message(error: unknown, fallback: string) {
+  return error instanceof Error && error.message ? error.message : fallback
+}
+
+/** The pill and its panel, without loading. Exported for previews and tests. */
+export function GoalPillView({
+  goal,
+  open,
+  busy,
+  error,
+  onToggle,
+  onAction,
+}: {
+  goal: GoalState
+  open: boolean
+  busy: GoalAction | null
+  error: string
+  onToggle: () => void
+  onAction: (action: GoalAction) => void
+}) {
+  const { status } = goal
+  return (
+    <div className={'osb-goalpill is-' + status + (open ? ' is-open' : '')}>
+      {open ? (
+        <div className="osb-goalpanel" role="region" aria-label="Session goal">
+          <div className="osb-goalpanel-objective">{goal.objective}</div>
+          {goal.reason ? <div className="osb-goalpanel-reason">{goal.reason}</div> : null}
+          <div className="osb-goalpanel-foot">
+            <span className="osb-goalpanel-rounds">
+              Round {goal.rounds} of {goal.maxRounds}
+            </span>
+            <span className="osb-goalpanel-actions">
+              {status === 'active' ? (
+                <button type="button" className="osb-goal-btn" disabled={!!busy} onClick={() => onAction('pause')}>
+                  {busy === 'pause' ? <Spinner /> : <LuPause {...ICON_SMALL} />}
+                  Pause
+                </button>
+              ) : null}
+              {status === 'paused' ? (
+                <button type="button" className="osb-goal-btn" disabled={!!busy} onClick={() => onAction('resume')}>
+                  {busy === 'resume' ? <Spinner /> : <LuPlay {...ICON_SMALL} />}
+                  Resume
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="osb-goal-btn is-danger"
+                disabled={!!busy}
+                onClick={() => onAction('clear')}
+              >
+                {busy === 'clear' ? <Spinner /> : <LuX {...ICON_SMALL} />}
+                Clear
+              </button>
+            </span>
+          </div>
+          {error ? (
+            <div className="osb-goalpanel-error" role="alert">
+              {error}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      <button
+        type="button"
+        className="osb-act-pill osb-goal-trigger"
+        aria-expanded={open}
+        title={open ? 'Hide goal' : goal.objective}
+        onClick={onToggle}
+      >
+        {status === 'complete' ? (
+          <LuCheck {...ICON_SMALL} className="osb-goal-check" />
+        ) : (
+          <span className="osb-goal-dot" aria-hidden />
+        )}
+        <span>{LABEL[status]}</span>
+        {open ? <LuChevronDown {...ICON_SMALL} /> : <LuChevronUp {...ICON_SMALL} />}
+      </button>
+      {!open && error ? (
+        <span className="osb-goalpanel-error is-inline" role="alert">
+          {error}
+        </span>
+      ) : null}
+    </div>
+  )
+}
 
 /**
- * The session goal: a durable instruction OpenCode keeps applying until it is met.
- * Shown as a banner above the conversation; `/goal <text>` sets it too.
+ * The session goal from OpenCode's built-in goal plugin (`/goal`), shown as a
+ * pill above the composer like OpenCode: "Following goal", "Goal paused" or
+ * "Goal met". Clicking it shows the objective with pause, resume and clear.
+ * Hidden when the session has no goal.
  */
-export function GoalBar({
+export function GoalPill({
   rpc,
   sessionID,
-  editRequest,
+  running,
+  tick,
 }: {
   rpc?: Rpc
   sessionID: string
-  /** Bumped by `/goal` to open the editor (with optional text). */
-  editRequest?: { nonce: number; text: string } | null
+  running: boolean
+  /** Changes on live events; triggers a throttled refresh. */
+  tick: number
 }) {
-  const [goal, setGoal] = useState<Goal>(null)
-  const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState('')
-  const [busy, setBusy] = useState(false)
+  const [goal, setGoal] = useState<GoalState | null>(null)
+  const [open, setOpen] = useState(false)
+  const [busy, setBusy] = useState<GoalAction | null>(null)
   const [error, setError] = useState('')
+  const generation = useRef(0)
+  const lastLoad = useRef(0)
+  const timer = useRef<number | undefined>(undefined)
 
   const load = useCallback(async () => {
     if (!rpc || !sessionID) return
+    const id = ++generation.current
+    lastLoad.current = Date.now()
     try {
-      const result = await rpc<{ goal: Goal }>('goal.get', { sessionID })
-      setGoal(result.goal)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not load the goal')
+      const result = await rpc<{ goal: GoalState | null }>('goal.get', { sessionID })
+      if (id !== generation.current) return
+      setGoal(result?.goal ?? null)
+    } catch {
+      // A failed refresh keeps the last known goal; actions report their own errors.
     }
   }, [rpc, sessionID])
 
   useEffect(() => {
-    setEditing(false)
+    setGoal(null)
+    setOpen(false)
     setError('')
+  }, [sessionID])
+
+  // On mount and whenever the reply starts or stops.
+  useEffect(() => {
     void load()
-  }, [load])
+  }, [load, running])
+
+  // Live events: at most one refresh every 1.5 s.
+  const first = useRef(true)
+  useEffect(() => {
+    if (first.current) {
+      first.current = false
+      return
+    }
+    const wait = Math.max(0, lastLoad.current + 1500 - Date.now())
+    window.clearTimeout(timer.current)
+    timer.current = window.setTimeout(() => void load(), wait)
+  }, [tick, load])
+  useEffect(() => () => window.clearTimeout(timer.current), [])
 
   useEffect(() => {
-    if (!editRequest) return
-    setDraft(editRequest.text || goal?.text || '')
-    setEditing(true)
-    if (editRequest.text) void save(editRequest.text, false)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editRequest?.nonce])
+    if (!goal) setOpen(false)
+  }, [goal])
 
-  const save = async (text: string, done: boolean) => {
+  const act = async (action: GoalAction) => {
     if (!rpc) return
-    setBusy(true)
+    setBusy(action)
     setError('')
+    const id = ++generation.current
     try {
-      const result = await rpc<{ goal: Goal }>('goal.set', {
-        sessionID,
-        ...(text.trim() ? { text: text.trim(), done } : {}),
-      })
-      setGoal(result.goal)
-      setEditing(false)
+      const result = await rpc<{ goal: GoalState | null }>('goal.set', { sessionID, action })
+      if (id === generation.current) setGoal(result?.goal ?? null)
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not save the goal')
+      setError(message(e, `Could not ${action} the goal`))
     } finally {
-      setBusy(false)
+      setBusy(null)
     }
+    void load()
   }
 
-  if (!rpc || (!goal && !editing && !error)) return null
+  if (!rpc || !goal) return null
 
   return (
-    <div className={'osb-goal' + (goal?.done ? ' is-done' : '')} role="region" aria-label="Session goal">
-      <span className="osb-goal-icon">
-        {goal?.done ? <LuCheck {...ICON_SMALL} /> : <LuFlag {...ICON_SMALL} />}
-      </span>
-      {editing ? (
-        <form
-          className="osb-goal-form"
-          onSubmit={(e) => {
-            e.preventDefault()
-            void save(draft, false)
-          }}
-        >
-          <input
-            className="osb-input"
-            autoFocus
-            aria-label="Session goal"
-            disabled={busy}
-            placeholder="What should this session achieve?"
-            value={draft}
-            maxLength={4000}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => e.key === 'Escape' && setEditing(false)}
-          />
-          <Btn size="xs" variant="primary" type="submit" disabled={busy}>
-            Save
-          </Btn>
-          <Btn size="xs" variant="ghost" disabled={busy} onClick={() => setEditing(false)}>
-            Cancel
-          </Btn>
-        </form>
-      ) : goal ? (
-        <>
-          <span className="osb-goal-text">
-            <span className="osb-goal-label">{goal.done ? 'Goal met' : 'Goal'}</span>
-            {goal.text}
-          </span>
-          <span className="osb-goal-actions">
-            <button
-              type="button"
-              className="osb-act-btn"
-              title={goal.done ? 'Reopen goal' : 'Mark as met'}
-              aria-label={goal.done ? 'Reopen goal' : 'Mark as met'}
-              disabled={busy}
-              onClick={() => void save(goal.text, !goal.done)}
-            >
-              <LuCheck {...ICON_SMALL} />
-            </button>
-            <button
-              type="button"
-              className="osb-act-btn"
-              title="Edit goal"
-              aria-label="Edit goal"
-              disabled={busy}
-              onClick={() => {
-                setDraft(goal.text)
-                setEditing(true)
-              }}
-            >
-              <LuPencil {...ICON_SMALL} />
-            </button>
-            <button
-              type="button"
-              className="osb-act-btn"
-              title="Clear goal"
-              aria-label="Clear goal"
-              disabled={busy}
-              onClick={() => void save('', false)}
-            >
-              <LuX {...ICON_SMALL} />
-            </button>
-          </span>
-        </>
-      ) : null}
-      {error ? <div className="osb-msg-error osb-goal-error">{error}</div> : null}
-    </div>
+    <GoalPillView
+      goal={goal}
+      open={open}
+      busy={busy}
+      error={error}
+      onToggle={() => setOpen((value) => !value)}
+      onAction={(action) => void act(action)}
+    />
   )
 }

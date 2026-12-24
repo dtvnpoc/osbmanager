@@ -162,10 +162,10 @@ example to `1h`).
    page:
 
    ```sh
-   npx github:dtvnpoc/osbplugin install --host https://osb.example.com
+   npx --yes --package=https://github.com/dtvnpoc/osbplugin/releases/download/v0.2.108/thedtvn-osb-setup-0.2.108.tgz -- osb-setup --host https://osb.example.com --sync
    ```
 
-   Add `--sync` for settings, skills and logins on trusted
+   Keep `--sync` for settings, skills and logins on trusted
    machines that should share provider and remote MCP credentials. Under
    **Settings → Logins**, preview and commit accounts from one machine.
    New sandboxes receive these accounts automatically. Shared OAuth refresh
@@ -249,7 +249,7 @@ git clone https://github.com/dtvnpoc/osbmanager && cd osbmanager
 docker build -f deploy/Dockerfile -t osbmanager .
 ```
 
-osbplugin is fetched from GitHub at `v0.2.107` (`--build-arg OSBPLUGIN_REF=<branch or tag>`).
+osbplugin is fetched from GitHub at `v0.2.108` (`--build-arg OSBPLUGIN_REF=<branch or tag>`).
 To bundle a local checkout instead:
 
 ```sh

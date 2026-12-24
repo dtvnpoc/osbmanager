@@ -563,22 +563,42 @@ pub struct Bootstrap<'a> {
 }
 
 /// Pulls the prebuilt image, or builds an explicit local context if missing.
-pub async fn bootstrap(settings: Bootstrap<'_>) -> Result<()> {
+/// Returns whether the image was already present.
+pub async fn bootstrap(settings: Bootstrap<'_>) -> Result<bool> {
     let engine = Engine::connect().await?;
 
-    if !engine.image_exists(settings.image).await? {
-        if let Some(context) = settings.image_context {
-            eprintln!(
-                "Building sandbox image {} from explicit context...",
-                settings.image
-            );
-            engine.build_image(settings.image, context).await?;
-        } else {
-            eprintln!("Pulling sandbox image {}...", settings.image);
-            engine.pull_image(settings.image).await?;
-        }
+    if engine.image_exists(settings.image).await? {
+        return Ok(true);
     }
-    Ok(())
+    if let Some(context) = settings.image_context {
+        eprintln!(
+            "Building sandbox image {} from explicit context...",
+            settings.image
+        );
+        engine.build_image(settings.image, context).await?;
+    } else {
+        eprintln!("Pulling sandbox image {}...", settings.image);
+        engine.pull_image(settings.image).await?;
+    }
+    Ok(false)
+}
+
+/// Pulls a prebuilt image that is already present again, so a tag like
+/// `latest` picks up new releases (and their plugin) for new sandboxes.
+/// Running sandboxes keep the image they were created with. When the
+/// registry is unreachable the local copy stays in use.
+pub async fn refresh_image(image: &str) {
+    let Ok(engine) = Engine::connect().await else {
+        return;
+    };
+    eprintln!("Checking for a newer sandbox image {image}...");
+    match engine.pull_image(image).await {
+        Ok(()) => eprintln!("Sandbox image {image} is up to date"),
+        Err(error) => eprintln!(
+            "Could not update sandbox image {image}: {}; using the local copy",
+            error.message()
+        ),
+    }
 }
 
 /// Packs a build context directory into an uncompressed tar archive.

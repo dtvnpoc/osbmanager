@@ -1,0 +1,201 @@
+/* ---------- user message: attachments ---------- */
+
+.osb-msg-user-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.osb-msg-user-wrap.is-reverted {
+  opacity: 0.38;
+  filter: saturate(0.4);
+  transition: opacity 0.2s ease;
+}
+
+.osb-msg-user-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.osb-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.osb-thumb {
+  display: inline-grid;
+  place-items: center;
+  min-width: 56px;
+  min-height: 56px;
+  max-width: min(160px, 42vw);
+  max-height: 160px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--card-border);
+  border-radius: 10px;
+  background: var(--raise);
+  color: var(--faint);
+  cursor: zoom-in;
+}
+
+.osb-thumb.is-loading {
+  width: 96px;
+  height: 96px;
+  cursor: default;
+  animation: osb-thumb-wait 1.4s ease-in-out infinite;
+}
+
+.osb-thumb img {
+  display: block;
+  max-width: min(160px, 42vw);
+  max-height: 160px;
+  object-fit: cover;
+}
+
+.osb-thumb:focus-visible {
+  outline: 2px solid #5a5a5a;
+  outline-offset: 2px;
+}
+
+@keyframes osb-thumb-wait {
+  50% {
+    background: var(--pill);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .osb-thumb.is-loading {
+    animation: none;
+  }
+}
+
+.osb-file-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  white-space: normal;
+}
+
+.osb-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: 26px;
+  padding: 0 9px 0 7px;
+  border: 1px solid #333;
+  border-radius: 7px;
+  background: rgba(0, 0, 0, 0.18);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.osb-file-chip .osb-ico {
+  flex: none;
+  color: var(--faint);
+}
+
+.osb-file-chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- full-size image ---------- */
+
+.osb-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 48px 16px 40px;
+  background: rgba(0, 0, 0, 0.86);
+  cursor: zoom-out;
+  animation: osb-lightbox-in 140ms ease-out;
+}
+
+.osb-lightbox img {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 8px;
+  object-fit: contain;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+}
+
+.osb-lightbox-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid #333;
+  border-radius: 8px;
+  background: #161616;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.osb-lightbox-name {
+  position: absolute;
+  right: 16px;
+  bottom: 12px;
+  left: 16px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@keyframes osb-lightbox-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* ---------- automated notes: one muted line ---------- */
+
+.osb-msg-info {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 0 2px;
+  color: var(--faint);
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: normal;
+}
+
+.osb-msg-info-icon {
+  flex: none;
+  margin-top: 0.22em;
+}
+
+.osb-msg-info-text {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* reasoning rendered as Markdown keeps the fold look */
+.osb-fold-body.osb-fold-md {
+  white-space: normal;
+}
+
+.osb-fold-md .osb-md {
+  font-size: 12.5px;
+}

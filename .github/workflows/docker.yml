@@ -22,8 +22,8 @@ on:
   workflow_dispatch:
     inputs:
       osbplugin_ref:
-        description: osbplugin branch or tag to bundle into the sandbox image
-        default: v0.2.7
+        description: osbplugin branch or tag to bundle (default: OSBPLUGIN_REF in deploy/Dockerfile)
+        default: ''
 
 # Publishing runs (main, tags, manual) wait for each other, so a cleanup never
 # deletes the per-platform images another run is still building. Pull
@@ -34,7 +34,8 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io
-  OSBPLUGIN_REF: ${{ inputs.osbplugin_ref || 'v0.2.7' }}
+  # Empty means the release pinned in deploy/Dockerfile, read in the job.
+  OSBPLUGIN_REF: ${{ inputs.osbplugin_ref }}
 
 jobs:
   build:
@@ -60,6 +61,12 @@ jobs:
           echo "IMAGE=${REGISTRY}/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
           echo "ARCH=${PLATFORM#linux/}" >> "$GITHUB_ENV"
           echo "SANDBOX=${REGISTRY}/${GITHUB_REPOSITORY,,}-sandbox" >> "$GITHUB_ENV"
+          # One plugin version for the manager image and the sandbox image.
+          if [ -z "$OSBPLUGIN_REF" ]; then
+            ref=$(sed -n 's/^ARG OSBPLUGIN_REF=//p' deploy/Dockerfile)
+            [ -n "$ref" ] || { echo "::error::No OSBPLUGIN_REF in deploy/Dockerfile"; exit 1; }
+            echo "OSBPLUGIN_REF=$ref" >> "$GITHUB_ENV"
+          fi
         env:
           PLATFORM: ${{ matrix.platform }}
 

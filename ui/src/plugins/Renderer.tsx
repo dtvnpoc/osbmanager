@@ -2,6 +2,7 @@
  * Draws the UI tree a plugin worker sent. Everything here is plain React elements built from
  * validated data: no innerHTML, no plugin-provided styles or URLs except checked data: images.
  */
+import { Markdown } from '../Markdown'
 import { Select } from '../Select'
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
 import { LuChevronDown, LuChevronRight } from 'react-icons/lu'
@@ -716,7 +717,7 @@ function PluginNode({ node, ctx }: { node: UiTree; ctx: RenderContext }): ReactN
     case 'markdown':
       return (
         <div className="osb-prose osb-pl-markdown" style={{ fontSize: num(p.size, 48) }}>
-          {str(p.source) ?? textOf(c)}
+          <Markdown text={str(p.source) ?? textOf(c)} />
         </div>
       )
 

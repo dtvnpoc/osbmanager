@@ -11,7 +11,7 @@ The browser gets everything through one admin socket, `/ws/ui`.
 
 ## Status feed (control socket, plugin → manager)
 
-The plugin subscribes to its local `GET /api/event?types=...` for:
+The plugin subscribes to its local `GET /api/event'types=...` for:
 `session.status`, `session.idle`, `session.execution.started|succeeded|failed|interrupted`,
 `session.created`, `session.renamed`, `session.deleted`, `permission.asked`,
 `permission.replied`, `form.created`, `form.replied`, `form.cancelled`,
@@ -36,7 +36,7 @@ The manager keeps the latest map per client in memory, pushes changes to
 
 ```json
 { "type": "watch", "sessions": ["ses_…"], "ticket": "<base64url 32 bytes>" }
-{ "type": "watch", "sessions": ["ses_?"] }
+{ "type": "watch", "sessions": ["ses_'"] }
 { "type": "watch", "sessions": [] }
 ```
 
@@ -126,14 +126,14 @@ and symlinks leaving the folder are refused.
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `sessions.diff` | `{ sessionID, from?, to? }` | `[{ file, status, additions, deletions, patch, more? }]` (up to 200 files; encoded patch limit 256 KiB each, 1.5 MiB aggregate response) |
+| `sessions.diff` | `{ sessionID, from', to' }` | `[{ file, status, additions, deletions, patch, more' }]` (up to 200 files; encoded patch limit 256 KiB each, 1.5 MiB aggregate response) |
 | `vcs.status` | `{ sessionID }` | `[{ file, status, additions, deletions }]` |
-| `vcs.diff` | `{ sessionID, mode?: "working"/"branch" }` | same shape as `sessions.diff` |
-| `fs.list` | `{ sessionID, path? }` | `[{ name, path, type }]` (≤ 500) |
-| `fs.read` | `{ sessionID, path }` | `{ path, text?, binary, size, truncated? }` text ≤ 512 KiB |
+| `vcs.diff` | `{ sessionID, mode': "working"/"branch" }` | same shape as `sessions.diff` |
+| `fs.list` | `{ sessionID, path' }` | `[{ name, path, type }]` (≤ 500) |
+| `fs.read` | `{ sessionID, path }` | `{ path, text', binary, size, truncated' }` text ≤ 512 KiB |
 | `sessions.revert.stage` | `{ sessionID, messageID }` | `{}` |
 | `sessions.revert.commit` / `sessions.revert.clear` | `{ sessionID }` | `{}` |
-| `sessions.fork` | `{ sessionID, messageID? }` | session summary |
+| `sessions.fork` | `{ sessionID, messageID' }` | session summary |
 | `sessions.shell` | `{ sessionID, command }` | `{}` (output arrives as events/messages) |
 | `sessions.prompt` | adds `attachments: [{ name, mime, data }]` (base64, ≤ 5 MiB total) | `{ id }` |
 
@@ -147,7 +147,7 @@ The browser authenticates `/ws/ui/pty` in its first frame. The manager creates a
 
 | OpenCode operation | OSB Manager |
 | --- | --- |
-| `GET /api/event` | Filtered status and per-session events via the existing control/events channels. Not a raw all-location feed. |
+| `GET /api/event` | **OpenCode API > Live events** opens the selected client's unfiltered, all-location feed (plugin 0.2.104+). Chat still uses its separate filtered feed. |
 | `GET /api/experimental/session/{sessionID}/log` | **Session menu > Session log** (plugin 0.2.102+). Reads available durable history then follows new events. Reconnect uses `after` (exclusive). |
 | `GET /api/pty/{ptyID}/connect` | Interactive terminal in chat (plugin 0.2.101+). |
 | `GET /api/experimental/persistent-pty/{ptyID}/connect` | **Terminal > Persistent** in a chat session (plugin 0.2.103+). Requires the upstream persistent terminal service. |
@@ -158,3 +158,5 @@ The log uses `/ws/ui/session-log` and `/ws/client/session-log` with the same aut
 OpenCode retains the event rows only when its host enables `events: { persist: true }`. The standard OpenCode 2.6.7 `serve` process tested without persistence emits the sync marker but does not return event rows. OSB Manager does not enable persistence or synthesize missing history.
 
 Persistent terminals are scoped to one chat session and use `/ws/ui/persistent-pty` and `/ws/client/persistent-pty`. Reconnect uses OpenCode's byte offset. If another attachment already controls the terminal, OSB observes it without taking over. The dedicated terminal service retains the process when the browser closes its panel.
+
+The raw feed is opt-in, read-only, and volatile: it does not replay events missed while disconnected. The browser retains up to 200 frames in memory while the inspector is open. Events above the relay size limit are marked omitted. Authentication is bound to the selected client, its active control generation, and a single-use ticket for `/ws/client/raw-events`.

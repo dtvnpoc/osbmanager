@@ -25,6 +25,7 @@ import { ConnectGuide, DevicesPage, HomePage, SandboxesPage, SettingsPage } from
 import { usePlugins } from './plugins/PluginHost'
 import { PluginDialog, PluginSlot, PluginsPage } from './plugins/PluginViews'
 import { SessionPage, type SessionIntent } from './Session'
+import { RawEvents } from './RawEvents'
 import { ApiConsolePage, type ApiConsoleProps } from './ApiConsole'
 import { WorkspaceTools } from './WorkspaceTools'
 import { ClientLiveSummary, LiveIndicator, SessionBadge } from './LiveBadges'
@@ -264,6 +265,7 @@ export function ManagerView(props: ManagerViewProps) {
 
   const plugins = usePlugins()
   const [view, setView] = useState<View>(approvalCode ? 'devices' : 'home')
+  const [rawEventsClient, setRawEventsClient] = useState('')
   const [navOpen, setNavOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [projectId, setProjectId] = useState('')
@@ -280,6 +282,7 @@ export function ManagerView(props: ManagerViewProps) {
   const client = clients.find((c) => c.id === selectedClient)
   const activeSession = sessions.find((s) => s.id === selectedSession)
   const workspaceProject = projects.find((p) => p.id === workspaceProjectId) ?? projects[0]
+  const canOpenRawEvents = !!props.terminalToken && !!client?.online && atLeast(client.plugin_version, '0.2.104')
   const workspaceOnline = !!client?.online && atLeast(client.plugin_version, '0.2.100')
   const { clientRpc } = props
   const apiCall = useCallback<ApiConsoleProps['call']>(
@@ -310,6 +313,7 @@ export function ManagerView(props: ManagerViewProps) {
     setProjectId('')
     setWorkspaceProjectId('')
     setWorkspacePicker(false)
+    setRawEventsClient('')
   }, [selectedClient])
 
   /* ----- tabs and navigation ----- */
@@ -397,6 +401,7 @@ export function ManagerView(props: ManagerViewProps) {
   }
 
   const go = (next: View) => {
+    setRawEventsClient('')
     setView(next)
     setNavOpen(false)
   }
@@ -774,13 +779,17 @@ export function ManagerView(props: ManagerViewProps) {
             </Page>
           ) : null}
           {view === 'api' ? (
-            props.clientRpc && client ? (
+            client && rawEventsClient === client.id && props.terminalToken ? (
+              <RawEvents key={client.id} clientID={client.id} token={props.terminalToken}
+                onClose={() => setRawEventsClient('')} />
+            ) : props.clientRpc && client ? (
               <ApiConsolePage
                 key={client.id}
                 online={!!client.online && atLeast(client.plugin_version, '0.2.100')}
                 directories={projects.map((p) => ({ name: p.name, directory: p.directory }))}
                 call={apiCall}
                 spec={apiSpec}
+                onOpenEvents={canOpenRawEvents ? () => setRawEventsClient(client.id) : undefined}
               />
             ) : (
               <Page title="OpenCode API" hint="Select an online client first.">

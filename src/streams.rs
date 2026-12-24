@@ -47,6 +47,7 @@ enum Mode {
     Pty,
     PersistentPty,
     Log,
+    Events,
 }
 
 struct Pending {
@@ -83,6 +84,7 @@ impl Open {
             && !self.client_id.is_empty()
             && self.client_id.len() <= 256
             && match mode {
+                Mode::Events => true,
                 Mode::Log => {
                     self.session_id.starts_with("ses")
                         && self.session_id.len() > 3
@@ -125,6 +127,8 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/ws/client/pty", get(agent))
         .route("/ws/ui/persistent-pty", get(persistent_browser))
         .route("/ws/client/persistent-pty", get(persistent_agent))
+        .route("/ws/ui/events", get(events_browser))
+        .route("/ws/client/raw-events", get(events_agent))
         .route("/ws/ui/session-log", get(log_browser))
         .route("/ws/client/session-log", get(log_agent))
 }
@@ -134,6 +138,9 @@ async fn browser(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Re
 }
 async fn persistent_browser(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
     upgrade_browser(state, upgrade, Mode::PersistentPty)
+}
+async fn events_browser(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
+    upgrade_browser(state, upgrade, Mode::Events)
 }
 async fn log_browser(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
     upgrade_browser(state, upgrade, Mode::Log)
@@ -165,6 +172,13 @@ async fn persistent_agent(
     upgrade: WebSocketUpgrade,
 ) -> Result<Response> {
     upgrade_agent(state, headers, upgrade, Mode::PersistentPty)
+}
+async fn events_agent(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Result<Response> {
+    upgrade_agent(state, headers, upgrade, Mode::Events)
 }
 async fn log_agent(
     State(state): State<AppState>,
@@ -267,6 +281,7 @@ async fn run_browser(state: AppState, mut browser: WebSocket, mode: Mode) {
         Mode::PersistentPty => {
             json!({"type":"persistent-pty.open","ticket":ticket,"ptyID":open.pty_id,"sessionID":open.session_id,"cursor":open.cursor})
         }
+        Mode::Events => json!({"type":"raw-events.open","ticket":ticket}),
         Mode::Log => {
             json!({"type":"session-log.open","ticket":ticket,"sessionID":open.session_id,"after":open.after})
         }
@@ -317,7 +332,7 @@ async fn run_browser(state: AppState, mut browser: WebSocket, mode: Mode) {
             frame = browser.recv() => {
                 browser_seen = Instant::now();
                 match frame {
-                    Some(Ok(Message::Text(text))) if mode != Mode::Log && valid_frame(&text, true) => {
+                    Some(Ok(Message::Text(text))) if matches!(mode, Mode::Pty | Mode::PersistentPty) && valid_frame(&text, true) => {
                         if !send(&mut agent, Message::Text(text)).await { break (1013, "terminal input backed up"); }
                     }
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => {},
@@ -328,7 +343,7 @@ async fn run_browser(state: AppState, mut browser: WebSocket, mode: Mode) {
             frame = agent.recv() => {
                 agent_seen = Instant::now();
                 match frame {
-                    Some(Ok(Message::Text(text))) if match mode { Mode::Pty | Mode::PersistentPty => valid_frame(&text, false), Mode::Log => valid_log_frame(&text) } => {
+                    Some(Ok(Message::Text(text))) if match mode { Mode::Pty | Mode::PersistentPty => valid_frame(&text, false), Mode::Log | Mode::Events => valid_event_frame(&text) } => {
                         if !send(&mut browser, Message::Text(text)).await { break (1013, "stream output backed up"); }
                     }
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => {},
@@ -370,7 +385,7 @@ fn valid_frame(text: &str, from_browser: bool) -> bool {
     }
 }
 
-fn valid_log_frame(text: &str) -> bool {
+fn valid_event_frame(text: &str) -> bool {
     let Ok(value) = serde_json::from_str::<Value>(text) else {
         return false;
     };

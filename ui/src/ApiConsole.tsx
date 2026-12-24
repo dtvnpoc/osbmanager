@@ -85,6 +85,7 @@ export interface ApiConsoleProps {
   }>
   spec: () => Promise<OpenApi>
   online: boolean
+  onOpenEvents?: () => void
   directories: { name: string; directory: string }[]
 }
 
@@ -139,7 +140,7 @@ function shouldHideOrRestrict(path: string, op: OpenApiOperation): { hidden: boo
     return { hidden: false, restricted: true, reason: 'This WebSocket endpoint is not relayed' }
   }
   if (p === '/api/event') {
-    return { hidden: false, restricted: true, reason: 'Chat uses a filtered event stream; the raw feed is not relayed' }
+    return { hidden: false, restricted: true, reason: 'Open Live events for the raw all-location stream' }
   }
   const okResp = op.responses?.['200'] || op.responses?.['201'] || op.responses?.['2xx']
   if (okResp && okResp.content) {
@@ -151,7 +152,7 @@ function shouldHideOrRestrict(path: string, op: OpenApiOperation): { hidden: boo
   return { hidden: false, restricted: false }
 }
 
-export function ApiConsolePage({ call, spec, online, directories }: ApiConsoleProps) {
+export function ApiConsolePage({ call, spec, online, directories, onOpenEvents }: ApiConsoleProps) {
   const [openapi, setOpenapi] = useState<OpenApi | null>(null)
   const [loadingSpec, setLoadingSpec] = useState(true)
   const [specError, setSpecError] = useState('')
@@ -515,6 +516,7 @@ export function ApiConsolePage({ call, spec, online, directories }: ApiConsolePr
           </div>
         </div>
         <div className="osb-api-header-actions">
+          {onOpenEvents ? <Btn size="xs" variant="outline" onClick={onOpenEvents}>Live events</Btn> : null}
           <div className="osb-api-status-pill">
             <span className={`osb-api-status-dot ${online ? 'online' : 'offline'}`} />
             <span>{online ? 'Backend Online' : 'Offline / Reconnecting'}</span>

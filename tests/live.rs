@@ -405,6 +405,30 @@ async fn terminal_ticket_is_one_use_and_scoped_to_a_live_client() {
     assert_eq!(next_of(&mut log, "event").await["seq"], 8);
     send(&mut log, json!({"type":"input","data":"not accepted"})).await;
     assert_eq!(close_code(&mut log).await, Some(1008));
+    let (mut raw, _) = tokio_tungstenite::connect_async(harness.ws("/ws/ui/events"))
+        .await
+        .unwrap();
+    send(&mut raw, json!({"type":"open","token":admin,"clientID":id})).await;
+    let raw_open = next_of(&mut control, "raw-events.open").await;
+    assert_eq!(
+        raw_open.as_object().unwrap().len(),
+        2,
+        "no filters or upstream URL"
+    );
+    let mut raw_request = request("/ws/client/raw-events", &token);
+    raw_request.headers_mut().insert(
+        "x-osb-ticket",
+        raw_open["ticket"].as_str().unwrap().parse().unwrap(),
+    );
+    let (mut raw_agent, _) = tokio_tungstenite::connect_async(raw_request.clone())
+        .await
+        .unwrap();
+    assert!(tokio_tungstenite::connect_async(raw_request).await.is_err());
+    for directory in ["/a", "/b"] {
+        let event = json!({"type":"event","name":"session.created","data":{"type":"session.created","location":{"directory":directory}}});
+        send(&mut raw_agent, event.clone()).await;
+        assert_eq!(next_of(&mut raw, "event").await, event);
+    }
     let logged_out = harness
         .http
         .post(harness.url("/api/logout"))
@@ -414,4 +438,5 @@ async fn terminal_ticket_is_one_use_and_scoped_to_a_live_client() {
         .unwrap();
     assert!(logged_out.status().is_success());
     assert_eq!(close_code(&mut browser).await, Some(4401));
+    assert_eq!(close_code(&mut raw).await, Some(4401));
 }

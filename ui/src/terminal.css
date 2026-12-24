@@ -177,3 +177,7 @@
   .osb-term-tabs { flex: 1 1 165px; padding-right: 0; }
   .osb-term-actions { margin-left: auto; gap: 2px; }
 }
+
+.osb-term-mode-switch { display: inline-flex; flex: none; padding: 2px; border: 1px solid var(--card-border); border-radius: 6px; }
+.osb-term-mode-btn { padding: 2px 6px; font: inherit; font-size: 11px; border: 0; border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; }
+.osb-term-mode-btn.active { background: var(--raise); color: var(--text); }

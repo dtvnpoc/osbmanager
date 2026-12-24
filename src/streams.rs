@@ -45,6 +45,7 @@ impl Default for StreamRelay {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Pty,
+    PersistentPty,
     Log,
 }
 
@@ -92,7 +93,7 @@ impl Open {
                             .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
                         && self.after.is_none_or(|n| n <= MAX_CURSOR)
                 }
-                Mode::Pty => {
+                Mode::Pty | Mode::PersistentPty => {
                     self.pty_id.len() > 3
                         && self.pty_id.len() <= 203
                         && self.pty_id.starts_with("pty")
@@ -100,9 +101,18 @@ impl Open {
                             .pty_id
                             .bytes()
                             .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
-                        && !self.directory.is_empty()
-                        && self.directory.len() <= 4096
-                        && !self.directory.chars().any(char::is_control)
+                        && (if mode == Mode::PersistentPty {
+                            self.session_id.starts_with("ses")
+                                && (4..=203).contains(&self.session_id.len())
+                                && self
+                                    .session_id
+                                    .bytes()
+                                    .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+                        } else {
+                            !self.directory.is_empty()
+                                && self.directory.len() <= 4096
+                                && !self.directory.chars().any(char::is_control)
+                        })
                         && self.cursor <= MAX_CURSOR
                 }
             }
@@ -113,12 +123,17 @@ pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/ws/ui/pty", get(browser))
         .route("/ws/client/pty", get(agent))
+        .route("/ws/ui/persistent-pty", get(persistent_browser))
+        .route("/ws/client/persistent-pty", get(persistent_agent))
         .route("/ws/ui/session-log", get(log_browser))
         .route("/ws/client/session-log", get(log_agent))
 }
 
 async fn browser(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
     upgrade_browser(state, upgrade, Mode::Pty)
+}
+async fn persistent_browser(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
+    upgrade_browser(state, upgrade, Mode::PersistentPty)
 }
 async fn log_browser(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
     upgrade_browser(state, upgrade, Mode::Log)
@@ -143,6 +158,13 @@ async fn agent(
     upgrade: WebSocketUpgrade,
 ) -> Result<Response> {
     upgrade_agent(state, headers, upgrade, Mode::Pty)
+}
+async fn persistent_agent(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Result<Response> {
+    upgrade_agent(state, headers, upgrade, Mode::PersistentPty)
 }
 async fn log_agent(
     State(state): State<AppState>,
@@ -242,6 +264,9 @@ async fn run_browser(state: AppState, mut browser: WebSocket, mode: Mode) {
         Mode::Pty => {
             json!({"type":"pty.open","ticket":ticket,"ptyID":open.pty_id,"directory":open.directory,"cursor":open.cursor})
         }
+        Mode::PersistentPty => {
+            json!({"type":"persistent-pty.open","ticket":ticket,"ptyID":open.pty_id,"sessionID":open.session_id,"cursor":open.cursor})
+        }
         Mode::Log => {
             json!({"type":"session-log.open","ticket":ticket,"sessionID":open.session_id,"after":open.after})
         }
@@ -292,7 +317,7 @@ async fn run_browser(state: AppState, mut browser: WebSocket, mode: Mode) {
             frame = browser.recv() => {
                 browser_seen = Instant::now();
                 match frame {
-                    Some(Ok(Message::Text(text))) if mode == Mode::Pty && valid_frame(&text, true) => {
+                    Some(Ok(Message::Text(text))) if mode != Mode::Log && valid_frame(&text, true) => {
                         if !send(&mut agent, Message::Text(text)).await { break (1013, "terminal input backed up"); }
                     }
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => {},
@@ -303,7 +328,7 @@ async fn run_browser(state: AppState, mut browser: WebSocket, mode: Mode) {
             frame = agent.recv() => {
                 agent_seen = Instant::now();
                 match frame {
-                    Some(Ok(Message::Text(text))) if match mode { Mode::Pty => valid_frame(&text, false), Mode::Log => valid_log_frame(&text) } => {
+                    Some(Ok(Message::Text(text))) if match mode { Mode::Pty | Mode::PersistentPty => valid_frame(&text, false), Mode::Log => valid_log_frame(&text) } => {
                         if !send(&mut browser, Message::Text(text)).await { break (1013, "stream output backed up"); }
                     }
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => {},
@@ -337,7 +362,8 @@ fn valid_frame(text: &str, from_browser: bool) -> bool {
         (false, Some("output")) => {
             value["data"].is_string() && value.get("cursor").is_none_or(cursor)
         }
-        (false, Some("cursor")) => cursor(&value["cursor"]),
+        (false, Some("cursor" | "reset")) => cursor(&value["cursor"]),
+        (false, Some("role")) => matches!(value["role"].as_str(), Some("controller" | "observer")),
         (false, Some("ready" | "exit")) => true,
         (false, Some("error")) => value["message"].as_str().is_some_and(|s| s.len() <= 2048),
         _ => false,

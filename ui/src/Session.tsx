@@ -1227,7 +1227,7 @@ export function SessionPage(
       {terminalAvailable && terminalOpen && terminalDirectory && props.terminalToken && props.clientRpc ? (
         <Suspense fallback={<p className="osb-muted">Loading terminal</p>}>
           <TerminalPanel key={terminalDirectory} token={props.terminalToken} clientID={selectedClient}
-            directory={terminalDirectory} rpc={props.clientRpc} onClose={() => setTerminalOpen(false)} />
+            directory={terminalDirectory} persistentSessionID={hasSession && atLeast(clientVersion, '0.2.103') ? selectedSession : undefined} rpc={props.clientRpc} onClose={() => setTerminalOpen(false)} />
         </Suspense>
       ) : null}
       <div className="osb-dock">

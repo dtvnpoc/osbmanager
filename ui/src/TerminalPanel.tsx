@@ -30,6 +30,7 @@ export interface TerminalPanelProps {
   token: string
   clientID: string
   directory: string
+  persistentSessionID?: string
   rpc: NonNullable<ManagerViewProps['clientRpc']>
   onClose: () => void
 }
@@ -40,6 +41,8 @@ interface PtyTerminalViewProps {
   token: string
   clientID: string
   directory: string
+  isPersistent?: boolean
+  persistentSessionID?: string
   onExit?: (code?: number) => void
 }
 
@@ -49,6 +52,8 @@ const PtyTerminalView = memo(function PtyTerminalView({
   token,
   clientID,
   directory,
+  isPersistent,
+  persistentSessionID,
   onExit,
 }: PtyTerminalViewProps) {
   const terminalRef = useRef<HTMLDivElement>(null)
@@ -58,6 +63,8 @@ const PtyTerminalView = memo(function PtyTerminalView({
   const readyRef = useRef<boolean>(false)
   const [connected, setConnected] = useState<boolean>(false)
   const [uiError, setUiError] = useState<string>('')
+  const roleRef = useRef<'controller' | 'observer'>('controller')
+  const [role, setRole] = useState<'controller' | 'observer'>('controller')
   const reconnectAttemptRef = useRef<number>(0)
   const reconnectTimer = useRef<number | null>(null)
   const exitedRef = useRef(false)
@@ -86,15 +93,15 @@ const PtyTerminalView = memo(function PtyTerminalView({
 
     xtermInstance.current = term
 
-    // Handle user input only when ready
+    // Handle user input only when ready and not observer
     term.onData((data) => {
+      if (roleRef.current === 'observer') return
       const ws = wsRef.current
       if (!ws || ws.readyState !== WebSocket.OPEN || !readyRef.current) return
       if (ws.bufferedAmount > 256 * 1024 || data.length > 64 * 1024) {
         setUiError('Terminal input was not sent. Paste a smaller block or wait for the connection.')
         return
       }
-      // Each code point takes at most four UTF-8 bytes; keep under the relay's 16 KiB input limit.
       for (const part of data.match(/[^]{1,4096}/gu) ?? []) {
         ws.send(JSON.stringify({ type: 'input', data: part }))
       }
@@ -134,7 +141,9 @@ const PtyTerminalView = memo(function PtyTerminalView({
     if (exited) return
     let active = true
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const wsUrl = `${protocol}//${window.location.host}/ws/ui/pty`
+    const wsUrl = isPersistent
+      ? `${protocol}//${window.location.host}/ws/ui/persistent-pty`
+      : `${protocol}//${window.location.host}/ws/ui/pty`
 
     const connectWs = () => {
       if (!active || exitedRef.current) return
@@ -147,17 +156,29 @@ const PtyTerminalView = memo(function PtyTerminalView({
 
       ws.onopen = () => {
         if (!active) return
-        // Send initial open frame
-        ws.send(
-          JSON.stringify({
-            type: 'open',
-            token,
-            clientID,
-            ptyID,
-            directory,
-            cursor: cursorRef.current,
-          })
-        )
+        if (isPersistent) {
+          ws.send(
+            JSON.stringify({
+              type: 'open',
+              token,
+              clientID,
+              sessionID: persistentSessionID,
+              ptyID,
+              cursor: cursorRef.current,
+            })
+          )
+        } else {
+          ws.send(
+            JSON.stringify({
+              type: 'open',
+              token,
+              clientID,
+              ptyID,
+              directory,
+              cursor: cursorRef.current,
+            })
+          )
+        }
       }
 
       ws.onmessage = (event) => {
@@ -169,7 +190,6 @@ const PtyTerminalView = memo(function PtyTerminalView({
             setConnected(true)
             reconnectAttemptRef.current = 0
             setUiError('')
-            // Send resize frame now that we are ready
             if (xtermInstance.current && ws.readyState === WebSocket.OPEN) {
               ws.send(
                 JSON.stringify({
@@ -186,6 +206,13 @@ const PtyTerminalView = memo(function PtyTerminalView({
             xtermInstance.current?.write(msg.data)
           } else if (msg.type === 'cursor' && typeof msg.cursor === 'number') {
             cursorRef.current = msg.cursor
+          } else if (msg.type === 'reset' && typeof msg.cursor === 'number') {
+            cursorRef.current = msg.cursor
+            xtermInstance.current?.reset()
+            xtermInstance.current?.write(`\r\n\x1b[33m[Terminal stream reset to cursor ${msg.cursor}]\x1b[0m\r\n`)
+          } else if (msg.type === 'role' && (msg.role === 'controller' || msg.role === 'observer')) {
+            roleRef.current = msg.role
+            setRole(msg.role)
           } else if (msg.type === 'exit') {
             exitedRef.current = true
             setProcessExited(true)
@@ -203,13 +230,11 @@ const PtyTerminalView = memo(function PtyTerminalView({
         setConnected(false)
         readyRef.current = false
 
-        // Do not reconnect on auth rejection (e.g. close code 4001/4003 or similar)
         if (e.code === 4401 || e.code === 1008) {
           setUiError(e.code === 4401 ? 'Sign in again to use this terminal.' : 'Terminal request was rejected.')
           return
         }
 
-        // Capped backoff reconnect (max ~30s)
         const attempt = reconnectAttemptRef.current
         const delay = Math.min(1000 * Math.pow(1.5, attempt), 30000)
         reconnectAttemptRef.current = attempt + 1
@@ -237,11 +262,16 @@ const PtyTerminalView = memo(function PtyTerminalView({
         wsRef.current = null
       }
     }
-  }, [ptyID, token, clientID, directory, onExit, exited])
+  }, [ptyID, token, clientID, directory, isPersistent, persistentSessionID, onExit, exited])
 
   return (
     <div className="osb-term-body" style={{ position: 'relative', width: '100%', height: '100%' }}>
       {uiError && <Notice tone="error">{uiError}</Notice>}
+      {role === 'observer' && (
+        <div className="osb-term-banner observer" role="status">
+          Observer mode (Read-only)
+        </div>
+      )}
       {processExited || exited ? <div className="osb-term-banner" role="status">Process exited</div> : null}
       {!connected && !processExited && !exited && !uiError && (
         <div className="osb-term-banner disconnected">
@@ -258,29 +288,40 @@ export function TerminalPanel({
   token,
   clientID,
   directory,
+  persistentSessionID,
   rpc,
   onClose,
 }: TerminalPanelProps) {
+  const [mode, setMode] = useState<'standard' | 'persistent'>('standard')
   const [terminals, setTerminals] = useState<PtyInfo[]>([])
   const [activePtyId, setActivePtyId] = useState<string>('')
   const [loading, setLoading] = useState<boolean>(true)
   const [error, setError] = useState<string>('')
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const fetchingRef = useRef(false)
+
   const handleExit = useCallback((code?: number) => {
     setTerminals((current) => current.map((item) => item.id === activePtyId ?
       { ...item, status: 'exited', exitCode: code } : item))
   }, [activePtyId])
 
-  // Validate and fetch list of PTYs via api.request path '/api/pty'
+  // Fetch terminals list depending on mode
   const fetchTerminals = useCallback(async () => {
     if (fetchingRef.current) return
     fetchingRef.current = true
+    setLoading(true)
     try {
+      let path = '/api/pty'
+      let query: Record<string, string> = { 'location[directory]': directory }
+      if (mode === 'persistent' && persistentSessionID) {
+        path = `/api/experimental/session/${encodeURIComponent(persistentSessionID)}/terminal`
+        query = { 'location[directory]': directory }
+      }
+
       const res = await rpc<{ status: number; data?: { data?: unknown }; text?: string }>('api.request', {
         method: 'GET',
-        path: '/api/pty',
-        query: { 'location[directory]': directory },
+        path,
+        query,
       })
       if (!res || (res.status < 200 || res.status >= 300)) {
         throw new Error(res?.text || `Failed to list terminals (status ${res?.status || 500})`)
@@ -296,22 +337,31 @@ export function TerminalPanel({
       fetchingRef.current = false
       setLoading(false)
     }
-  }, [rpc, directory])
+  }, [rpc, directory, mode, persistentSessionID])
 
   useEffect(() => {
     void fetchTerminals()
   }, [fetchTerminals])
 
-  // Create a new terminal via POST /api/pty
+  // Create a new terminal
   const handleCreateTerminal = async () => {
     try {
       setLoading(true)
       setError('')
+      let path = '/api/pty'
+      let query: Record<string, string> = { 'location[directory]': directory }
+      let body: unknown = { cwd: directory }
+
+      if (mode === 'persistent' && persistentSessionID) {
+        path = `/api/experimental/session/${encodeURIComponent(persistentSessionID)}/terminal`
+        body = { args: [], title: 'Terminal', env: {}, cwd: directory }
+      }
+
       const res = await rpc<{ status: number; data?: { data?: unknown }; text?: string }>('api.request', {
         method: 'POST',
-        path: '/api/pty',
-        query: { 'location[directory]': directory },
-        body: { cwd: directory },
+        path,
+        query,
+        body,
       })
       if (!res || (res.status < 200 || res.status >= 300)) {
         throw new Error(res?.text || `Failed to create terminal (status ${res?.status || 500})`)
@@ -327,25 +377,30 @@ export function TerminalPanel({
     }
   }
 
-  // Delete / stop terminal via DELETE /api/pty/{id}
+  // Delete / stop terminal
   const handleDeleteTerminal = async (id: string, e?: React.MouseEvent) => {
     e?.stopPropagation()
+    setLoading(true)
     try {
       setError('')
+      let path = `/api/pty/${encodeURIComponent(id)}`
+      if (mode === 'persistent' && persistentSessionID) {
+        path = `/api/experimental/persistent-pty/${encodeURIComponent(id)}`
+      }
       const res = await rpc<{ status: number; data?: { data?: unknown }; text?: string }>('api.request', {
         method: 'DELETE',
-        path: `/api/pty/${encodeURIComponent(id)}`,
+        path,
         query: { 'location[directory]': directory },
       })
-      if (!res || res.status !== 204) {
-        throw new Error(res?.text || `Failed to delete terminal (status ${res.status})`)
+      if (!res || (res.status !== 204 && res.status !== 200)) {
+        throw new Error(res?.text || `Failed to delete terminal (status ${res?.status ?? 500})`)
       }
       setTerminals((current) => current.filter((item) => item.id !== id))
       setActivePtyId((current) => current === id ? terminals.find((item) => item.id !== id)?.id ?? '' : current)
       setConfirmDeleteId(null)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
-    }
+    } finally { setLoading(false) }
   }
 
   const activeTerm = terminals.find((t) => t.id === activePtyId)
@@ -355,11 +410,34 @@ export function TerminalPanel({
       {/* Header bar */}
       <div className="osb-term-header">
         <div className="osb-term-tabs" role="group" aria-label="Open terminals">
+          {persistentSessionID && (
+            <div className="osb-term-mode-switch" role="group" aria-label="Terminal type">
+              <button
+                type="button"
+                className={`osb-term-mode-btn ${mode === 'standard' ? 'active' : ''}`}
+                disabled={loading}
+                aria-pressed={mode === 'standard'}
+                onClick={() => { if (mode !== 'standard') { setLoading(true); setTerminals([]); setActivePtyId(''); setConfirmDeleteId(null); setMode('standard') } }}
+              >
+                Standard
+              </button>
+              <button
+                type="button"
+                className={`osb-term-mode-btn ${mode === 'persistent' ? 'active' : ''}`}
+                disabled={loading}
+                aria-pressed={mode === 'persistent'}
+                onClick={() => { if (mode !== 'persistent') { setLoading(true); setTerminals([]); setActivePtyId(''); setConfirmDeleteId(null); setMode('persistent') } }}
+              >
+                Persistent
+              </button>
+            </div>
+          )}
+
           <button
             type="button"
             className="osb-term-tab"
             onClick={handleCreateTerminal}
-            disabled={loading}
+            disabled={loading || (mode === 'persistent' && !persistentSessionID)}
             title="New terminal session"
           >
             <LuPlus size={14} />
@@ -385,7 +463,7 @@ export function TerminalPanel({
                   <button
                     type="button"
                     className="osb-term-tab-close text-red-400"
-                    title="Confirm stop" aria-label="Confirm stop"
+                    title="Confirm stop" aria-label="Confirm stop" disabled={loading}
                     onClick={(e) => handleDeleteTerminal(term.id, e)}
                   >
                     <LuCheck size={12} />
@@ -394,7 +472,7 @@ export function TerminalPanel({
                   <button
                     type="button"
                     className="osb-term-tab-close"
-                    title="Stop or remove terminal" aria-label="Stop or remove terminal"
+                    title="Stop or remove terminal" aria-label="Stop or remove terminal" disabled={loading}
                     onClick={(e) => {
                       e.stopPropagation()
                       setConfirmDeleteId(term.id)
@@ -414,7 +492,7 @@ export function TerminalPanel({
             variant="ghost"
             icon={<LuRefreshCw size={12} />}
             onClick={() => void fetchTerminals()}
-            title="Refresh terminals list"
+            title="Refresh terminals list" disabled={loading}
           >
             Refresh
           </Btn>
@@ -423,7 +501,7 @@ export function TerminalPanel({
             variant="ghost"
             icon={<LuX size={14} />}
             onClick={onClose}
-            title="Close terminal panel (preserves OS process)"
+            title="Close terminal panel"
           >
             Close
           </Btn>
@@ -438,15 +516,17 @@ export function TerminalPanel({
         {!activePtyId ? (
           <div className="osb-term-empty">
             <LuTerminal size={32} className="osb-muted" />
-            <p>No active terminal selected. Click <strong>New Terminal</strong> above to open a shell session.</p>
+            <p>No active terminal selected. Click <strong>New Terminal</strong> above to open a shell session ({mode}).</p>
           </div>
         ) : (
           <PtyTerminalView
-            key={activePtyId}
+            key={`${mode}-${activePtyId}`}
             ptyID={activePtyId}
             token={token}
             clientID={clientID}
             directory={directory}
+            isPersistent={mode === 'persistent'}
+            persistentSessionID={persistentSessionID}
             exited={activeTerm?.status === 'exited'}
             onExit={handleExit}
           />

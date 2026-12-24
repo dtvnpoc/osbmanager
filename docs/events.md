@@ -150,9 +150,11 @@ The browser authenticates `/ws/ui/pty` in its first frame. The manager creates a
 | `GET /api/event` | Filtered status and per-session events via the existing control/events channels. Not a raw all-location feed. |
 | `GET /api/experimental/session/{sessionID}/log` | **Session menu > Session log** (plugin 0.2.102+). Reads available durable history then follows new events. Reconnect uses `after` (exclusive). |
 | `GET /api/pty/{ptyID}/connect` | Interactive terminal in chat (plugin 0.2.101+). |
-| `GET /api/experimental/persistent-pty/{ptyID}/connect` | Not relayed. |
+| `GET /api/experimental/persistent-pty/{ptyID}/connect` | **Terminal > Persistent** in a chat session (plugin 0.2.103+). Requires the upstream persistent terminal service. |
 | `GET /api/experimental/browser/tunnel` | Not relayed. |
 
 The log uses `/ws/ui/session-log` and `/ws/client/session-log` with the same authentication and one-use ticket binding as PTY. The browser holds at most 200 displayed events. The request is read-only and always targets the enrolled client's own OpenCode service; no arbitrary URL is accepted. `POST /api/experimental/mcp/{server}/connect` is a normal HTTP action, not a live endpoint.
 
 OpenCode retains the event rows only when its host enables `events: { persist: true }`. The standard OpenCode 2.6.7 `serve` process tested without persistence emits the sync marker but does not return event rows. OSB Manager does not enable persistence or synthesize missing history.
+
+Persistent terminals are scoped to one chat session and use `/ws/ui/persistent-pty` and `/ws/client/persistent-pty`. Reconnect uses OpenCode's byte offset. If another attachment already controls the terminal, OSB observes it without taking over. The dedicated terminal service retains the process when the browser closes its panel.

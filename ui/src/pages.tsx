@@ -29,7 +29,7 @@ function isLocalUrl(url: string) {
 export function ConnectGuide({ publicUrl }: { publicUrl: string }) {
   const [copied, setCopied] = useState(false)
   const url = publicUrl.trim().replace(/\/+$/, '')
-  const command = `npx --yes --package=https://github.com/dtvnpoc/osbplugin/releases/download/v0.2.102/thedtvn-osb-setup-0.2.102.tgz -- osb-setup --host ${url || '<publicUrl>'} --sync`
+  const command = `npx --yes --package=https://github.com/dtvnpoc/osbplugin/releases/download/v0.2.103/thedtvn-osb-setup-0.2.103.tgz -- osb-setup --host ${url || '<publicUrl>'} --sync`
   const insecure = url !== '' && !url.toLowerCase().startsWith('https://') && !isLocalUrl(url)
   const local = url !== '' && isLocalUrl(url)
 

@@ -132,7 +132,10 @@ function shouldHideOrRestrict(path: string, op: OpenApiOperation): { hidden: boo
   if (/^\/api\/pty\/[^/]+\/connect$/.test(p)) {
     return { hidden: false, restricted: true, reason: 'Open Terminal in the chat header' }
   }
-  if (/^\/api\/experimental\/persistent-pty\/[^/]+\/connect$/.test(p) || p === '/api/experimental/browser/tunnel') {
+  if (/^\/api\/experimental\/persistent-pty\/[^/]+\/connect$/.test(p)) {
+    return { hidden: false, restricted: true, reason: 'Open Terminal ? Persistent in a chat session' }
+  }
+  if (p === '/api/experimental/browser/tunnel') {
     return { hidden: false, restricted: true, reason: 'This WebSocket endpoint is not relayed' }
   }
   if (p === '/api/event') {

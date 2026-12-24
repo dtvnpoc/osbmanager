@@ -772,7 +772,13 @@ const NOT_AVAILABLE: RpcReply = {
   error: 'Not available in OSB Manager',
 }
 
-function rpc(rpcID: string, method: string, input: unknown, timeoutSeconds?: number) {
+function rpc(
+  rpcID: string,
+  method: string,
+  input: unknown,
+  timeoutSeconds?: number,
+  directory?: string,
+) {
   return new Promise<RpcReply>((resolve) => {
     const id = ++rpcCounter
     const timeoutMs = Math.min(30, Math.max(1, timeoutSeconds ?? 30)) * 1000 + 2000
@@ -786,7 +792,7 @@ function rpc(rpcID: string, method: string, input: unknown, timeoutSeconds?: num
       nativeClearTimeout(timer)
       resolve(reply)
     })
-    post({ type: 'rpc', id, rpcID, method, input })
+    post({ type: 'rpc', id, rpcID, method, input, ...(directory ? { directory } : {}) })
   })
 }
 
@@ -855,14 +861,22 @@ function makeServices(): Record<string, unknown> {
       rpcId: string,
       method: string,
       input?: unknown,
-      options?: { timeout?: number },
+      options?: { timeout?: number; directory?: string },
     ): Promise<RpcReply> {
       if (!canRpc) {
         warnOnce('rpc-cap', 'Server.RpcAsync needs the "server-rpc" capability in plugin.toml')
         return { ...NOT_AVAILABLE, error: 'The plugin does not declare the server-rpc capability' }
       }
       if (!state.connected) return { ok: false, status: 0, text: '', error: 'Client is offline' }
-      return rpc(String(rpcId), String(method), input, options?.timeout)
+      // Run in the folder the plugin asked for (its route scope); otherwise
+      // the routed session's folder, so plugin data follows what is on screen.
+      const directory =
+        typeof options?.directory === 'string' && options.directory
+          ? options.directory
+          : (state.sessions.find((s) => s.id === state.route.sessionId)?.directory ??
+            state.route.directory ??
+            undefined)
+      return rpc(String(rpcId), String(method), input, options?.timeout, directory || undefined)
     },
     Connected: serverConnected,
   }

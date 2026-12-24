@@ -1,5 +1,10 @@
 import type { Catalog, CatalogModel, ModelRef, Project, Session } from './types'
 
+export function atLeast(version: string | null | undefined, minimum: string) {
+  if (!version) return false
+  return version.localeCompare(minimum, undefined, { numeric: true }) >= 0
+}
+
 export function shortId(id: string) {
   return id.length > 8 ? id.slice(0, 8) : id
 }

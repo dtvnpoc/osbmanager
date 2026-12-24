@@ -1,6 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { atLeast } from './format'
 import { errorMessage, HttpError, request, type Method } from './api'
 import { longRpc } from './rpc'
+import { live, type LiveEvent, type StatusEntry } from './live'
+import { useLive, useLiveSession } from './useLive'
+import {
+  applyDraftEvents,
+  isDraftEvent,
+  markDraftsDone,
+  mergeDrafts,
+  rebaseDrafts,
+  type Drafts,
+} from './drafts'
+import type { PromptExtra } from './types'
 import type { PluginBundle } from './plugins/host'
 import { PluginHost, type PluginApi, type PluginListEntry } from './plugins/PluginHost'
 import type { HostState, RpcReply } from './plugins/protocol'
@@ -47,6 +59,17 @@ function normalizeMessages(messages: Message[]): Message[] {
   return messages.map((message) => ({ ...message, text: message.text ?? '' }))
 }
 
+/** Seconds or milliseconds to milliseconds. */
+const toMs = (stamp: number) => (stamp < 1e12 ? stamp * 1000 : stamp)
+
+/** Slow safety net while live updates are not available. */
+const FALLBACK_MS = 30_000
+/** While a reply is running on a client without live events, poll faster so it still moves. */
+const FALLBACK_RUNNING_MS = 4_000
+
+type DetailParts = { messages?: boolean; info?: boolean; permissions?: boolean; forms?: boolean }
+const ALL_PARTS: DetailParts = { messages: true, info: true, permissions: true, forms: true }
+
 export default function App() {
   const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) ?? '')
   const [setupRequired, setSetupRequired] = useState<boolean | null>(null)
@@ -68,6 +91,18 @@ export default function App() {
   const loadedPages = useRef<Session[]>([])
   const searchGeneration = useRef(0)
   const [messages, setMessages] = useState<Message[]>([])
+  const [drafts, setDraftState] = useState<Drafts>([])
+  const draftsRef = useRef<Drafts>([])
+  /** Drafts change from socket callbacks too, so the latest value lives in a ref. */
+  const setDrafts = useCallback((next: Drafts | ((current: Drafts) => Drafts)) => {
+    const value = typeof next === 'function' ? next(draftsRef.current) : next
+    if (value === draftsRef.current) return
+    draftsRef.current = value
+    setDraftState(value)
+  }, [])
+  const lastFallback = useRef(0)
+  /** Bumped by live inbox/MCP events so the session page reloads those lists. */
+  const [liveTick, setLiveTick] = useState(0)
   const [permissions, setPermissions] = useState<Permission[]>([])
   const [forms, setForms] = useState<PendingForm[]>([])
   const [catalog, setCatalog] = useState<Catalog | null>(null)
@@ -86,14 +121,30 @@ export default function App() {
   const sessionRef = useRef(selectedSession)
   const actionRef = useRef(false)
 
+  const sessionsRef = useRef<Session[]>([])
+  const messagesRef = useRef<Message[]>([])
+
   tokenRef.current = token
   clientRef.current = selectedClient
   sessionRef.current = selectedSession
+  sessionsRef.current = sessions
+  messagesRef.current = messages
 
   const approvalCode = new URLSearchParams(window.location.search).get('user_code') ?? ''
+  const devicesRef = useRef(0)
+  devicesRef.current = devices.length
   const selectedOnline = clients.some((client) => client.id === selectedClient && client.online)
   const version = clients.find((c) => c.id === selectedClient)?.plugin_version
+  const versionRef = useRef(version)
+  versionRef.current = version
   const extended = !!version && version.localeCompare('0.2.3', undefined, { numeric: true }) >= 0
+  const liveSnap = useLive()
+  const liveUp = liveSnap.connection === 'live'
+  // Clients older than 0.2.8 send no status feed or events: keep polling them.
+  const liveCapable = liveUp && atLeast(version, '0.2.8')
+  const liveCapableRef = useRef(liveCapable)
+  liveCapableRef.current = liveCapable
+  const clientStatus = liveSnap.status.get(selectedClient)
   const directory = projects.find((p) => p.id === navigation.projectId)?.directory
   const searchKey = JSON.stringify({
     ...(sessionQuery.trim() ? { query: sessionQuery.trim() } : {}),
@@ -239,12 +290,46 @@ export default function App() {
     }
 
     void load()
-    const timer = window.setInterval(poll, 5_000)
+    // "clients" frames (enroll, online/offline, revoke) and every reconnect refetch the list.
+    let debounce: number | undefined
+    const soon = () => {
+      window.clearTimeout(debounce)
+      debounce = window.setTimeout(poll, 400)
+    }
+    const offClients = live.onClients(soon)
+    const onFocus = () => {
+      if (document.visibilityState === 'visible') soon()
+    }
+    document.addEventListener('visibilitychange', onFocus)
+    // Fallback only: while the live socket is down, or while device approvals may be waiting.
+    const timer = window.setInterval(() => {
+      if (live.getSnapshot().connection !== 'live' || devicesRef.current > 0 || approvalCode) poll()
+    }, FALLBACK_MS)
     return () => {
       active = false
       window.clearInterval(timer)
+      window.clearTimeout(debounce)
+      offClients()
+      document.removeEventListener('visibilitychange', onFocus)
     }
-  }, [handleError, refresh, token])
+  }, [handleError, refresh, token, approvalCode])
+
+  // One live socket per tab while signed in.
+  useEffect(() => {
+    if (!token) {
+      live.stop()
+      return
+    }
+    live.start(token)
+  }, [token])
+
+  // The token was refused by the live socket: same as a lost login.
+  useEffect(() => {
+    if (liveSnap.connection === 'unauthorized' && token) {
+      setError('Your sign-in expired. Sign in again.')
+      clearSession()
+    }
+  }, [liveSnap.connection, token, clearSession])
 
   useEffect(() => {
     if (!token || !selectedClient || !selectedOnline) return
@@ -293,12 +378,47 @@ export default function App() {
       }
     }
     const initial = window.setTimeout(load, 250)
-    const timer = window.setInterval(load, 4000)
+    // Refetch only when the status feed shows something the list does not have
+    // (new session, renamed, deleted). Busy/needs-you badges come from the feed itself.
+    let debounce: number | undefined
+    const soon = (delay = 800) => {
+      window.clearTimeout(debounce)
+      debounce = window.setTimeout(load, delay)
+    }
+    const offStatus = live.onStatus((client, entries, removed) => {
+      if (client !== selectedClient) return
+      const known = new Map(sessionsRef.current.map((s) => [s.id, s]))
+      const stale =
+        removed.some((id) => known.has(id)) ||
+        entries.some((entry) => {
+          const listed = known.get(entry.id)
+          if (!listed) return true
+          if (entry.title !== undefined && entry.title !== listed.title) return true
+          return entry.updated && listed.updated ? toMs(entry.updated) - toMs(listed.updated) > 60_000 : false
+        })
+      if (stale) soon()
+    })
+    const offClients = live.onClients(() => soon(1_200))
+    let last = Date.now()
+    const timer = window.setInterval(() => {
+      // Fallback only. Clients without live updates (< 0.2.8) refresh faster while a
+      // reply runs; otherwise (socket down) once every 30 s.
+      if (liveCapableRef.current) return
+      const legacy = !atLeast(versionRef.current, '0.2.8')
+      const running = sessionsRef.current.some((s) => s.busy)
+      if ((legacy && running) || Date.now() - last >= FALLBACK_MS) {
+        last = Date.now()
+        void load()
+      }
+    }, FALLBACK_RUNNING_MS)
     return () => {
       active = false
       ++searchGeneration.current
       window.clearTimeout(initial)
+      window.clearTimeout(debounce)
       window.clearInterval(timer)
+      offStatus()
+      offClients()
     }
   }, [handleError, rpc, selectedClient, selectedOnline, token, extended, searchKey])
 
@@ -330,51 +450,225 @@ export default function App() {
     }
   }
 
-  useEffect(() => {
-    if (!token || !selectedClient || !selectedSession || !selectedOnline) {
-      return
-    }
+  /*
+   * The open session. One snapshot when it opens (and after a gap or reconnect), then
+   * live events. Parts are fetched separately so a permission prompt does not reload
+   * the whole transcript. Requests for the same part never overlap; a request made
+   * while one runs is queued once.
+   */
+  const detail = useRef<{
+    running: boolean
+    queued: DetailParts
+    full: boolean
+    timer: number | undefined
+    wanted: DetailParts
+  }>({ running: false, queued: {}, full: false, timer: undefined, wanted: {} })
 
-    let active = true
-    let running = false
-
-    const load = async () => {
-      if (running) {
+  const loadDetail = useCallback(
+    async (parts: DetailParts, full = false) => {
+      const state = detail.current
+      if (state.running) {
+        state.queued = { ...state.queued, ...parts }
+        state.full = state.full || full
         return
       }
-      running = true
+      const requestToken = tokenRef.current
+      const clientId = clientRef.current
+      const sessionID = sessionRef.current
+      if (!requestToken || !clientId || !sessionID) return
+      state.running = true
       try {
-        const params = { sessionID: selectedSession }
+        const params = { sessionID }
         const [nextMessages, nextPermissions, nextForms, nextInfo] = await Promise.all([
-          rpc<Message[]>(selectedClient, 'sessions.messages', params),
-          rpc<Permission[]>(selectedClient, 'permissions.list', params),
-          rpc<PendingForm[]>(selectedClient, 'forms.list', params),
-          rpc<SessionInfo>(selectedClient, 'sessions.get', params),
+          parts.messages ? rpc<Message[]>(clientId, 'sessions.messages', params) : null,
+          parts.permissions ? rpc<Permission[]>(clientId, 'permissions.list', params) : null,
+          parts.forms ? rpc<PendingForm[]>(clientId, 'forms.list', params) : null,
+          parts.info ? rpc<SessionInfo>(clientId, 'sessions.get', params) : null,
         ])
-        const stillSelected =
-          clientRef.current === selectedClient && sessionRef.current === selectedSession
-        if (active && stillSelected && tokenRef.current === token) {
-          setMessages(normalizeMessages(nextMessages))
-          setPermissions(nextPermissions)
-          setForms(nextForms)
-          setSessionInfo(nextInfo)
+        const stillOpen =
+          tokenRef.current === requestToken &&
+          clientRef.current === clientId &&
+          sessionRef.current === sessionID
+        if (stillOpen) {
+          if (nextMessages) {
+            const canonical = normalizeMessages(nextMessages)
+            setMessages(canonical)
+            setDrafts((current) => rebaseDrafts(current, canonical, full))
+          }
+          if (nextPermissions) setPermissions(nextPermissions)
+          if (nextForms) setForms(nextForms)
+          if (nextInfo) setSessionInfo(nextInfo)
         }
       } catch (caught) {
-        if (active) {
-          handleError(caught, token)
-        }
+        handleError(caught, requestToken)
       } finally {
-        running = false
+        state.running = false
+        const queued = state.queued
+        const queuedFull = state.full
+        state.queued = {}
+        state.full = false
+        if (Object.values(queued).some(Boolean)) void loadDetail(queued, queuedFull)
       }
-    }
+    },
+    [handleError, rpc, setDrafts],
+  )
 
-    void load()
-    const timer = window.setInterval(load, 2_000)
+  /** Debounced: several events in a row cause one refetch. */
+  const scheduleDetail = useCallback(
+    (parts: DetailParts, delay = 300) => {
+      const state = detail.current
+      state.wanted = { ...state.wanted, ...parts }
+      window.clearTimeout(state.timer)
+      state.timer = window.setTimeout(() => {
+        const wanted = state.wanted
+        state.wanted = {}
+        void loadDetail(wanted)
+      }, delay)
+    },
+    [loadDetail],
+  )
+
+  // Opening a session: one snapshot. Fallback polling only without live updates.
+  useEffect(() => {
+    if (!token || !selectedClient || !selectedSession || !selectedOnline) return
+    setDrafts([])
+    void loadDetail(ALL_PARTS, true)
+    // The client opens its events socket a moment after the first watch; anything said
+    // in between is only in the next snapshot.
+    const settle = window.setTimeout(() => {
+      if (liveCapableRef.current) void loadDetail({ messages: true })
+    }, 1_500)
+    lastFallback.current = Date.now()
+    const timer = window.setInterval(() => {
+      if (liveCapableRef.current) return
+      const last = messagesRef.current[messagesRef.current.length - 1]
+      const running =
+        messagesRef.current.some((m) => m.pending) || last?.role === 'user'
+      // Clients without live events (< 0.2.8) keep the transcript moving while a reply
+      // runs; otherwise (socket down) once every 30 s.
+      const legacy = !atLeast(versionRef.current, '0.2.8')
+      if ((legacy && running) || Date.now() - lastFallback.current >= FALLBACK_MS) {
+        lastFallback.current = Date.now()
+        void loadDetail(ALL_PARTS)
+      }
+    }, FALLBACK_RUNNING_MS)
     return () => {
-      active = false
       window.clearInterval(timer)
+      window.clearTimeout(settle)
+      window.clearTimeout(detail.current.timer)
+      detail.current.wanted = {}
     }
-  }, [handleError, rpc, selectedClient, selectedOnline, selectedSession, token])
+  }, [loadDetail, selectedClient, selectedOnline, selectedSession, token, setDrafts])
+
+  // Live events for the open session.
+  useLiveSession(
+    selectedClient,
+    selectedSession,
+    !!token && selectedOnline && atLeast(version, '0.2.8'),
+    {
+      onGap: () => {
+        setDrafts([])
+        void loadDetail(ALL_PARTS, true)
+      },
+      onEvents: (events: LiveEvent[]) => {
+        const streaming = events.filter(isDraftEvent)
+        if (streaming.length) {
+          // A pending message with no content yet can take deltas from the start.
+          const known = new Set(
+            messagesRef.current
+              .filter((m) => m.text || m.reasoning || m.tools?.length)
+              .map((m) => m.id),
+          )
+          const result = applyDraftEvents(draftsRef.current, streaming, known)
+          setDrafts(result.drafts)
+          if (result.resync) scheduleDetail({ messages: true }, 150)
+        }
+        for (const event of events) {
+          const type = event.type
+          if (
+            type === 'session.execution.succeeded' ||
+            type === 'session.execution.failed' ||
+            type === 'session.execution.interrupted'
+          ) {
+            setDrafts(markDraftsDone)
+            scheduleDetail({ messages: true, info: true })
+          } else if (type === 'session.execution.started') {
+            scheduleDetail({ messages: true, info: true })
+          } else if (type === 'session.step.ended') {
+            scheduleDetail({ messages: true, info: true })
+          } else if (type === 'session.tool.success' || type === 'session.tool.failed') {
+            // Tool output from the snapshot is complete; keep it in sync without waiting for the end.
+            scheduleDetail({ messages: true }, 1_200)
+          } else if (type.startsWith('permission.')) {
+            void loadDetail({ permissions: true })
+          } else if (type.startsWith('form.')) {
+            void loadDetail({ forms: true })
+          } else if (
+            type.startsWith('session.inbox.') ||
+            type === 'mcp.status.changed'
+          ) {
+            setLiveTick((tick) => tick + 1)
+          } else if (
+            type === 'session.created' ||
+            type === 'session.renamed' ||
+            type === 'session.updated' ||
+            type === 'session.revert.staged' ||
+            type === 'session.revert.cleared' ||
+            type === 'session.revert.committed' ||
+            type === 'session.compacted' ||
+            (type.startsWith('message.') && !streaming.length)
+          ) {
+            scheduleDetail({ messages: true, info: true }, 400)
+          }
+        }
+      },
+    },
+  )
+
+  // The status feed knows about new permission/form requests even without events.
+  const pendingKey = (() => {
+    const entry = clientStatus?.get(selectedSession)
+    return entry ? `${entry.pending.permissions}/${entry.pending.forms}` : ''
+  })()
+  useEffect(() => {
+    if (!pendingKey || !liveCapableRef.current) return
+    void loadDetail({ permissions: true, forms: true })
+  }, [pendingKey, loadDetail])
+
+  // Busy -> idle in the status feed also ends the reply (covers missed execution events).
+  const liveState = clientStatus?.get(selectedSession)?.state
+  const previousState = useRef(liveState)
+  useEffect(() => {
+    const before = previousState.current
+    previousState.current = liveState
+    if (before === 'busy' && liveState && liveState !== 'busy') {
+      setDrafts(markDraftsDone)
+      scheduleDetail({ messages: true, info: true })
+    }
+  }, [liveState, scheduleDetail, setDrafts])
+
+  /** Canonical messages plus the live drafts at the end. */
+  const shownMessages = useMemo(() => mergeDrafts(messages, drafts), [messages, drafts])
+
+  /** Session list with live busy state from the status feed. */
+  const liveSessions = useMemo(() => {
+    if (!clientStatus || !liveCapable) return sessions
+    let changed = false
+    const next = sessions.map((session) => {
+      const entry = clientStatus.get(session.id)
+      const busy = entry ? entry.state === 'busy' : false
+      if (!!session.busy === busy) return session
+      changed = true
+      return { ...session, busy }
+    })
+    return changed ? next : sessions
+  }, [sessions, clientStatus, liveCapable])
+
+  const sessionStatus = useMemo(() => {
+    const map: Record<string, StatusEntry> = {}
+    if (clientStatus && liveCapable) for (const [id, entry] of clientStatus) map[id] = entry
+    return map
+  }, [clientStatus, liveCapable])
 
   // The catalog (agents, models, commands, MCP) is read once per client and again after /reload.
   useEffect(() => {
@@ -446,6 +740,7 @@ export default function App() {
     setProjects([])
     setSessions([])
     setMessages([])
+    setDrafts([])
     setPermissions([])
     setForms([])
     setCatalog(null)
@@ -453,9 +748,11 @@ export default function App() {
   }
 
   function selectSession(id: string) {
+    if (id === sessionRef.current) return
     sessionRef.current = id
     setSelectedSession(id)
     setMessages([])
+    setDrafts([])
     setPermissions([])
     setForms([])
     setSessionInfo(null)
@@ -495,32 +792,7 @@ export default function App() {
 
   /** Refreshes the open session right after an action instead of waiting for the next poll. */
   async function refreshSession() {
-    const requestToken = tokenRef.current
-    const clientId = clientRef.current
-    const sessionID = sessionRef.current
-    if (!clientId || !sessionID) {
-      return
-    }
-
-    try {
-      const params = { sessionID }
-      const [nextMessages, nextInfo, nextForms] = await Promise.all([
-        rpc<Message[]>(clientId, 'sessions.messages', params),
-        rpc<SessionInfo>(clientId, 'sessions.get', params),
-        rpc<PendingForm[]>(clientId, 'forms.list', params),
-      ])
-      const stillOpen =
-        tokenRef.current === requestToken &&
-        clientRef.current === clientId &&
-        sessionRef.current === sessionID
-      if (stillOpen) {
-        setMessages(normalizeMessages(nextMessages))
-        setSessionInfo(nextInfo)
-        setForms(nextForms)
-      }
-    } catch (caught) {
-      handleError(caught, requestToken)
-    }
+    await loadDetail({ messages: true, info: true, forms: true })
   }
 
   async function refreshSessionList() {
@@ -542,6 +814,21 @@ export default function App() {
       handleError(caught, requestToken)
     }
   }
+
+  /** RPC on the selected client, for panels that load their own data (changes, files). */
+  const clientRpc = useCallback(
+    async <T,>(method: string, params: Record<string, unknown> = {}) => {
+      const clientId = clientRef.current
+      if (!clientId) throw new Error('No client selected')
+      try {
+        return await rpc<T>(clientId, method, params)
+      } catch (caught) {
+        if (caught instanceof HttpError && caught.status === 401) handleError(caught, tokenRef.current)
+        throw caught
+      }
+    },
+    [rpc, handleError],
+  )
 
   async function abortSession() {
     const clientId = clientRef.current
@@ -575,9 +862,15 @@ export default function App() {
         return Array.isArray(result) ? (result as PluginListEntry[]) : []
       },
       gui: async (id: string) => (await pluginRpc('plugins.gui', { id })) as PluginBundle,
-      rpc: async (rpcID: string, method: string, input: unknown): Promise<RpcReply> => {
+      rpc: async (
+        rpcID: string,
+        method: string,
+        input: unknown,
+        directory?: string,
+      ): Promise<RpcReply> => {
         try {
           const params: Record<string, unknown> = { rpcID, method }
+          if (directory && atLeast(versionRef.current, '0.2.8')) params.directory = directory
           if (input !== undefined) {
             params.input = input
           }
@@ -714,8 +1007,58 @@ export default function App() {
         settings={settings}
         devices={devices}
         projects={projects}
-        sessions={sessions}
-        messages={messages}
+        sessions={liveSessions}
+        messages={shownMessages}
+        sessionStatus={sessionStatus}
+        liveConnection={liveSnap.connection}
+        liveCapable={liveCapable}
+        liveTick={liveTick}
+        clientRpc={clientRpc}
+        onShell={async (command: string) => {
+          const ok = await sessionCall('sessions.shell', { command }, { long: true })
+          if (ok) void refreshSession()
+          return ok
+        }}
+        onRevert={async (messageID: string) => {
+          const ok = await sessionCall('sessions.revert.stage', { messageID })
+          if (ok) {
+            setNotice('Reverted. Commit to keep it, or undo.')
+            void refreshSession()
+          }
+          return ok
+        }}
+        onRevertCommit={async () => {
+          const ok = await sessionCall('sessions.revert.commit')
+          if (ok) {
+            setNotice('Revert committed')
+            void refreshSession()
+          }
+          return ok
+        }}
+        onRevertClear={async () => {
+          const ok = await sessionCall('sessions.revert.clear')
+          if (ok) {
+            setNotice('Revert undone')
+            void refreshSession()
+          }
+          return ok
+        }}
+        onFork={async (messageID?: string) => {
+          const clientId = clientRef.current
+          let forked: Session | null = null
+          const ok = await sessionCall<Session>(
+            'sessions.fork',
+            messageID ? { messageID } : {},
+            { onResult: (result) => (forked = result) },
+          )
+          const created = forked as Session | null
+          if (ok && created && clientRef.current === clientId) {
+            setSessions((current) => [created, ...current.filter((s) => s.id !== created.id)])
+            setNotice('Forked into a new session')
+            return created.id
+          }
+          return null
+        }}
         permissions={permissions}
         forms={forms}
         catalog={catalog}
@@ -790,17 +1133,63 @@ export default function App() {
             }
           }, 'Session created')
         }
-        onPrompt={async (text: string, delivery?: Delivery) => {
+        onPrompt={async (text: string, delivery?: Delivery, extra?: PromptExtra) => {
           if (actionRef.current) {
             return false
           }
-          const params = delivery ? { text, delivery } : { text }
+          const params = { text, ...(delivery ? { delivery } : {}), ...(extra ?? {}) }
           const ok = await sessionCall('sessions.prompt', params)
           if (ok) {
             setNotice('Prompt sent')
             void refreshSession()
           }
           return ok
+        }}
+        onFilesFind={async (query: string) => {
+          const clientId = clientRef.current
+          const sessionID = sessionRef.current
+          if (!clientId || !sessionID || !atLeast(version, '0.2.8')) return []
+          try {
+            return await rpc<{ path: string; type: 'file' | 'directory' }[]>(
+              clientId,
+              'files.find',
+              { sessionID, query },
+            )
+          } catch {
+            return []
+          }
+        }}
+        onInboxList={async () => {
+          const clientId = clientRef.current
+          const sessionID = sessionRef.current
+          if (!clientId || !sessionID || !atLeast(version, '0.2.8')) return []
+          try {
+            return await rpc<any[]>(clientId, 'sessions.inbox', { sessionID })
+          } catch {
+            return []
+          }
+        }}
+        onInboxUpdate={async (inboxID: string, delivery: Delivery) => {
+          return sessionCall('sessions.inbox.update', { inboxID, delivery })
+        }}
+        onInboxCancel={async (inboxID: string) => {
+          return sessionCall('sessions.inbox.cancel', { inboxID })
+        }}
+        onMcpList={async () => {
+          const clientId = clientRef.current
+          const sessionID = sessionRef.current
+          if (!clientId || !sessionID || !atLeast(version, '0.2.8')) return []
+          try {
+            return await rpc<any[]>(clientId, 'mcp.list', { sessionID })
+          } catch {
+            return []
+          }
+        }}
+        onMcpConnect={async (name: string) => {
+          return sessionCall('mcp.connect', { name })
+        }}
+        onMcpDisconnect={async (name: string) => {
+          return sessionCall('mcp.disconnect', { name })
         }}
         onCommand={async (name: string, text: string) => {
           const ok = await sessionCall('sessions.command', { name, text }, { long: true })

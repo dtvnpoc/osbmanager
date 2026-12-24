@@ -1,10 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   LuBrain,
   LuCheck,
   LuChevronDown,
   LuChevronRight,
   LuCircleAlert,
+  LuEllipsis,
   LuFilePen,
   LuFileText,
   LuGlobe,
@@ -68,19 +69,25 @@ function InlineText({ value }: { value: string }) {
   )
 }
 
-export function RichText({ text }: { text: string }) {
+export function RichText({ text, caret }: { text: string; caret?: boolean }) {
   const pieces = splitFences(text)
+  const last = pieces.length - 1
+  const mark = <span className="osb-caret" aria-hidden />
 
   return (
     <>
       {pieces.map((piece, index) =>
         piece.kind === 'code' ? (
           <pre key={index} className="osb-codeblock" data-lang={piece.lang || undefined}>
-            <code>{piece.value}</code>
+            <code>
+              {piece.value}
+              {caret && index === last ? mark : null}
+            </code>
           </pre>
         ) : (
           <div key={index} className="osb-prose">
             <InlineText value={piece.value} />
+            {caret && index === last ? mark : null}
           </div>
         ),
       )}
@@ -210,14 +217,93 @@ function ShellBlock({ text }: { text: string }) {
   )
 }
 
-export function MessageView({ message }: { message: Message }) {
+export type MessageAction = {
+  id: string
+  label: string
+  icon?: React.ReactNode
+  hint?: string
+  onSelect: () => void
+}
+
+/** Hover (desktop) or tap (touch) menu on a user message. */
+function MessageActions({ actions }: { actions: MessageAction[] }) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onDown = (event: MouseEvent | TouchEvent) => {
+      if (!ref.current?.contains(event.target as Node)) setOpen(false)
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('touchstart', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('touchstart', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+
+  return (
+    <div className={'osb-msg-actions' + (open ? ' is-open' : '')} ref={ref}>
+      <button
+        type="button"
+        className="osb-msg-more"
+        aria-label="Message actions"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title="Message actions"
+        onClick={() => setOpen((value) => !value)}
+      >
+        <LuEllipsis {...ICON_SMALL} />
+      </button>
+      {open ? (
+        <div className="osb-msg-menu" role="menu">
+          {actions.map((action) => (
+            <button
+              key={action.id}
+              type="button"
+              role="menuitem"
+              className="osb-msg-menu-item"
+              onClick={() => {
+                setOpen(false)
+                action.onSelect()
+              }}
+            >
+              {action.icon}
+              <span className="osb-msg-menu-text">
+                <span>{action.label}</span>
+                {action.hint ? <small>{action.hint}</small> : null}
+              </span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+export function MessageView({
+  message,
+  actions,
+  reverted,
+}: {
+  message: Message
+  actions?: MessageAction[]
+  /** Part of a staged revert: shown faded until it is committed or undone. */
+  reverted?: boolean
+}) {
   const { role } = message
 
   if (role === 'compaction') return <CompactionDivider text={message.text} />
 
   if (role === 'shell') {
     return (
-      <div className="osb-msg osb-msg-bot">
+      <div className={'osb-msg osb-msg-bot' + (reverted ? ' is-reverted' : '')}>
         <ShellBlock text={message.text} />
       </div>
     )
@@ -225,8 +311,11 @@ export function MessageView({ message }: { message: Message }) {
 
   if (role === 'user') {
     return (
-      <div className="osb-msg osb-msg-user">
-        {message.text || <em className="osb-muted">(no text)</em>}
+      <div className={'osb-msg osb-msg-user' + (reverted ? ' is-reverted' : '')}>
+        <div className="osb-msg-user-text">
+          {message.text || <em className="osb-muted">(no text)</em>}
+        </div>
+        {actions?.length ? <MessageActions actions={actions} /> : null}
       </div>
     )
   }
@@ -235,8 +324,19 @@ export function MessageView({ message }: { message: Message }) {
   const hasBody = !!message.text || !!message.reasoning || !!message.tools?.length
   const pendingEmpty = !!message.pending && !hasBody
 
+  const streaming = !!message.streaming
+
   return (
-    <div className={'osb-msg osb-msg-bot' + (quiet ? ' osb-msg-quiet' : '')}>
+    <div
+      className={
+        'osb-msg osb-msg-bot' +
+        (quiet ? ' osb-msg-quiet' : '') +
+        (streaming ? ' is-streaming' : '') +
+        (reverted ? ' is-reverted' : '')
+      }
+      aria-live={streaming ? 'polite' : undefined}
+      aria-busy={streaming || undefined}
+    >
       {role === 'skill' ? (
         <div className="osb-msg-label">
           <LuSparkles {...ICON_SMALL} /> Skill
@@ -257,7 +357,7 @@ export function MessageView({ message }: { message: Message }) {
         </div>
       ) : null}
 
-      {message.text ? <RichText text={message.text} /> : null}
+      {message.text ? <RichText text={message.text} caret={streaming} /> : null}
 
       {message.error ? (
         <div className="osb-msg-error" role="alert">
@@ -265,7 +365,9 @@ export function MessageView({ message }: { message: Message }) {
         </div>
       ) : null}
 
-      {pendingEmpty || (message.pending && hasBody) ? <PendingDots /> : null}
+      {pendingEmpty || (message.pending && hasBody && !(streaming && message.text)) ? (
+        <PendingDots />
+      ) : null}
     </div>
   )
 }

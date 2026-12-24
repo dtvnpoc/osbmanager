@@ -1,4 +1,4 @@
-﻿# OSB Manager
+# OSB Manager
 
 A self-hosted control plane for OpenCode V2. It keeps settings in sync across
 your OpenCode clients, lets you view and drive their sessions from a browser,
@@ -89,7 +89,7 @@ from source on the host gives workers `OSB_PUBLIC_URL` as the manager address.
 ## Connect an OpenCode client
 
 ```sh
-npx --yes --package=https://github.com/dtvnpoc/osbplugin/releases/download/v0.2.7/setup-osb-0.2.7.tgz -- setup-osb --host https://manager.example.com --sync
+npx --yes --package=https://github.com/dtvnpoc/osbplugin/releases/download/v0.2.8/setup-osb-0.2.8.tgz -- setup-osb --host https://manager.example.com --sync
 ```
 
 `--sync` enables files, skills and login transfer; add `--no-sync-auth` to

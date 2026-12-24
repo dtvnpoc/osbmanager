@@ -28,7 +28,7 @@ export type PluginListEntry = {
 export type PluginApi = {
   list: () => Promise<PluginListEntry[]>
   gui: (id: string) => Promise<PluginBundle>
-  rpc: (rpcID: string, method: string, input: unknown) => Promise<RpcReply>
+  rpc: (rpcID: string, method: string, input: unknown, directory?: string) => Promise<RpcReply>
 }
 
 export type GuiState = {
@@ -214,7 +214,8 @@ export function PluginHost({
             current?.stop()
             failures.current.delete(id)
             const runtime = new PluginRuntime(clientId, bundle, {
-              rpc: (rpcID, method, input) => apiRef.current.rpc(rpcID, method, input),
+              rpc: (rpcID, method, input, directory) =>
+                apiRef.current.rpc(rpcID, method, input, directory),
               toast: (name, toast: ToastInfo) =>
                 toastRef.current(
                   `${name}: ${toast.title}${toast.description ? ` — ${toast.description}` : ''}`,

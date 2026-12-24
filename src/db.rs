@@ -74,6 +74,7 @@ impl Database {
     pub fn open(path: &Path) -> std::result::Result<Self, duckdb::Error> {
         let connection = Connection::open(path)?;
         connection.execute_batch(SCHEMA)?;
+        connection.execute_batch(crate::webhooks::SCHEMA)?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
         })

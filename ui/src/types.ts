@@ -67,12 +67,33 @@ export type Settings = {
 }
 
 export type Device = { user_code: string; name: string; location: string }
+export type Delivery = 'steer' | 'queue'
+
 export type Sandbox = { id: string; name: string; status: string; client_id: string | null }
 export type Project = { id: string; name: string; directory: string }
 export type AddProjectResult = { project: Project } | { error: string }
 export type Permission = { id: string; action: string; resources: string[] }
 
-export type Delivery = 'steer' | 'queue'
+export type InboxItem = {
+  id: string
+  type: 'user' | 'synthetic' | 'compaction' | 'move'
+  delivery: Delivery
+  text?: string
+  created: number
+}
+
+export type McpServerStatus = {
+  name: string
+  title?: string
+  status: string
+  error?: string
+}
+
+export type PromptAttachment = {
+  files?: { path: string; start: number; end: number }[]
+  agents?: { name: string; start: number; end: number }[]
+  skills?: { id: string; start: number; end: number }[]
+}
 
 export type ModelRef = { providerID: string; id: string; variant?: string }
 
@@ -126,6 +147,32 @@ export type Message = {
   model?: string
   error?: string
   pending?: boolean
+  /** Built from live events; replaced by the next snapshot. */
+  streaming?: boolean
+}
+
+/** A file sent with a prompt. `data` is base64 without the data: prefix. */
+export type Attachment = { name: string; mime: string; data: string }
+
+export type PromptExtra = PromptAttachment & { attachments?: Attachment[] }
+
+/** One file in a diff. `more` means the patch was cut. */
+export type FileDiff = {
+  file: string
+  status?: string
+  additions: number
+  deletions: number
+  patch?: string
+  more?: boolean
+}
+
+export type FsEntry = { name: string; path: string; type: 'file' | 'directory' }
+export type FsFile = { path: string; size: number; binary: boolean; text?: string; truncated?: boolean }
+
+/** Live state of one session from the status feed. */
+export type SessionLive = {
+  state: 'busy' | 'idle' | 'failed' | 'interrupted'
+  needs: number
 }
 
 export type FormFieldType = 'string' | 'number' | 'integer' | 'boolean' | 'multiselect' | 'external'
@@ -153,13 +200,33 @@ export type CatalogModel = {
   variants: string[]
 }
 
+export type CatalogAgent = {
+  id: string
+  name: string
+  description?: string
+}
+
+export type CatalogSkill = {
+  id: string
+  name: string
+  description?: string
+}
+
+export type CatalogMcpServer = {
+  name: string
+  title?: string
+  status: string
+  error?: string
+}
+
 export type Catalog = {
-  agents: { id: string; name: string; description?: string }[]
+  agents: CatalogAgent[]
   models: CatalogModel[]
   defaultModel: { providerID: string; id: string } | null
   commands: { name: string; description?: string }[]
-  skills: { id: string; name: string; description?: string }[]
-  mcp: { name: string; title?: string; status: string; error?: string }[]
+  skills: CatalogSkill[]
+  subagents?: { name: string; description?: string }[]
+  mcp: CatalogMcpServer[]
 }
 
 export type SetupViewProps = {
@@ -207,7 +274,7 @@ export type ManagerViewProps = {
   /** Opens an existing folder, or creates it first when `create` is true. Never rejects. */
   onAddProject: (directory: string, create?: boolean) => Promise<AddProjectResult>
   /** Resolves to true when the prompt was accepted, so the composer only clears on success. */
-  onPrompt: (text: string, delivery?: Delivery) => Promise<boolean>
+  onPrompt: (text: string, delivery?: Delivery, extra?: PromptExtra) => Promise<boolean>
   onAbort: () => void
   onPermission: (requestID: string, decision: 'once' | 'always' | 'reject') => void
   syncApi: SyncApi
@@ -233,6 +300,30 @@ export type ManagerViewProps = {
   onFormReply: (formID: string, answer: FormAnswer) => Promise<boolean>
   onFormCancel: (formID: string) => Promise<boolean>
   onReload: () => Promise<boolean>
+  onFilesFind?: (query: string) => Promise<{ path: string; type: 'file' | 'directory' }[]>
+  onInboxList?: () => Promise<InboxItem[]>
+  onInboxUpdate?: (inboxID: string, delivery: Delivery) => Promise<boolean>
+  onInboxCancel?: (inboxID: string) => Promise<boolean>
+  onMcpList?: () => Promise<McpServerStatus[]>
+  onMcpConnect?: (name: string) => Promise<boolean>
+  onMcpDisconnect?: (name: string) => Promise<boolean>
   /** Reports which page and project filter is shown, so GUI plugins can follow the route. */
   onNavigate?: (view: string, projectId: string) => void
+
+  /* ----- live updates (plugin 0.2.8+) ----- */
+  /** Status feed for the selected client, by session id. Empty when not live. */
+  sessionStatus?: Record<string, import('./live').StatusEntry>
+  liveConnection?: import('./live').Connection
+  /** Live socket up and the selected client sends events. */
+  liveCapable?: boolean
+  /** Changes when inbox or MCP state changed on the open session. */
+  liveTick?: number
+  /** RPC on the selected client (used by the changes/files panel). */
+  clientRpc?: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
+  onShell?: (command: string) => Promise<boolean>
+  onRevert?: (messageID: string) => Promise<boolean>
+  onRevertCommit?: () => Promise<boolean>
+  onRevertClear?: () => Promise<boolean>
+  /** Resolves to the new session id, or null on failure. */
+  onFork?: (messageID?: string) => Promise<string | null>
 }

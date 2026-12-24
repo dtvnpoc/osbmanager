@@ -22,6 +22,7 @@ import { ConnectGuide, DevicesPage, HomePage, SandboxesPage, SettingsPage } from
 import { usePlugins } from './plugins/PluginHost'
 import { PluginDialog, PluginSlot, PluginsPage } from './plugins/PluginViews'
 import { SessionPage, type SessionIntent } from './Session'
+import { ClientLiveSummary, LiveIndicator, SessionBadge } from './LiveBadges'
 import type {
   AddProjectResult,
   Client,
@@ -515,6 +516,7 @@ export function ManagerView(props: ManagerViewProps) {
         <div className="osb-tabs" role="tablist">
           {tabItems.map((tab) => {
             const active = view === 'session' && tab.id === selectedSession
+            const entry = tab.clientId === selectedClient ? props.sessionStatus?.[tab.id] : undefined
             return (
               <div key={tab.id} className={'osb-tab' + (active ? ' is-active' : '')}>
                 <button
@@ -527,6 +529,7 @@ export function ManagerView(props: ManagerViewProps) {
                 >
                   <span className="osb-badge">{tab.letter}</span>
                   <span className="osb-ellipsis">{tab.title}</span>
+                  <SessionBadge entry={entry} compact />
                 </button>
                 <button
                   type="button"
@@ -556,6 +559,7 @@ export function ManagerView(props: ManagerViewProps) {
         </div>
 
         <div className="osb-topbar-right">
+          <LiveIndicator connection={props.liveConnection} capable={props.liveCapable} />
           <PluginSlot name="titlebar.end" className="osb-pl-titlebar" />
           {busy ? <span className="osb-busy">Working…</span> : null}
           <span className="osb-email osb-desk" title={email}>
@@ -657,6 +661,7 @@ export function ManagerView(props: ManagerViewProps) {
               intent={intent}
               onIntentHandled={() => setIntent(null)}
               onGlobalCommand={runGlobal}
+              onOpenSession={openSession}
               onDeleted={() => {
                 closeTab(selectedSession)
                 setView('home')
@@ -874,6 +879,7 @@ function Sidebar({
                 >
                   <StatusDot on={c.online} />
                   <span className="osb-ellipsis">{c.name || shortId(c.id)}</span>
+                  {c.online ? <ClientLiveSummary clientId={c.id} /> : null}
                 </button>
 
                 {selected ? (

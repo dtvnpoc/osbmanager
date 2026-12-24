@@ -1,0 +1,750 @@
+//! Live session state and events.
+//!
+//! The hub joins three kinds of sockets (see docs/events.md):
+//! - each client's control socket reports a coalesced status feed,
+//! - an on-demand events socket per client streams full events for the
+//!   sessions someone is viewing,
+//! - browser sockets (`/ws/ui`) subscribe to clients and sessions.
+
+use crate::AppState;
+use axum::extract::ws::{Message, WebSocket};
+use base64::Engine;
+use rand::RngCore;
+use serde_json::{json, Map, Value};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+};
+use tokio::{
+    sync::{mpsc, watch},
+    task::AbortHandle,
+    time::{self, Duration, Instant},
+};
+
+const MAX_SESSIONS_PER_CLIENT: usize = 2000;
+const MAX_WATCHED: usize = 20;
+const BROWSER_QUEUE: usize = 256;
+const TICKET_TTL: Duration = Duration::from_secs(60);
+const UNWATCH_GRACE: Duration = Duration::from_secs(30);
+const WATCH_DEBOUNCE: Duration = Duration::from_millis(200);
+
+/// What a status transition means for webhooks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Transition {
+    pub client: String,
+    pub event: &'static str,
+    pub session: Value,
+}
+
+struct Browser {
+    tx: mpsc::Sender<Value>,
+    overflow: watch::Sender<bool>,
+    /// client id -> watched session ids
+    watching: HashMap<String, HashSet<String>>,
+}
+
+struct Ticket {
+    value: String,
+    expires: Instant,
+    claimed: bool,
+}
+
+#[derive(Default)]
+struct Inner {
+    /// client id -> session id -> latest status
+    status: HashMap<String, HashMap<String, Value>>,
+    browsers: HashMap<u64, Browser>,
+    next_browser: u64,
+    controls: HashMap<String, String>,
+    /// client id -> current one-time ticket for its events socket
+    tickets: HashMap<String, Ticket>,
+    events: HashMap<String, u64>,
+    next_events: u64,
+    sent_watch: HashMap<String, Vec<String>>,
+    empty_since: HashMap<String, Instant>,
+    watch_jobs: HashMap<String, (u64, AbortHandle)>,
+    next_job: u64,
+}
+
+#[derive(Clone, Default)]
+pub struct LiveHub {
+    inner: Arc<Mutex<Inner>>,
+}
+
+impl LiveHub {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /* ---------- status feed ---------- */
+
+    /// Applies a `{type:"status"}` frame from a client and returns webhook transitions.
+    pub fn apply_status(&self, client: &str, generation: &str, frame: &Value) -> Vec<Transition> {
+        let mut transitions = Vec::new();
+        let mut inner = self.lock();
+        if !inner
+            .controls
+            .get(client)
+            .is_some_and(|id| id == generation)
+        {
+            return transitions;
+        }
+        let full = frame["full"].as_bool() == Some(true);
+        let map = inner.status.entry(client.to_owned()).or_default();
+        if full {
+            map.clear();
+        }
+        let mut changed = Vec::new();
+        for session in frame["sessions"].as_array().into_iter().flatten() {
+            let Some(id) = session["id"].as_str().filter(|id| id.len() <= 256) else {
+                continue;
+            };
+            let session = sanitize_session(session);
+            if !map.contains_key(id) && map.len() >= MAX_SESSIONS_PER_CLIENT {
+                continue;
+            }
+            let previous = map.insert(id.to_owned(), session.clone());
+            if !full {
+                transitions.extend(transitions_for(client, previous.as_ref(), &session));
+            }
+            changed.push(session);
+        }
+        let mut removed = Vec::new();
+        for id in frame["removed"].as_array().into_iter().flatten() {
+            if let Some(id) = id.as_str() {
+                if map.remove(id).is_some() {
+                    removed.push(json!(id));
+                }
+            }
+        }
+        let message = json!({
+            "type": "status", "client": client, "sessions": changed,
+            "removed": removed, "full": full,
+        });
+        broadcast(&mut inner, |_| true, &message);
+        transitions
+    }
+
+    pub fn client_online(&self, state: &AppState, client: &str, generation: &str) {
+        {
+            let mut inner = self.lock();
+            if state.bridge.current_generation(client).as_deref() != Some(generation) {
+                return;
+            }
+            inner
+                .controls
+                .insert(client.to_owned(), generation.to_owned());
+            Self::reset_client(&mut inner, client);
+        }
+        self.schedule_watch(state, client);
+    }
+
+    /// A replaced control socket must not clear the new connection's state.
+    pub fn client_offline(&self, client: &str, generation: &str) {
+        let mut inner = self.lock();
+        if inner
+            .controls
+            .get(client)
+            .is_some_and(|id| id == generation)
+        {
+            inner.controls.remove(client);
+            Self::reset_client(&mut inner, client);
+        }
+    }
+
+    fn reset_client(inner: &mut Inner, client: &str) {
+        let had_status = inner.status.remove(client).is_some();
+        inner.sent_watch.remove(client);
+        inner.events.remove(client);
+        inner.tickets.remove(client);
+        inner.empty_since.remove(client);
+        if let Some((_, job)) = inner.watch_jobs.remove(client) {
+            job.abort();
+        }
+        if had_status {
+            let message = Self::snapshot(inner, client);
+            broadcast(inner, |_| true, &message);
+        }
+        broadcast(inner, |_| true, &json!({ "type": "clients" }));
+    }
+
+    fn snapshot(inner: &Inner, client: &str) -> Value {
+        let sessions: Vec<&Value> = inner
+            .status
+            .get(client)
+            .map(|m| m.values().collect())
+            .unwrap_or_default();
+        json!({ "type": "status", "client": client, "sessions": sessions, "removed": [], "full": true })
+    }
+
+    /* ---------- browsers ---------- */
+
+    fn add_browser(
+        &self,
+    ) -> (
+        u64,
+        Vec<Value>,
+        mpsc::Receiver<Value>,
+        watch::Receiver<bool>,
+    ) {
+        let (tx, rx) = mpsc::channel(BROWSER_QUEUE);
+        let (overflow, overflow_rx) = watch::channel(false);
+        let mut inner = self.lock();
+        inner.next_browser += 1;
+        let id = inner.next_browser;
+        let snapshots = inner
+            .status
+            .keys()
+            .map(|client| Self::snapshot(&inner, client))
+            .collect();
+        inner.browsers.insert(
+            id,
+            Browser {
+                tx,
+                overflow,
+                watching: HashMap::new(),
+            },
+        );
+        (id, snapshots, rx, overflow_rx)
+    }
+
+    /// Replaces what one browser watches on one client.
+    fn set_browser_watch(&self, browser: u64, client: &str, sessions: HashSet<String>) -> bool {
+        let mut inner = self.lock();
+        let Some(entry) = inner.browsers.get_mut(&browser) else {
+            return false;
+        };
+        if sessions.is_empty() {
+            entry.watching.remove(client).is_some()
+        } else if entry.watching.get(client) != Some(&sessions) {
+            entry.watching.insert(client.to_owned(), sessions);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn remove_browser(&self, browser: u64) -> Vec<String> {
+        let mut inner = self.lock();
+        inner
+            .browsers
+            .remove(&browser)
+            .map(|b| b.watching.into_keys().collect())
+            .unwrap_or_default()
+    }
+
+    fn watched_for(inner: &Inner, client: &str) -> Vec<String> {
+        let mut set: Vec<String> = inner
+            .browsers
+            .values()
+            .filter_map(|b| b.watching.get(client))
+            .flatten()
+            .cloned()
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        set.sort();
+        set.truncate(MAX_WATCHED);
+        set
+    }
+
+    /* ---------- watch updates to clients ---------- */
+
+    /// Coalesces watch updates. An old grace timer cannot unwatch a new viewer.
+    pub fn schedule_watch(&self, state: &AppState, client: &str) {
+        let mut inner = self.lock();
+        if !state.bridge.capabilities(client).is_some_and(|c| c.events) {
+            return;
+        }
+        let wanted = Self::watched_for(&inner, client);
+        let delay = if wanted.is_empty() {
+            if !inner.sent_watch.contains_key(client) {
+                return;
+            }
+            let since = *inner
+                .empty_since
+                .entry(client.to_owned())
+                .or_insert_with(Instant::now);
+            UNWATCH_GRACE
+                .saturating_sub(since.elapsed())
+                .max(WATCH_DEBOUNCE)
+        } else {
+            inner.empty_since.remove(client);
+            WATCH_DEBOUNCE
+        };
+        if let Some((_, previous)) = inner.watch_jobs.remove(client) {
+            previous.abort();
+        }
+        inner.next_job += 1;
+        let id = inner.next_job;
+        let hub = self.clone();
+        let state = state.clone();
+        let client = client.to_owned();
+        let job_client = client.clone();
+        let job = tokio::spawn(async move {
+            time::sleep(delay).await;
+            hub.send_watch(&state, &job_client, id);
+        });
+        inner.watch_jobs.insert(client, (id, job.abort_handle()));
+    }
+
+    fn send_watch(&self, state: &AppState, client: &str, job_id: u64) {
+        let mut inner = self.lock();
+        if inner.watch_jobs.get(client).map(|(id, _)| *id) != Some(job_id) {
+            return;
+        }
+        inner.watch_jobs.remove(client);
+        let sessions = Self::watched_for(&inner, client);
+        if sessions.is_empty()
+            && (!inner.sent_watch.contains_key(client)
+                || inner
+                    .empty_since
+                    .get(client)
+                    .is_none_or(|since| since.elapsed() < UNWATCH_GRACE))
+        {
+            return;
+        }
+        if inner.sent_watch.get(client) == Some(&sessions) {
+            return;
+        }
+        let mut frame = json!({ "type": "watch", "sessions": sessions });
+        let ticket = (!sessions.is_empty() && !inner.events.contains_key(client)).then(new_ticket);
+        if let Some(ticket) = &ticket {
+            frame["ticket"] = json!(ticket);
+        }
+        let Some(control) = inner.controls.get(client) else {
+            return;
+        };
+        if state.bridge.send_frame(client, control, frame).is_err() {
+            drop(inner);
+            // Do not lose the update when RPCs briefly fill the control queue.
+            self.schedule_watch(state, client);
+            return;
+        }
+        if sessions.is_empty() {
+            inner.sent_watch.remove(client);
+            inner.tickets.remove(client);
+            inner.events.remove(client);
+        } else {
+            inner.sent_watch.insert(client.to_owned(), sessions);
+        }
+        if let Some(value) = ticket {
+            inner.tickets.insert(
+                client.to_owned(),
+                Ticket {
+                    value: value.clone(),
+                    expires: Instant::now() + TICKET_TTL,
+                    claimed: false,
+                },
+            );
+            let hub = self.clone();
+            let state = state.clone();
+            let client = client.to_owned();
+            tokio::spawn(async move {
+                time::sleep(TICKET_TTL).await;
+                let mut inner = hub.lock();
+                if inner
+                    .tickets
+                    .get(&client)
+                    .is_some_and(|ticket| ticket.value == value)
+                {
+                    inner.tickets.remove(&client);
+                    // Preserve an empty watch already scheduled for the grace period.
+                    if !Self::watched_for(&inner, &client).is_empty() {
+                        inner.sent_watch.remove(&client);
+                        drop(inner);
+                        hub.schedule_watch(&state, &client);
+                    }
+                }
+            });
+        }
+    }
+
+    /// Claims a ticket once, retaining it until the upgrade callback registers the socket.
+    pub fn take_ticket(&self, client: &str, value: &str) -> bool {
+        let mut inner = self.lock();
+        let Some(ticket) = inner.tickets.get_mut(client) else {
+            return false;
+        };
+        if ticket.claimed || ticket.expires <= Instant::now() || ticket.value != value {
+            return false;
+        }
+        ticket.claimed = true;
+        true
+    }
+
+    pub fn open_events(&self, client: &str, value: &str) -> Option<u64> {
+        let mut inner = self.lock();
+        if !inner.tickets.get(client).is_some_and(|ticket| {
+            ticket.claimed && ticket.expires > Instant::now() && ticket.value == value
+        }) {
+            return None;
+        }
+        inner.tickets.remove(client);
+        inner.next_events += 1;
+        let id = inner.next_events;
+        inner.events.insert(client.to_owned(), id);
+        Some(id)
+    }
+
+    pub fn events_current(&self, client: &str, generation: u64) -> bool {
+        self.lock().events.get(client) == Some(&generation)
+    }
+
+    pub fn close_events(&self, state: &AppState, client: &str, generation: u64) {
+        let mut inner = self.lock();
+        if inner.events.get(client) == Some(&generation) {
+            inner.events.remove(client);
+            inner.sent_watch.remove(client);
+            drop(inner);
+            self.schedule_watch(state, client);
+        }
+    }
+
+    /// Forwards an events frame to browsers watching its sessions.
+    pub fn forward_events(&self, client: &str, generation: u64, frame: &Value) {
+        let mut inner = self.lock();
+        if inner.events.get(client) != Some(&generation) {
+            return;
+        }
+        if frame["type"] == "gap" {
+            let message = json!({ "type": "gap", "client": client });
+            broadcast(&mut inner, |b| b.watching.contains_key(client), &message);
+            return;
+        }
+        let Some(events) = frame["events"].as_array() else {
+            return;
+        };
+        for browser in inner.browsers.values() {
+            let Some(watched) = browser.watching.get(client) else {
+                continue;
+            };
+            let matching: Vec<&Value> = events
+                .iter()
+                .filter(|e| {
+                    e["data"]["sessionID"]
+                        .as_str()
+                        .or_else(|| e["data"]["form"]["sessionID"].as_str())
+                        .is_none_or(|s| watched.contains(s))
+                })
+                .collect();
+            if matching.is_empty() {
+                continue;
+            }
+            let message = json!({ "type": "events", "client": client, "events": matching });
+            enqueue(browser, message);
+        }
+    }
+}
+
+fn enqueue(browser: &Browser, message: Value) {
+    if !*browser.overflow.borrow() && browser.tx.try_send(message).is_err() {
+        // A gap cannot be queued in a full channel. Reconnect and re-snapshot instead.
+        browser.overflow.send_replace(true);
+    }
+}
+
+fn broadcast(inner: &mut Inner, filter: impl Fn(&Browser) -> bool, message: &Value) {
+    for browser in inner.browsers.values().filter(|b| filter(b)) {
+        enqueue(browser, message.clone());
+    }
+}
+
+fn new_ticket() -> String {
+    let mut bytes = [0_u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// Keeps only the documented, bounded status fields.
+fn sanitize_session(session: &Value) -> Value {
+    let text = |key: &str, max: usize| {
+        session[key]
+            .as_str()
+            .map(|s| Value::String(s.chars().take(max).collect()))
+    };
+    let count = |key: &str| {
+        session["pending"][key]
+            .as_u64()
+            .map(|n| n.min(10_000))
+            .unwrap_or(0)
+    };
+    let state = session["state"]
+        .as_str()
+        .filter(|s| matches!(*s, "busy" | "idle" | "failed" | "interrupted"))
+        .unwrap_or("idle");
+    let mut out = Map::new();
+    for (key, max) in [("id", 256), ("directory", 4096), ("title", 512)] {
+        if let Some(value) = text(key, max) {
+            out.insert(key.into(), value);
+        }
+    }
+    out.insert("state".into(), json!(state));
+    out.insert(
+        "pending".into(),
+        json!({ "permissions": count("permissions"), "forms": count("forms"), "inbox": count("inbox") }),
+    );
+    if let Some(updated) = session["updated"].as_i64() {
+        out.insert("updated".into(), json!(updated));
+    }
+    Value::Object(out)
+}
+
+fn transitions_for(client: &str, previous: Option<&Value>, next: &Value) -> Vec<Transition> {
+    let mut out = Vec::new();
+    let before = previous.and_then(|p| p["state"].as_str()).unwrap_or("idle");
+    let after = next["state"].as_str().unwrap_or("idle");
+    if before != after {
+        let event = match after {
+            "busy" => Some("session.busy"),
+            "idle" if previous.is_some() => Some("session.idle"),
+            "failed" => Some("session.failed"),
+            "interrupted" => Some("session.interrupted"),
+            _ => None,
+        };
+        if let Some(event) = event {
+            out.push(Transition {
+                client: client.to_owned(),
+                event,
+                session: next.clone(),
+            });
+        }
+    }
+    let grew = |key: &str| {
+        next["pending"][key].as_u64().unwrap_or(0)
+            > previous
+                .and_then(|p| p["pending"][key].as_u64())
+                .unwrap_or(0)
+    };
+    if grew("permissions") {
+        out.push(Transition {
+            client: client.to_owned(),
+            event: "permission.asked",
+            session: next.clone(),
+        });
+    }
+    if grew("forms") {
+        out.push(Transition {
+            client: client.to_owned(),
+            event: "form.created",
+            session: next.clone(),
+        });
+    }
+    out
+}
+
+/* ---------- browser socket ---------- */
+
+/// Runs one `/ws/ui` connection: auth frame, then watch requests and pushes.
+pub async fn run_browser(state: AppState, mut socket: WebSocket) {
+    let authed = time::timeout(Duration::from_secs(5), socket.recv()).await;
+    let token = match authed {
+        Ok(Some(Ok(Message::Text(text)))) => serde_json::from_str::<Value>(&text)
+            .ok()
+            .filter(|v| v["type"] == "auth")
+            .and_then(|v| v["token"].as_str().map(str::to_owned)),
+        _ => None,
+    };
+    let Some(token) = token.filter(|t| state.admin_token_valid(t).unwrap_or(false)) else {
+        let _ = socket
+            .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                code: 4401,
+                reason: "unauthorized".into(),
+            })))
+            .await;
+        return;
+    };
+    let hub = state.live.clone();
+    let (id, snapshots, mut rx, mut overflow) = hub.add_browser();
+    let mut ping = time::interval(Duration::from_secs(20));
+    ping.tick().await;
+    let mut initial = std::iter::once(json!({ "type": "ready" })).chain(snapshots);
+    let mut close = None;
+    loop {
+        tokio::select! {
+            biased;
+            _ = overflow.changed() => {
+                close = Some((1013, "updates fell behind"));
+                break;
+            }
+            _ = ping.tick() => {
+                if !state.admin_token_valid(&token).unwrap_or(false) {
+                    close = Some((4401, "unauthorized"));
+                    break;
+                }
+                if !send_browser(&mut socket, Message::Ping(Vec::new().into())).await { break }
+            }
+            outbound = async {
+                match initial.next() {
+                    Some(frame) => Some(frame),
+                    None => rx.recv().await,
+                }
+            } => {
+                let Some(frame) = outbound else { break };
+                if !send_browser(&mut socket, Message::Text(frame.to_string().into())).await { break }
+            }
+            inbound = socket.recv() => {
+                let Some(Ok(message)) = inbound else { break };
+                let Message::Text(text) = message else {
+                    if matches!(message, Message::Close(_)) { break }
+                    continue;
+                };
+                let Ok(frame) = serde_json::from_str::<Value>(&text) else { continue };
+                if frame["type"] != "watch" { continue }
+                let Some(client) = frame["client"].as_str().filter(|c| c.len() <= 64) else { continue };
+                let sessions: HashSet<String> = frame["sessions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter(|s| !s.is_empty() && s.len() <= 256)
+                    .take(MAX_WATCHED)
+                    .map(str::to_owned)
+                    .collect();
+                if hub.set_browser_watch(id, client, sessions) {
+                    hub.schedule_watch(&state, client);
+                }
+            }
+        }
+    }
+    for client in hub.remove_browser(id) {
+        hub.schedule_watch(&state, &client);
+    }
+    if let Some((code, reason)) = close {
+        send_browser(
+            &mut socket,
+            Message::Close(Some(axum::extract::ws::CloseFrame {
+                code,
+                reason: reason.into(),
+            })),
+        )
+        .await;
+    }
+}
+
+async fn send_browser(socket: &mut WebSocket, message: Message) -> bool {
+    matches!(
+        time::timeout(Duration::from_secs(10), socket.send(message)).await,
+        Ok(Ok(()))
+    )
+}
+
+/// Validates an admin token string the same way the HTTP bearer check does.
+pub fn token_shape_ok(token: &str) -> bool {
+    token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_transitions_feed_webhooks() {
+        let hub = LiveHub::default();
+        hub.lock().controls.insert("c".into(), "generation".into());
+        let busy = json!({"sessions":[{"id":"s","state":"busy","pending":{"permissions":0}}]});
+        assert!(hub
+            .apply_status(
+                "c",
+                "generation",
+                &json!({"full":true,"sessions":[{"id":"s","state":"idle"}]})
+            )
+            .is_empty());
+        let t = hub.apply_status("c", "generation", &busy);
+        assert_eq!(
+            t.iter().map(|t| t.event).collect::<Vec<_>>(),
+            ["session.busy"]
+        );
+        let t = hub.apply_status(
+            "c",
+            "generation",
+            &json!({"sessions":[{"id":"s","state":"busy","pending":{"permissions":1}}]}),
+        );
+        assert_eq!(
+            t.iter().map(|t| t.event).collect::<Vec<_>>(),
+            ["permission.asked"]
+        );
+        let t = hub.apply_status(
+            "c",
+            "generation",
+            &json!({"sessions":[{"id":"s","state":"idle"}]}),
+        );
+        assert_eq!(
+            t.iter().map(|t| t.event).collect::<Vec<_>>(),
+            ["session.idle"]
+        );
+        let t = hub.apply_status(
+            "c",
+            "generation",
+            &json!({"sessions":[{"id":"s","state":"evil"}]}),
+        );
+        assert!(t.is_empty(), "unknown states read as idle");
+    }
+
+    #[test]
+    fn tickets_are_single_use_and_bound_to_the_client() {
+        let hub = LiveHub::default();
+        let ticket = new_ticket();
+        hub.lock().tickets.insert(
+            "a".into(),
+            Ticket {
+                value: ticket.clone(),
+                expires: Instant::now() + TICKET_TTL,
+                claimed: false,
+            },
+        );
+        assert!(!hub.take_ticket("b", &ticket), "other client");
+        assert!(hub.take_ticket("a", &ticket));
+        assert!(!hub.take_ticket("a", &ticket), "reused");
+        assert!(hub.open_events("a", &ticket).is_some());
+        assert!(hub.open_events("a", &ticket).is_none());
+        let expired = new_ticket();
+        hub.lock().tickets.insert(
+            "a".into(),
+            Ticket {
+                value: expired.clone(),
+                expires: Instant::now() - Duration::from_secs(1),
+                claimed: false,
+            },
+        );
+        assert!(!hub.take_ticket("a", &expired), "expired");
+    }
+
+    #[test]
+    fn slow_browser_signals_recovery_even_when_queue_is_full() {
+        let hub = LiveHub::default();
+        let (_id, _, mut rx, overflow) = hub.add_browser();
+        for _ in 0..=BROWSER_QUEUE {
+            broadcast(&mut hub.lock(), |_| true, &json!({ "type": "clients" }));
+        }
+        assert!(*overflow.borrow());
+        assert_eq!(rx.len(), BROWSER_QUEUE);
+        let _ = rx.try_recv();
+        broadcast(&mut hub.lock(), |_| true, &json!({ "type": "clients" }));
+        assert_eq!(rx.len(), BROWSER_QUEUE - 1);
+    }
+
+    #[tokio::test]
+    async fn events_reach_only_browsers_watching_the_session() {
+        let hub = LiveHub::default();
+        hub.lock().events.insert("c".into(), 1);
+        let (a, _, mut rx_a, _) = hub.add_browser();
+        let (b, _, mut rx_b, _) = hub.add_browser();
+        hub.set_browser_watch(a, "c", HashSet::from(["s1".to_owned()]));
+        hub.set_browser_watch(b, "c", HashSet::from(["s2".to_owned()]));
+        let _ = rx_a.try_recv();
+        let _ = rx_b.try_recv();
+        hub.forward_events(
+            "c",
+            1,
+            &json!({"type":"events","events":[
+                {"type":"session.text.delta","data":{"sessionID":"s1"}},
+                {"type":"form.created","data":{"form":{"sessionID":"s1"}}}
+            ]}),
+        );
+        let frame = rx_a.try_recv().unwrap();
+        assert_eq!(frame["events"][0]["data"]["sessionID"], "s1");
+        assert_eq!(frame["events"][1]["type"], "form.created");
+        assert!(rx_b.try_recv().is_err());
+    }
+}

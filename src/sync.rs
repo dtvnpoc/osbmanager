@@ -71,7 +71,7 @@ impl<T> Cache<T> {
 }
 
 pub struct SyncStore {
-    vault: Arc<Vault>,
+    pub(crate) vault: Arc<Vault>,
     pulls: Cache<(String, Vec<u8>)>,
     resolved: Cache<Vec<Skill>>,
     download: tokio::sync::Semaphore,

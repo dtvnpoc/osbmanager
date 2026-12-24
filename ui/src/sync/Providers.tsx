@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
 import { LuRefreshCw, LuPlus } from 'react-icons/lu'
-import { Field, Input, NativeSelect } from '@chakra-ui/react'
+import { Field, Input } from '@chakra-ui/react'
 import { Block, Btn, ConfirmButton, Empty, Notice, Spinner, ICON_SMALL } from '../ui'
 import type { CatalogModel } from '../types'
 import { CONFIG_PATH, isObject, strictObject } from './config'
 import { fileBlob, replaceFile, upload, type Controls } from './SettingsPage'
+import { Select } from '../Select'
 
 const PACKAGE = '@opencode/ai/providers/openai-compatible'
 const formats = ['openai', 'openrouter', 'litellm'] as const
@@ -251,22 +252,21 @@ export function Providers({ state, clients, api, run, commit }: Controls) {
             {!editing && (
               <Field.Root>
                 <Field.Label>Provider type</Field.Label>
-                <NativeSelect.Root size="sm">
-                  <NativeSelect.Field
-                    value={draft.custom ? 'custom' : 'builtin'}
-                    onChange={(e) =>
-                      setDraft((d) => ({
-                        ...d,
-                        custom: e.target.value === 'custom',
-                        discovery: e.target.value === 'custom',
-                      }))
-                    }
-                  >
-                    <option value="custom">Custom OpenAI-compatible gateway</option>
-                    <option value="builtin">Built-in provider override</option>
-                  </NativeSelect.Field>
-                  <NativeSelect.Indicator />
-                </NativeSelect.Root>
+                <Select
+                  label="Provider type"
+                  value={draft.custom ? 'custom' : 'builtin'}
+                  options={[
+                    { value: 'custom', label: 'Custom OpenAI-compatible gateway' },
+                    { value: 'builtin', label: 'Built-in provider override' },
+                  ]}
+                  onChange={(v) =>
+                    setDraft((d) => ({
+                      ...d,
+                      custom: v === 'custom',
+                      discovery: v === 'custom',
+                    }))
+                  }
+                />
               </Field.Root>
             )}
             <Field.Root required>
@@ -311,17 +311,16 @@ export function Providers({ state, clients, api, run, commit }: Controls) {
             {draft.discovery && (
               <Field.Root>
                 <Field.Label>Model list format</Field.Label>
-                <NativeSelect.Root size="sm">
-                  <NativeSelect.Field
-                    value={draft.format}
-                    onChange={(e) => update('format', e.target.value as Format)}
-                  >
-                    <option value="openai">OpenAI · /models</option>
-                    <option value="openrouter">OpenRouter · /models with metadata</option>
-                    <option value="litellm">LiteLLM · /model/info</option>
-                  </NativeSelect.Field>
-                  <NativeSelect.Indicator />
-                </NativeSelect.Root>
+                <Select
+                  label="Model list format"
+                  value={draft.format}
+                  options={[
+                    { value: 'openai', label: 'OpenAI · /models' },
+                    { value: 'openrouter', label: 'OpenRouter · /models with metadata' },
+                    { value: 'litellm', label: 'LiteLLM · /model/info' },
+                  ]}
+                  onChange={(v) => update('format', v as Format)}
+                />
               </Field.Root>
             )}
             {original.identity ? (
@@ -400,25 +399,19 @@ export function Providers({ state, clients, api, run, commit }: Controls) {
         {online.length ? (
           <>
             <div className="row">
-              <NativeSelect.Root size="sm" width="auto" flex="1 1 220px">
-                <NativeSelect.Field
-                  aria-label="Machine"
+              <div style={{ flex: '1 1 220px' }}>
+                <Select
+                  label="Machine"
                   value={selected?.id ?? ''}
-                  onChange={(e) => {
-                    setMachine(e.target.value)
+                  options={online.map((c) => ({ value: c.id, label: `${c.name} · ${c.location}` }))}
+                  onChange={(v) => {
+                    setMachine(v)
                     setCatalog(undefined)
                     setFilter('')
                     setSearch('')
                   }}
-                >
-                  {online.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} · {c.location}
-                    </option>
-                  ))}
-                </NativeSelect.Field>
-                <NativeSelect.Indicator />
-              </NativeSelect.Root>
+                />
+              </div>
               <Btn
                 variant="outline"
                 icon={<LuRefreshCw {...ICON_SMALL} />}
@@ -430,19 +423,17 @@ export function Providers({ state, clients, api, run, commit }: Controls) {
             {listed && (
               <>
                 <div className="row">
-                  <NativeSelect.Root size="sm" width="auto" flex="0 1 200px">
-                    <NativeSelect.Field
-                      aria-label="Filter by provider"
+                  <div style={{ flex: '0 1 200px' }}>
+                    <Select
+                      label="Filter by provider"
                       value={filter}
-                      onChange={(e) => setFilter(e.target.value)}
-                    >
-                      <option value="">All providers</option>
-                      {modelProviders.map((id) => (
-                        <option key={id}>{id}</option>
-                      ))}
-                    </NativeSelect.Field>
-                    <NativeSelect.Indicator />
-                  </NativeSelect.Root>
+                      options={[
+                        { value: '', label: 'All providers' },
+                        ...modelProviders.map((id) => ({ value: id, label: id })),
+                      ]}
+                      onChange={(v) => setFilter(v)}
+                    />
+                  </div>
                   <input
                     aria-label="Search models"
                     placeholder="Search models"

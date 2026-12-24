@@ -2,14 +2,19 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   LuDownload,
   LuEllipsis,
+  LuGitFork,
   LuMinimize2,
+  LuPanelRight,
   LuPencil,
   LuSparkles,
   LuTrash2,
+  LuUndo2,
   LuX,
 } from 'react-icons/lu'
+import { addFiles, releasePreviews, type Pending } from './attachments'
 import { buildCommands, parseSlash, type SlashCommand } from './commands'
 import { Composer } from './Composer'
+import { SessionSidePanel } from './SidePanel'
 import { FormCard } from './Forms'
 import {
   formatCost,
@@ -20,11 +25,12 @@ import {
   projectFor,
   projectLabel,
   shortId,
+  atLeast,
 } from './format'
 import { usePlugins } from './plugins/PluginHost'
 import { PluginSlot } from './plugins/PluginViews'
-import { MessageView } from './Transcript'
-import type { CatalogModel, Delivery, ManagerViewProps, Permission } from './types'
+import { MessageView, type MessageAction } from './Transcript'
+import type { Delivery, CatalogModel, ManagerViewProps, Permission, PromptExtra } from './types'
 import {
   Btn,
   ConfirmButton,
@@ -69,6 +75,22 @@ type NewCard =
   | { kind: 'note'; text: string }
 
 type ModelWithVariant = { providerID: string; id: string; variant?: string }
+
+const PANEL_KEY = 'osb_side_panel'
+const WIDE_QUERY = '(min-width: 1100px)'
+
+/** True when there is room for the changes/files column next to the transcript. */
+function useWide() {
+  const [wide, setWide] = useState(() => window.matchMedia?.(WIDE_QUERY).matches ?? true)
+  useEffect(() => {
+    const query = window.matchMedia?.(WIDE_QUERY)
+    if (!query) return
+    const onChange = () => setWide(query.matches)
+    query.addEventListener('change', onChange)
+    return () => query.removeEventListener('change', onChange)
+  }, [])
+  return wide
+}
 
 /* ---------- permission request ---------- */
 
@@ -212,6 +234,8 @@ export function SessionPage(
     onIntentHandled: () => void
     onGlobalCommand: (name: string, arg: string) => void
     onDeleted: () => void
+    /** Opens a session (by id) as the current tab. Used after a fork. */
+    onOpenSession?: (id: string) => void
   },
 ) {
   const {
@@ -247,6 +271,53 @@ export function SessionPage(
     onFormCancel,
   } = props
 
+  const client = clients.find((c) => c.id === selectedClient)
+  const session = sessions.find((s) => s.id === selectedSession)
+  const info = sessionInfo && sessionInfo.id === selectedSession ? sessionInfo : null
+  const offline = !!client && !client.online
+  const hasSession = !!selectedSession
+  const disabled = !hasSession || offline
+
+  const [inboxItems, setInboxItems] = useState<any[]>([])
+  const [mcpServers, setMcpServers] = useState<any[]>([])
+  const [mcpOpen, setMcpOpen] = useState(false)
+  const clientVersion = client?.plugin_version
+  const supportsNew = atLeast(clientVersion, '0.2.8')
+
+  const liveCapable = !!props.liveCapable
+  const liveTick = props.liveTick ?? 0
+  const status = props.sessionStatus?.[selectedSession]
+  const inboxRef = useRef(props.onInboxList)
+  inboxRef.current = props.onInboxList
+  const mcpRef = useRef(props.onMcpList)
+  mcpRef.current = props.onMcpList
+
+  // Inbox and MCP state: once per session, again on live inbox/MCP events or when the
+  // status feed's inbox count moves. A 30 s poll is only a fallback without live updates.
+  const inboxCount = status?.pending.inbox
+  useEffect(() => {
+    if (!supportsNew || !hasSession || offline) {
+      setInboxItems([])
+      return
+    }
+    let active = true
+    const loadData = async () => {
+      const [list, mcp] = await Promise.all([
+        inboxRef.current?.() ?? Promise.resolve(null),
+        mcpRef.current?.() ?? Promise.resolve(null),
+      ])
+      if (!active) return
+      if (list) setInboxItems(list)
+      if (mcp) setMcpServers(mcp)
+    }
+    void loadData()
+    const timer = liveCapable ? undefined : window.setInterval(loadData, 30_000)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+    }
+  }, [supportsNew, hasSession, offline, selectedSession, liveCapable, liveTick, inboxCount])
+
   const [text, setText] = useState('')
   const [delivery, setDelivery] = useState<Delivery>('queue')
   const [sending, setSending] = useState(false)
@@ -261,13 +332,6 @@ export function SessionPage(
   const stickRef = useRef(true)
   const cardId = useRef(0)
 
-  const client = clients.find((c) => c.id === selectedClient)
-  const session = sessions.find((s) => s.id === selectedSession)
-  const info = sessionInfo && sessionInfo.id === selectedSession ? sessionInfo : null
-  const offline = !!client && !client.online
-  const hasSession = !!selectedSession
-  const disabled = !hasSession || offline
-
   const plugins = usePlugins()
   const commands = useMemo(
     () => buildCommands(catalog?.commands, plugins.commands),
@@ -278,9 +342,49 @@ export function SessionPage(
   const hasPending = messages.some((message) => message.pending)
   const running =
     hasSession &&
-    (typeof info?.busy === 'boolean'
-      ? info.busy || hasPending
-      : hasPending || lastMessage?.role === 'user')
+    (status
+      ? status.state === 'busy' || hasPending
+      : typeof info?.busy === 'boolean'
+        ? info.busy || hasPending
+        : hasPending || lastMessage?.role === 'user')
+
+  /* ----- attachments ----- */
+
+  const [attachments, setAttachments] = useState<Pending[]>([])
+  const [attachError, setAttachError] = useState('')
+  const attachRef = useRef<Pending[]>([])
+  attachRef.current = attachments
+  const attach = async (files: File[]) => {
+    const { next, error } = await addFiles(attachRef.current, files)
+    setAttachments(next)
+    setAttachError(error)
+  }
+  const removeAttachment = (id: string) => {
+    const item = attachRef.current.find((entry) => entry.id === id)
+    if (item) releasePreviews([item])
+    setAttachments((current) => current.filter((entry) => entry.id !== id))
+    setAttachError('')
+  }
+  const clearAttachments = () => {
+    releasePreviews(attachRef.current)
+    setAttachments([])
+    setAttachError('')
+  }
+  useEffect(() => () => releasePreviews(attachRef.current), [])
+
+  /* ----- revert, fork, side panel ----- */
+
+  const [staged, setStaged] = useState<string | null>(null)
+  const [revertBusy, setRevertBusy] = useState(false)
+  const wide = useWide()
+  const [panelOpen, setPanelOpen] = useState(() => localStorage.getItem(PANEL_KEY) === '1')
+  const togglePanel = (open: boolean) => {
+    setPanelOpen(open)
+    // Only the desktop column is remembered; the mobile drawer always starts closed.
+    if (wide) localStorage.setItem(PANEL_KEY, open ? '1' : '0')
+  }
+  const panelAvailable = hasSession && supportsNew && !!props.clientRpc
+  const panelShown = panelOpen && panelAvailable
 
   const title = session?.title || info?.title || fallbackTitle || 'Session'
   const sessionLike = session ?? info ?? undefined
@@ -303,6 +407,10 @@ export function SessionPage(
     setCards([])
     setPopup(null)
     setConfirmDelete(false)
+    setStaged(null)
+    clearAttachments()
+    if (!wide) setPanelOpen(false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedSession])
 
   /* ----- follow new messages unless the reader scrolled up ----- */
@@ -438,19 +546,78 @@ export function SessionPage(
     const value = text.trim()
     if (!value || disabled || sending) return
 
+    // `!command` runs in the session's shell, like OpenCode's shell mode.
+    if (value.startsWith('!') && supportsNew && props.onShell) {
+      const command = value.slice(1).trim()
+      if (!command) return
+      stickRef.current = true
+      await work('Running command…', () => props.onShell!(command), true)
+      return
+    }
+
     const parsed = parseSlash(value)
     const known = parsed ? commands.find((command) => command.name === parsed.name) : undefined
-    if (parsed && known) {
+    if (parsed && known && attachments.length === 0) {
       await runCommand(known, parsed.arg, true)
       return
     }
 
     setSending(true)
-    const ok = await onPrompt(value, running ? delivery : undefined)
+    // Extract attached @tokens if supported (version >= 0.2.8)
+    let extra: PromptExtra | undefined = undefined
+    if (supportsNew) {
+      const files: { path: string; start: number; end: number }[] = []
+      const agentsList: { name: string; start: number; end: number }[] = []
+      const skillsList: { id: string; start: number; end: number }[] = []
+
+      // Match @tokens like @path/to/file, @agentName, @skillId
+      // Let's find all @tokens in value
+      const regex = /@([^\s@]+)/g
+      let match
+      while ((match = regex.exec(value)) !== null) {
+        const tokenStr = match[1]
+        const start = match.index
+        const end = start + match[0].length
+        // Check if tokenStr matches a known agent or skill
+        const matchedAgent = agents.find((a) => a.name.toLowerCase() === tokenStr.toLowerCase() || a.id.toLowerCase() === tokenStr.toLowerCase())
+        const subagentsList: { id: string; name: string; description?: string }[] = (catalog?.subagents || []).map(s => ({ id: s.name, name: s.name, description: s.description }))
+        const matchedSkill = ((catalog?.skills || []) as { id: string; name: string; description?: string }[]).concat(subagentsList).find((s) => s.name?.toLowerCase() === tokenStr.toLowerCase() || s.id.toLowerCase() === tokenStr.toLowerCase())
+
+        if (matchedAgent) {
+          agentsList.push({ name: matchedAgent.id || matchedAgent.name, start, end })
+        } else if (matchedSkill) {
+          skillsList.push({ id: matchedSkill.id || (matchedSkill as any).name, start, end })
+        } else {
+          // Assume file path
+          files.push({ path: tokenStr, start, end })
+        }
+      }
+
+      if (files.length || agentsList.length || skillsList.length || attachments.length) {
+        extra = {
+          ...(files.length ? { files } : {}),
+          ...(agentsList.length ? { agents: agentsList } : {}),
+          ...(skillsList.length ? { skills: skillsList } : {}),
+          ...(attachments.length
+            ? {
+                attachments: attachments.map(({ name, mime, data }) => ({ name, mime, data })),
+              }
+            : {}),
+        }
+      }
+    }
+
+    const ok = await onPrompt(value, running ? delivery : undefined, extra)
+
     setSending(false)
     if (ok) {
       stickRef.current = true
       setText('')
+      clearAttachments()
+      // Refresh inbox immediately if supported
+      if (supportsNew && props.onInboxList) {
+        props.onInboxList().then(setInboxItems).catch(() => {})
+      }
     }
   }
 
@@ -697,7 +864,62 @@ export function SessionPage(
 
   const tokenTotal = info?.tokens ? info.tokens.input + info.tokens.output : null
 
+  const stageRevert = async (messageID: string) => {
+    if (!props.onRevert) return
+    setRevertBusy(true)
+    const ok = await props.onRevert(messageID)
+    setRevertBusy(false)
+    if (ok) {
+      setStaged(messageID)
+      // Put the reverted prompt back in the composer, like OpenCode does.
+      const message = messages.find((item) => item.id === messageID)
+      if (message?.text && !text.trim()) setText(message.text.replace(/\n\[file: [^\]]*\]/g, ''))
+    }
+  }
+
+  const finishRevert = async (commit: boolean) => {
+    const action = commit ? props.onRevertCommit : props.onRevertClear
+    if (!action) return
+    setRevertBusy(true)
+    const ok = await action()
+    setRevertBusy(false)
+    if (ok) setStaged(null)
+  }
+
+  const fork = async (messageID?: string) => {
+    if (!props.onFork) return
+    setWorking('Forking…')
+    const id = await props.onFork(messageID)
+    setWorking('')
+    if (id) props.onOpenSession?.(id)
+  }
+
+  const canAct = supportsNew && !offline && !running
+  const actionsFor = (messageID: string): MessageAction[] => {
+    const list: MessageAction[] = []
+    if (props.onRevert)
+      list.push({
+        id: 'revert',
+        label: 'Revert to here',
+        hint: 'Undo this message, its replies and their file changes',
+        icon: <LuUndo2 {...ICON_SMALL} />,
+        onSelect: () => void stageRevert(messageID),
+      })
+    if (props.onFork)
+      list.push({
+        id: 'fork',
+        label: 'Fork from here',
+        hint: 'New session with the conversation before this message',
+        icon: <LuGitFork {...ICON_SMALL} />,
+        onSelect: () => void fork(messageID),
+      })
+    return list
+  }
+
+  const stagedIndex = staged ? messages.findIndex((message) => message.id === staged) : -1
+
   return (
+    <div className={'osb-session-wrap' + (panelShown && wide ? ' has-panel' : '')}>
     <div className="osb-session">
       <div className="osb-session-head">
         <nav className="osb-crumbs" aria-label="Breadcrumb">
@@ -721,6 +943,70 @@ export function SessionPage(
               <span className="osb-working-label">{working}</span>
             </span>
           ) : null}
+          {supportsNew && props.onMcpList ? (
+            <div className="osb-anchor">
+              <button
+                type="button"
+                className="osb-iconbtn osb-mcp-btn"
+                title="MCP servers"
+                aria-label="MCP servers"
+                disabled={!hasSession}
+                onClick={() => setMcpOpen(!mcpOpen)}
+              >
+                <StatusDot on={mcpServers.some(s => /connected|ready|running|ok/i.test(s.status))} />
+                <span className="osb-mcp-btn-label">MCP</span>
+              </button>
+              {mcpOpen ? (
+                <div className="osb-popover osb-mcp-popover">
+                  <div className="osb-pop-head">
+                    <span>MCP servers (project)</span>
+                    <button type="button" className="osb-pop-close" onClick={() => setMcpOpen(false)}>
+                      <LuX {...ICON_SMALL} />
+                    </button>
+                  </div>
+                  <div className="osb-pop-body">
+                    {mcpServers.length === 0 ? (
+                      <p className="osb-muted">No MCP servers found.</p>
+                    ) : (
+                      <ul className="osb-mcp-list">
+                        {mcpServers.map((server) => {
+                          const connected = /connected|ready|running|ok/i.test(server.status)
+                          return (
+                            <li key={server.name} className="osb-mcp-item">
+                              <StatusDot on={connected} />
+                              <div className="osb-mcp-info">
+                                <span className="osb-mcp-name">{server.title || server.name}</span>
+                                <span className="osb-muted">{server.status}</span>
+                                {server.error && <span className="osb-mcp-err">{server.error}</span>}
+                              </div>
+                              <Btn
+                                size="xs"
+                                variant={connected ? 'outline' : 'primary'}
+                                onClick={async () => {
+                                  if (connected && props.onMcpDisconnect) {
+                                    await props.onMcpDisconnect(server.name)
+                                  } else if (!connected && props.onMcpConnect) {
+                                    await props.onMcpConnect(server.name)
+                                  }
+                                  if (props.onMcpList) {
+                                    const next = await props.onMcpList()
+                                    setMcpServers(next)
+                                  }
+                                }}
+                              >
+                                {connected ? 'Disable' : 'Enable'}
+                              </Btn>
+                            </li>
+                          )
+                        })}
+                      </ul>
+                    )}
+                    <p className="osb-mcp-note">Applies to this session's project until OpenCode restarts.</p>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
           {tokenTotal !== null ? (
             <span className="osb-stats-inline" title="Input + output tokens · cost">
               <span className="osb-ring" aria-hidden />
@@ -730,6 +1016,19 @@ export function SessionPage(
             </span>
           ) : null}
           <PluginSlot name="session.header" />
+          {panelAvailable ? (
+            <button
+              type="button"
+              className={'osb-iconbtn osb-panel-btn' + (panelShown ? ' is-active' : '')}
+              title={panelShown ? 'Hide changes and files' : 'Show changes and files'}
+              aria-label="Changes and files"
+              aria-pressed={panelShown}
+              onClick={() => togglePanel(!panelShown)}
+            >
+              <LuPanelRight {...ICON} />
+              <span className="osb-panel-btn-label">Changes</span>
+            </button>
+          ) : null}
           <div className="osb-anchor">
             <button
               type="button"
@@ -769,13 +1068,95 @@ export function SessionPage(
           ) : messages.length === 0 ? (
             <Empty>No messages yet. Ask anything, or type / for commands.</Empty>
           ) : (
-            messages.map((message) => <MessageView key={message.id} message={message} />)
+            messages.map((message, index) => (
+              <MessageView
+                key={message.id}
+                message={message}
+                reverted={stagedIndex >= 0 && index >= stagedIndex}
+                actions={
+                  message.role === 'user' && canAct && !message.id.startsWith('draft')
+                    ? actionsFor(message.id)
+                    : undefined
+                }
+              />
+            ))
           )}
         </div>
       </div>
 
       <div className="osb-dock">
+        {staged ? (
+          <div className="osb-revert-bar" role="status">
+            <LuUndo2 {...ICON_SMALL} />
+            <span className="osb-revert-text">
+              Reverted to this message. Files were restored. Commit to drop the later messages, or
+              undo.
+            </span>
+            <span className="osb-revert-actions">
+              <Btn size="xs" variant="outline" disabled={revertBusy} onClick={() => void finishRevert(false)}>
+                Undo
+              </Btn>
+              <Btn size="xs" variant="primary" loading={revertBusy} onClick={() => void finishRevert(true)}>
+                Commit
+              </Btn>
+            </span>
+          </div>
+        ) : null}
         <PluginSlot name="composer.before" />
+        {supportsNew && inboxItems.length > 0 ? (
+          <div className="osb-inbox-panel">
+            <div className="osb-inbox-head">Pending Queue / Steer Inbox ({inboxItems.length})</div>
+            <ul className="osb-inbox-list">
+              {inboxItems.map((item) => (
+                <li key={item.id} className="osb-inbox-item">
+                  <span className="osb-inbox-type">{item.type}</span>
+                  <span className="osb-inbox-text osb-ellipsis">{item.text || '(empty prompt)'}</span>
+                  <div className="osb-delivery osb-inbox-switch">
+                    <button
+                      type="button"
+                      className={item.delivery === 'queue' ? 'is-on' : ''}
+                      onClick={async () => {
+                        if (props.onInboxUpdate) {
+                          await props.onInboxUpdate(item.id, 'queue')
+                          const next = await props.onInboxList?.()
+                          if (next) setInboxItems(next)
+                        }
+                      }}
+                    >
+                      Queue
+                    </button>
+                    <button
+                      type="button"
+                      className={item.delivery === 'steer' ? 'is-on' : ''}
+                      onClick={async () => {
+                        if (props.onInboxUpdate) {
+                          await props.onInboxUpdate(item.id, 'steer')
+                          const next = await props.onInboxList?.()
+                          if (next) setInboxItems(next)
+                        }
+                      }}
+                    >
+                      Steer
+                    </button>
+                  </div>
+                  <Btn
+                    size="xs"
+                    variant="outline"
+                    onClick={async () => {
+                      if (props.onInboxCancel) {
+                        await props.onInboxCancel(item.id)
+                        const next = await props.onInboxList?.()
+                        if (next) setInboxItems(next)
+                      }
+                    }}
+                  >
+                    Cancel
+                  </Btn>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
         {cards.map((card) => {
           if (card.kind === 'btw') {
             return (
@@ -850,6 +1231,10 @@ export function SessionPage(
           delivery={delivery}
           onDelivery={setDelivery}
           commands={commands}
+          agents={agents}
+          skills={catalog?.skills}
+          subagents={catalog?.subagents}
+          onFilesFind={props.onFilesFind}
           onSubmit={() => void submit()}
           onStop={onAbort}
           onPickCommand={pickCommand}
@@ -866,12 +1251,29 @@ export function SessionPage(
           }}
           popups={popups}
           textareaRef={areaRef}
+          attachments={supportsNew ? attachments : undefined}
+          onAttach={supportsNew ? (files) => void attach(files) : undefined}
+          onRemoveAttachment={removeAttachment}
+          attachError={attachError}
+          shellEnabled={supportsNew && !!props.onShell}
         />
         <p className="osb-dock-hint">
-          Enter to send, Shift+Enter for a new line, / for commands. Prompts are sent once and never
-          retried automatically.
+          Enter to send, Shift+Enter for a new line, / for commands
+          {supportsNew ? ', ! for a shell command' : ''}. Prompts are sent once and never retried
+          automatically.
         </p>
       </div>
+    </div>
+    {panelShown && props.clientRpc ? (
+      <SessionSidePanel
+        clientId={selectedClient}
+        sessionID={selectedSession}
+        rpc={props.clientRpc}
+        live={liveCapable}
+        drawer={!wide}
+        onClose={() => togglePanel(false)}
+      />
+    ) : null}
     </div>
   )
 }

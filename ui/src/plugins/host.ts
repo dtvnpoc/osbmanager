@@ -29,7 +29,7 @@ export type PluginBundle = {
 
 export type HostCallbacks = {
   /** Calls `plugins.rpc` for this plugin's client. The only network path a plugin has. */
-  rpc: (rpcID: string, method: string, input: unknown) => Promise<RpcReply>
+  rpc: (rpcID: string, method: string, input: unknown, directory?: string) => Promise<RpcReply>
   toast: (pluginName: string, toast: ToastInfo) => void
   changed: () => void
 }
@@ -258,7 +258,7 @@ export class PluginRuntime {
       case 'rpc': {
         const id = message.id
         this.callbacks
-          .rpc(message.rpcID, message.method, message.input)
+          .rpc(message.rpcID, message.method, message.input, message.directory)
           .then((result) => this.send({ type: 'rpc-result', id, result }))
           .catch((caught: unknown) =>
             this.send({

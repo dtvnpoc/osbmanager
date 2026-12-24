@@ -1,5 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { LuArrowUp, LuChevronDown, LuPlus, LuSquare } from 'react-icons/lu'
+import {
+  LuArrowUp,
+  LuChevronDown,
+  LuFileText,
+  LuPaperclip,
+  LuPlus,
+  LuSquare,
+  LuTerminal,
+  LuX,
+} from 'react-icons/lu'
+import { formatBytes, type Pending } from './attachments'
 import { filterCommands, type SlashCommand } from './commands'
 import type { Delivery } from './types'
 import { PluginSlot } from './plugins/PluginViews'
@@ -20,6 +30,10 @@ export type ComposerProps = {
   delivery: Delivery
   onDelivery: (value: Delivery) => void
   commands: SlashCommand[]
+  agents?: { id: string; name: string; description?: string }[]
+  skills?: { id: string; name: string; description?: string }[]
+  subagents?: { name: string; description?: string }[]
+  onFilesFind?: (query: string) => Promise<{ path: string; type: 'file' | 'directory' }[]>
   onSubmit: () => void
   onStop: () => void
   onPickCommand: (command: SlashCommand) => void
@@ -34,6 +48,13 @@ export type ComposerProps = {
   /** Popups that anchor to the composer (plus menu, pickers). */
   popups?: ReactNode
   textareaRef: React.RefObject<HTMLTextAreaElement | null>
+  /** Attachments (plugin 0.2.8+). Absent: no attach button, paste and drop are ignored. */
+  attachments?: Pending[]
+  onAttach?: (files: File[]) => void
+  onRemoveAttachment?: (id: string) => void
+  attachError?: string
+  /** `!command` runs in the session's shell (plugin 0.2.8+). */
+  shellEnabled?: boolean
 }
 
 export function Composer(props: ComposerProps) {
@@ -47,6 +68,10 @@ export function Composer(props: ComposerProps) {
     delivery,
     onDelivery,
     commands,
+    agents = [],
+    skills = [],
+    subagents = [],
+    onFilesFind,
     onSubmit,
     onStop,
     onPickCommand,
@@ -60,11 +85,129 @@ export function Composer(props: ComposerProps) {
     onModelChip,
     popups,
     textareaRef,
+    attachments = [],
+    onAttach,
+    onRemoveAttachment,
+    attachError,
+    shellEnabled,
   } = props
+
+  const fileRef = useRef<HTMLInputElement>(null)
+  const [dragging, setDragging] = useState(false)
+  const dragDepth = useRef(0)
+  const shellMode = !!shellEnabled && text.startsWith('!')
 
   const [dismissed, setDismissed] = useState(false)
   const [index, setIndex] = useState(0)
   const slashRef = useRef<HTMLDivElement>(null)
+
+  // @ mention handling
+  const [atQuery, setAtQuery] = useState<string | null>(null)
+  const [atIndex, setAtIndex] = useState(0)
+  const [fileResults, setFileResults] = useState<{ path: string; type: 'file' | 'directory' }[]>([])
+
+  useEffect(() => {
+    if (atQuery === null || !onFilesFind) {
+      setFileResults([])
+      return
+    }
+    let active = true
+    const handle = window.setTimeout(async () => {
+      const res = await onFilesFind(atQuery)
+      if (active) setFileResults(res)
+    }, 150)
+    return () => {
+      active = false
+      window.clearTimeout(handle)
+    }
+  }, [atQuery, onFilesFind])
+
+  // Detect @ query based on caret position or last word starting with @
+  useEffect(() => {
+    const el = textareaRef.current
+    if (!el) {
+      setAtQuery(null)
+      return
+    }
+    const pos = el.selectionStart ?? text.length
+    const textBefore = text.slice(0, pos)
+    const match = textBefore.match(/@([^\s@]*)$/)
+    if (match) {
+      setAtQuery(match[1])
+      setAtId(match.index!)
+    } else {
+      setAtQuery(null)
+    }
+  }, [text, textareaRef])
+
+  const [atId, setAtId] = useState(0)
+
+  const atItems = useMemo<PickItem[]>(() => {
+    if (atQuery === null) return []
+    const q = atQuery.toLowerCase()
+    const items: PickItem[] = []
+
+    // Files
+    for (const f of fileResults) {
+      if (f.path.toLowerCase().includes(q)) {
+        items.push({
+          id: 'file:' + f.path,
+          label: f.path,
+          title: f.path,
+          description: f.type,
+          group: 'Files',
+          onSelect: () => insertAtToken(f.path),
+        })
+      }
+    }
+
+    // Agents
+    for (const a of agents.concat(subagents as any)) {
+      if (a.name.toLowerCase().includes(q) || (a.description && a.description.toLowerCase().includes(q))) {
+        items.push({
+          id: 'agent:' + a.name,
+          label: a.name,
+          title: a.name,
+          description: a.description || 'Agent',
+          group: 'Agents',
+          onSelect: () => insertAtToken(a.name),
+        })
+      }
+    }
+
+    // Skills
+    for (const s of (skills || [])) {
+      if (s.name.toLowerCase().includes(q) || s.id.toLowerCase().includes(q)) {
+        items.push({
+          id: 'skill:' + s.id,
+          label: s.name,
+          title: s.name,
+          description: s.description || s.id,
+          group: 'Skills',
+          onSelect: () => insertAtToken(s.id),
+        })
+      }
+    }
+
+    return items
+  }, [atQuery, fileResults, agents, subagents, skills])
+
+  function insertAtToken(token: string) {
+    const el = textareaRef.current
+    const pos = el ? el.selectionStart ?? text.length : text.length
+    const before = text.slice(0, atId)
+    const after = text.slice(pos)
+    const nextText = `${before}@${token} ${after}`
+    onText(nextText)
+    setAtQuery(null)
+    window.setTimeout(() => {
+      if (el) {
+        const newPos = atId + token.length + 2
+        el.setSelectionRange(newPos, newPos)
+        el.focus()
+      }
+    }, 0)
+  }
 
   const query = SLASH_ONLY.test(text) ? text.slice(1) : null
   const matches = useMemo(
@@ -72,10 +215,11 @@ export function Composer(props: ComposerProps) {
     [commands, query],
   )
   const menuOpen = !disabled && query !== null && !dismissed && matches.length > 0
+  const atMenuOpen = !disabled && !shellMode && atQuery !== null && atItems.length > 0
 
   useEffect(() => {
     setIndex(0)
-  }, [query])
+  }, [query, atQuery])
 
   // Grow from one line to six, then scroll.
   useEffect(() => {
@@ -97,6 +241,30 @@ export function Composer(props: ComposerProps) {
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) return
+
+    if (atMenuOpen) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault()
+        setIndex((current) => (current + 1) % atItems.length)
+        return
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault()
+        setIndex((current) => (current - 1 + atItems.length) % atItems.length)
+        return
+      }
+      if (event.key === 'Enter' || event.key === 'Tab') {
+        if (event.key === 'Enter' && event.shiftKey) return
+        event.preventDefault()
+        atItems[Math.min(index, atItems.length - 1)]?.onSelect()
+        return
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setAtQuery(null)
+        return
+      }
+    }
 
     if (menuOpen) {
       if (event.key === 'ArrowDown') {
@@ -128,8 +296,14 @@ export function Composer(props: ComposerProps) {
     }
   }
 
-  const stopMode = running && !text.trim()
-  const canSend = !disabled && !sending && !!text.trim()
+  const hasContent = shellMode ? !!text.slice(1).trim() : !!text.trim()
+  const stopMode = running && !text.trim() && attachments.length === 0
+  const canSend = !disabled && !sending && hasContent
+
+  const takeFiles = (list: FileList | File[] | null | undefined) => {
+    const files = Array.from(list ?? [])
+    if (files.length && onAttach && !disabled) onAttach(files)
+  }
 
   return (
     <div className="osb-composer-wrap">
@@ -145,32 +319,130 @@ export function Composer(props: ComposerProps) {
         </div>
       ) : null}
 
+      {atMenuOpen ? (
+        <div className="osb-slash" role="presentation">
+          <div className="osb-slash-head">Mention files, agents, skills</div>
+          <OptionList
+            items={atItems}
+            index={index}
+            onHover={setIndex}
+            onPick={(item) => item.onSelect()}
+          />
+        </div>
+      ) : null}
+
       {popups}
 
       <form
-        className="osb-composer"
+        className={
+          'osb-composer' + (shellMode ? ' is-shell' : '') + (dragging ? ' is-dragging' : '')
+        }
         onSubmit={(event) => {
           event.preventDefault()
           if (stopMode) onStop()
           else onSubmit()
         }}
+        onDragEnter={(event) => {
+          if (!onAttach || disabled || !event.dataTransfer.types.includes('Files')) return
+          event.preventDefault()
+          dragDepth.current += 1
+          setDragging(true)
+        }}
+        onDragOver={(event) => {
+          if (!onAttach || disabled || !event.dataTransfer.types.includes('Files')) return
+          event.preventDefault()
+          event.dataTransfer.dropEffect = 'copy'
+        }}
+        onDragLeave={() => {
+          if (!dragging) return
+          dragDepth.current = Math.max(0, dragDepth.current - 1)
+          if (dragDepth.current === 0) setDragging(false)
+        }}
+        onDrop={(event) => {
+          if (!onAttach || disabled) return
+          event.preventDefault()
+          dragDepth.current = 0
+          setDragging(false)
+          takeFiles(event.dataTransfer.files)
+        }}
       >
-        <textarea
-          ref={textareaRef}
-          rows={1}
-          placeholder={placeholder}
-          aria-label="Message"
-          aria-autocomplete="list"
-          aria-expanded={menuOpen}
-          enterKeyHint="send"
-          disabled={disabled}
-          value={text}
-          onChange={(event) => {
-            setDismissed(false)
-            onText(event.target.value)
-          }}
-          onKeyDown={onKeyDown}
-        />
+        {dragging ? (
+          <div className="osb-drop-hint" aria-hidden>
+            <LuPaperclip {...ICON} /> Drop files to attach
+          </div>
+        ) : null}
+
+        {attachments.length ? (
+          <ul className="osb-attach-list" aria-label="Attached files">
+            {attachments.map((item) =>
+              item.preview ? (
+                <li key={item.id} className="osb-attach-thumb" title={`${item.name} · ${formatBytes(item.size)}`}>
+                  <img src={item.preview} alt={item.name} />
+                  <button
+                    type="button"
+                    className="osb-attach-remove"
+                    aria-label={`Remove ${item.name}`}
+                    onClick={() => onRemoveAttachment?.(item.id)}
+                  >
+                    <LuX size={12} className="osb-ico" />
+                  </button>
+                </li>
+              ) : (
+                <li key={item.id} className="osb-attach-chip" title={`${item.name} · ${formatBytes(item.size)}`}>
+                  <LuFileText {...ICON_SMALL} />
+                  <span className="osb-ellipsis">{item.name}</span>
+                  <span className="osb-attach-size">{formatBytes(item.size)}</span>
+                  <button
+                    type="button"
+                    className="osb-attach-x"
+                    aria-label={`Remove ${item.name}`}
+                    onClick={() => onRemoveAttachment?.(item.id)}
+                  >
+                    <LuX size={12} className="osb-ico" />
+                  </button>
+                </li>
+              ),
+            )}
+          </ul>
+        ) : null}
+        {attachError ? (
+          <p className="osb-attach-error" role="alert">
+            {attachError}
+          </p>
+        ) : null}
+
+        <div className="osb-composer-input">
+          {shellMode ? (
+            <span className="osb-shell-badge" title="Runs in the session folder on the computer">
+              <LuTerminal {...ICON_SMALL} /> Shell
+            </span>
+          ) : null}
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            placeholder={placeholder}
+            aria-label={shellMode ? 'Shell command' : 'Message'}
+            aria-autocomplete="list"
+            aria-expanded={menuOpen}
+            enterKeyHint="send"
+            spellCheck={!shellMode}
+            disabled={disabled}
+            value={text}
+            onChange={(event) => {
+              setDismissed(false)
+              onText(event.target.value)
+            }}
+            onKeyDown={onKeyDown}
+            onPaste={(event) => {
+              if (!onAttach) return
+              const files = Array.from(event.clipboardData.files ?? [])
+              if (files.length) {
+                event.preventDefault()
+                takeFiles(files)
+              }
+            }}
+          />
+        </div>
 
         <div className="osb-composer-row">
           <button
@@ -183,6 +455,31 @@ export function Composer(props: ComposerProps) {
           >
             <LuPlus {...ICON} />
           </button>
+          {onAttach ? (
+            <>
+              <button
+                type="button"
+                className="osb-composer-add"
+                title="Attach images, text or PDF (or paste, or drop)"
+                aria-label="Attach files"
+                disabled={disabled || shellMode}
+                onClick={() => fileRef.current?.click()}
+              >
+                <LuPaperclip {...ICON} />
+              </button>
+              <input
+                ref={fileRef}
+                type="file"
+                multiple
+                hidden
+                accept="image/*,text/*,application/pdf,application/json,.md,.json,.ts,.tsx,.js,.py,.rs,.go,.yaml,.yml,.toml"
+                onChange={(event) => {
+                  takeFiles(event.target.files)
+                  event.target.value = ''
+                }}
+              />
+            </>
+          ) : null}
 
           <div className="osb-chips">
             {agentLabel ? (
@@ -217,7 +514,7 @@ export function Composer(props: ComposerProps) {
             <PluginSlot name="composer.toolbar" />
           </div>
 
-          {running ? (
+          {running && !shellMode ? (
             <div className="osb-delivery" role="group" aria-label="While the agent is working">
               <button
                 type="button"
@@ -243,8 +540,8 @@ export function Composer(props: ComposerProps) {
           <button
             type="submit"
             className={'osb-send' + (stopMode ? ' is-stop' : '')}
-            title={stopMode ? 'Stop' : 'Send (Enter)'}
-            aria-label={stopMode ? 'Stop' : 'Send'}
+            title={stopMode ? 'Stop' : shellMode ? 'Run command (Enter)' : 'Send (Enter)'}
+            aria-label={stopMode ? 'Stop' : shellMode ? 'Run command' : 'Send'}
             disabled={stopMode ? disabled : !canSend}
           >
             {stopMode ? <LuSquare {...ICON_SMALL} /> : <LuArrowUp {...ICON} />}

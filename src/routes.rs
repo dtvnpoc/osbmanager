@@ -46,6 +46,9 @@ pub fn router() -> Router<AppState> {
         .merge(crate::sync::routes())
         .route("/api/clients/{id}/rpc", post(client_rpc))
         .route("/ws/client", get(client_socket))
+        .route("/ws/client/events", get(events_socket))
+        .route("/ws/ui", get(ui_socket))
+        .merge(crate::webhooks::routes())
         .merge(crate::sandbox::routes())
 }
 
@@ -399,6 +402,7 @@ async fn client_socket(
             .map(str::to_owned),
         compression: codec.map(Codec::name),
         access: sync && headers.get("x-osb-access").is_some_and(|h| h == "1"),
+        events: headers.get("x-osb-events").is_some_and(|h| h == "1"),
     };
     let mut response = upgrade
         .max_message_size(compression::MAX_MESSAGE_BYTES)
@@ -509,12 +513,14 @@ async fn run_client_socket(
         },
     );
 
+    state.live.client_online(&state, &client_id, &generation);
     let mut current_revision = -1;
     let (Ok(shared_config), Ok(computer)) = (
         crate::sandbox::shared_client(&state, &client_id),
         state.client_name(&client_id),
     ) else {
         state.bridge.unregister(&client_id, &generation);
+        state.live.client_offline(&client_id, &generation);
         return;
     };
     let peer = crate::settings::Peer {
@@ -615,6 +621,80 @@ async fn run_client_socket(
     }
 
     state.bridge.unregister(&client_id, &generation);
+    state.live.client_offline(&client_id, &generation);
+}
+
+/// On-demand session events from a client (docs/events.md).
+async fn events_socket(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Result<Response> {
+    let (client_id, token_hash) = state.client_for(&headers)?;
+    let ticket = headers
+        .get("x-osb-ticket")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    if !state
+        .bridge
+        .capabilities(&client_id)
+        .is_some_and(|c| c.events)
+        || !state.live.take_ticket(&client_id, ticket)
+    {
+        return Err(ApiError::unauthorized());
+    }
+    let codec = headers
+        .get(compression::HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(Codec::negotiate);
+    let ticket = ticket.to_owned();
+    let mut response = upgrade
+        .max_message_size(compression::MAX_MESSAGE_BYTES)
+        .max_frame_size(compression::MAX_MESSAGE_BYTES)
+        .on_upgrade(move |socket| async move {
+            let Some(generation) = state.live.open_events(&client_id, &ticket) else { return };
+            let mut socket = ClientSocket::new(socket, codec);
+            let mut heartbeat = time::interval(Duration::from_secs(20));
+            let mut last_seen = Instant::now();
+            loop {
+                tokio::select! {
+                    _ = heartbeat.tick() => {
+                        let current = state.live.events_current(&client_id, generation)
+                            && state.client_token_is_current(&client_id, &token_hash).unwrap_or(false);
+                        if !current || last_seen.elapsed() > Duration::from_secs(60) || socket.ping().await.is_err() {
+                            break;
+                        }
+                    }
+                    inbound = socket.recv() => {
+                        let Ok(message) = inbound else { break };
+                        last_seen = Instant::now();
+                        if !state.live.events_current(&client_id, generation) { break }
+                        if let Incoming::Json(Some(frame)) = message {
+                            if matches!(frame["type"].as_str(), Some("events" | "gap")) {
+                                state.live.forward_events(&client_id, generation, &frame);
+                            }
+                        }
+                    }
+                }
+            }
+            state.live.close_events(&state, &client_id, generation);
+        })
+        .into_response();
+    if let Some(codec) = codec {
+        response.headers_mut().insert(
+            compression::HEADER,
+            axum::http::HeaderValue::from_static(codec.name()),
+        );
+    }
+    Ok(response)
+}
+
+/// Browser live updates; authenticated by the first frame, never the URL.
+async fn ui_socket(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
+    upgrade
+        .max_message_size(64 * 1024)
+        .on_upgrade(move |socket| crate::live::run_browser(state, socket))
+        .into_response()
 }
 
 fn handle_client_frame(
@@ -626,6 +706,17 @@ fn handle_client_frame(
 ) {
     match frame.get("type").and_then(Value::as_str) {
         Some("response") => state.bridge.resolve(client_id, generation, &frame),
+        Some("status") => {
+            if state
+                .bridge
+                .capabilities(client_id)
+                .is_some_and(|c| c.events)
+                && state.bridge.current_generation(client_id).as_deref() == Some(generation)
+            {
+                let transitions = state.live.apply_status(client_id, generation, &frame);
+                crate::webhooks::dispatch(state, transitions);
+            }
+        }
         Some("settings_applied") => {
             if frame.get("revision").and_then(Value::as_i64) != Some(current_revision) {
                 return;

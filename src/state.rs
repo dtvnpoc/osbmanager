@@ -59,6 +59,8 @@ pub struct AppState {
     login_attempts: Arc<Mutex<VecDeque<i64>>>,
     pub sandbox_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) sandbox_revision: Arc<tokio::sync::Mutex<Option<i64>>>,
+    pub live: crate::live::LiveHub,
+    pub webhooks: crate::webhooks::Webhooks,
 }
 
 impl AppState {
@@ -103,6 +105,8 @@ impl AppState {
             login_attempts: Arc::default(),
             sandbox_lock: Arc::default(),
             sandbox_revision: Arc::default(),
+            live: Default::default(),
+            webhooks: Default::default(),
         })
     }
 
@@ -185,6 +189,19 @@ impl AppState {
             [auth::token_hash(token)],
         )?;
         Ok(())
+    }
+
+    /// Checks an admin session token given outside an HTTP header.
+    pub fn admin_token_valid(&self, token: &str) -> Result<bool> {
+        if !crate::live::token_shape_ok(token) {
+            return Ok(false);
+        }
+        let conn = self.db.lock()?;
+        Ok(conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM admin_sessions WHERE token_hash = ?1 AND expires_at > ?2)",
+            params![auth::token_hash(token), auth::now()],
+            |row| row.get(0),
+        )?)
     }
 
     pub fn authorize_admin(&self, headers: &HeaderMap) -> Result<()> {

@@ -2,6 +2,7 @@
  * Draws the UI tree a plugin worker sent. Everything here is plain React elements built from
  * validated data: no innerHTML, no plugin-provided styles or URLs except checked data: images.
  */
+import { Select } from '../Select'
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
 import { LuChevronDown, LuChevronRight } from 'react-icons/lu'
 import { iconFor } from './icons'
@@ -576,23 +577,17 @@ function PluginNode({ node, ctx }: { node: UiTree; ctx: RenderContext }): ReactN
         ? (p.options as { value?: unknown; label?: unknown }[])
         : []
       return (
-        <select
-          className="osb-input"
+        <Select
+          label={str(p.label) ?? str(p.placeholder) ?? 'Choose'}
+          placeholder={str(p.placeholder)}
           value={str(p.value) ?? ''}
           disabled={p.disabled === true}
-          onChange={(event) =>
-            change !== undefined && ctx.emit(change, { kind: 'change', value: event.target.value })
-          }
-        >
-          {str(p.placeholder) && !str(p.value) ? (
-            <option value="">{str(p.placeholder)}</option>
-          ) : null}
-          {options.map((option, index) => (
-            <option key={index} value={str(option.value) ?? ''}>
-              {str(option.label) ?? str(option.value) ?? ''}
-            </option>
-          ))}
-        </select>
+          options={options.map((option) => ({
+            value: str(option.value) ?? '',
+            label: str(option.label) ?? str(option.value) ?? '',
+          }))}
+          onChange={(value) => change !== undefined && ctx.emit(change, { kind: 'change', value })}
+        />
       )
     }
 

@@ -17,6 +17,8 @@ import { Skills } from './Skills'
 import { Providers } from './Providers'
 import { CONFIG_PATH, canonicalPath, strictObject, canonicalConfig } from './config'
 import { syncErrorText } from '../format'
+import { Select } from '../Select'
+import { WebhooksSettings } from '../Webhooks'
 import './sync.css'
 
 export type Controls = {
@@ -34,6 +36,7 @@ const tabs = [
   'Skills',
   'Logins',
   'Files',
+  'Webhooks',
 ] as const
 type Tab = (typeof tabs)[number]
 const when = (n: number | null) => (n ? new Date(n * 1000).toLocaleString() : 'Never')
@@ -161,6 +164,9 @@ export function SettingsPage({
             </Tabs.Content>
             <Tabs.Content value="Files">
               <Files {...props} />
+            </Tabs.Content>
+            <Tabs.Content value="Webhooks">
+              <WebhooksSettings api={api} clients={clients} />
             </Tabs.Content>
           </fieldset>
         </Tabs.Root>
@@ -368,20 +374,15 @@ function Pull({
     >
       {eligible.length ? (
         <div className="row">
-          <select
-            aria-label="Source machine"
+          <Select
+            label="Source machine"
             value={id}
-            onChange={(e) => {
-              setSource(e.target.value)
+            options={eligible.map((c) => ({ value: c.id, label: `${c.name} · ${c.location}` }))}
+            onChange={(v) => {
+              setSource(v)
               setPreview(undefined)
             }}
-          >
-            {eligible.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name} · {c.location}
-              </option>
-            ))}
-          </select>
+          />
           <Btn icon={<LuDownload {...ICON_SMALL} />} variant="outline" onClick={() => run(pull)}>
             Preview
           </Btn>

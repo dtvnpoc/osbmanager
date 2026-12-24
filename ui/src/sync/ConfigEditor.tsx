@@ -5,6 +5,7 @@ import type { McpState, Rule } from '../types'
 import { computers, describe, noAccess, RuleEditor, withRule } from './Access'
 import { fileBlob, replaceFile, upload, type Controls } from './SettingsPage'
 import { CONFIG_PATH, strictObject } from './config'
+import { Select } from '../Select'
 
 const MCP_STATES: { value: McpState; label: string }[] = [
   { value: 'on', label: 'On' },
@@ -51,8 +52,116 @@ export function ConfigEditor({
   const [status, setStatus] = useState<string[]>([])
   const [ruleFor, setRuleFor] = useState('')
   const [localName, setLocalName] = useState('')
+  const [importClient, setImportClient] = useState('')
+  const [importing, setImporting] = useState(false)
+  const [importPreview, setImportPreview] = useState<{
+    pull_id: string
+    client_name: string
+    client_id: string
+    servers: { name: string; type: 'local' | 'remote'; url?: string; command?: string[]; disabled?: boolean; [k: string]: unknown }[]
+  }>()
+  const [importSelected, setImportSelected] = useState<Record<string, boolean>>({})
+  const [importDefaults, setImportDefaults] = useState<Record<string, McpState>>({})
+  const [importSourceException, setImportSourceException] = useState<Record<string, boolean>>({})
   const access = state.access ?? noAccess
   const names = computers(clients)
+  const syncClients = clients.filter((c) => c.online && c.sync)
+  const defaultImportClientId = importClient || syncClients[0]?.id || ''
+
+  async function previewImport() {
+    if (!defaultImportClientId) return
+    setImporting(true)
+    try {
+      const client = clients.find((c) => c.id === defaultImportClientId)
+      const res = await api<{
+        pull_id: string
+        files: { path: string; sha256: string; status: string }[]
+      }>('/api/sync/pull', 'POST', {
+        client_id: defaultImportClientId,
+        profile: { defaults: ['config'], custom: [] },
+      })
+      const configJsonFile = res.files.find((f) => f.path === 'opencode.json' || f.path === '.opencode/opencode.json')
+      if (!configJsonFile) {
+        throw Error('No opencode.json found on this machine.')
+      }
+      const blob = await fileBlob(api, configJsonFile.sha256)
+      const content = await blob.text()
+      const cfg: Config = object(content)
+      const srvMap = cfg.mcp?.servers ?? {}
+      const list = Object.entries(srvMap).map(([name, s]) => ({
+        ...s,
+        name,
+        type: s.type,
+        url: s.url,
+        command: s.command,
+        disabled: s.disabled,
+      }))
+      setImportPreview({
+        pull_id: res.pull_id,
+        client_name: client?.name ?? defaultImportClientId,
+        client_id: defaultImportClientId,
+        servers: list,
+      })
+      const sel: Record<string, boolean> = {}
+      const defs: Record<string, McpState> = {}
+      const exc: Record<string, boolean> = {}
+      for (const s of list) {
+        sel[s.name] = !Object.hasOwn(servers, s.name)
+        defs[s.name] = s.disabled ? 'off' : 'on'
+        exc[s.name] = true
+      }
+      setImportSelected(sel)
+      setImportDefaults(defs)
+      setImportSourceException(exc)
+    } finally {
+      setImporting(false)
+    }
+  }
+
+  async function saveImport() {
+    if (!importPreview) return
+    const chosenServers = importPreview.servers.filter((s) => importSelected[s.name])
+    if (!chosenServers.length) return
+
+    let currentSource = source?.content ?? '{\n  "$schema": "https://opencode.ai/config.json"\n}\n'
+    let currentConfig = source?.config ?? {}
+
+    for (const s of chosenServers) {
+      const { name, disabled: _, ...serverData } = s
+      const at = ['mcp', 'servers', name]
+      currentSource = applyEdits(
+        currentSource,
+        modify(currentSource, at, serverData, {
+          formattingOptions: { insertSpaces: true, tabSize: 2, eol: '\n' },
+        }),
+      )
+      currentConfig = object(currentSource)
+    }
+
+    const updated = await upload(api, path, new Blob([currentSource]))
+    let nextAccess = { ...access, mcp: { ...access.mcp } }
+    for (const s of chosenServers) {
+      const defState = importDefaults[s.name] ?? 'on'
+      const addExc = importSourceException[s.name] !== false
+      const sourceName = importPreview.client_name
+      const computersMap = addExc && sourceName && defState !== 'on' ? { [sourceName]: 'on' as McpState } : {}
+      const rule: Rule<McpState> = { default: defState, computers: computersMap }
+      nextAccess = withRule(nextAccess, 'mcp', s.name, rule)
+    }
+
+    const profile = state.profile.defaults.includes('config')
+      ? state.profile
+      : { ...state.profile, defaults: [...state.profile.defaults, 'config'] }
+
+    await commit(`Import ${chosenServers.length} MCP servers from ${importPreview.client_name}`, {
+      pull_id: importPreview.pull_id,
+      files: replaceFile(state.files, updated),
+      profile,
+      access: nextAccess,
+    })
+    setImportPreview(undefined)
+  }
+
   async function saveRule(name: string, rule: Rule<McpState> | undefined) {
     await commit(rule ? `Set MCP access for ${name}` : `Use the config for MCP server ${name}`, {
       access: withRule(access, 'mcp', name, rule),
@@ -199,6 +308,85 @@ export function ConfigEditor({
         (mcp ? (
           <>
             <Block
+              title="Import MCP servers from a machine"
+              hint="Environment and headers values (may contain API keys) will be shared to every synced machine."
+            >
+              {syncClients.length ? (
+                <div className="row">
+                  <Select
+                    label="Online machine"
+                    value={defaultImportClientId}
+                    options={syncClients.map((c) => ({ value: c.id, label: `${c.name} · ${c.location}` }))}
+                    onChange={(v) => setImportClient(v)}
+                  />
+                  <Btn variant="outline" disabled={importing} onClick={() => run(previewImport)}>
+                    {importing ? 'Scanning…' : 'Preview servers'}
+                  </Btn>
+                </div>
+              ) : (
+                <Empty>Connect an online machine with sync enabled to import servers.</Empty>
+              )}
+              {importPreview && (
+                <div className="entry" style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '10px' }}>
+                  <div style={{ fontWeight: 600 }}>Servers found on {importPreview.client_name}:</div>
+                  {importPreview.servers.map((s) => {
+                    const isExisting = Object.hasOwn(servers, s.name)
+                    return (
+                      <div key={s.name} style={{ display: 'flex', flexDirection: 'column', gap: '6px', padding: '8px', border: '1px solid var(--line)', borderRadius: '6px', background: 'var(--raise)' }}>
+                        <div className="row">
+                          <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+                            <input
+                              type="checkbox"
+                              checked={!!importSelected[s.name]}
+                              onChange={(e) => setImportSelected({ ...importSelected, [s.name]: e.target.checked })}
+                            />
+                            <strong>{s.name}</strong> · {s.type} {isExisting ? '(already in config, check to replace)' : ''}
+                          </label>
+                          <small>{s.type === 'remote' ? s.url : s.command?.[0]}</small>
+                        </div>
+                        {importSelected[s.name] && (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', paddingLeft: '22px' }}>
+                            <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                              <span style={{ fontSize: '12px', color: 'var(--muted)' }}>Default access</span>
+                              <div style={{ width: '200px' }}>
+                                <Select
+                                  label={`Default access for ${s.name}`}
+                                  value={importDefaults[s.name] ?? 'on'}
+                                  options={MCP_STATES}
+                                  onChange={(v) => setImportDefaults({ ...importDefaults, [s.name]: v as McpState })}
+                                />
+                              </div>
+                            </label>
+                            {importDefaults[s.name] !== 'on' && (
+                              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', color: 'var(--muted)' }}>
+                                <input
+                                  type="checkbox"
+                                  checked={importSourceException[s.name] !== false}
+                                  onChange={(e) => setImportSourceException({ ...importSourceException, [s.name]: e.target.checked })}
+                                />
+                                Keep enabled on source machine ({importPreview.client_name}) via exception
+                              </label>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+                  {!importPreview.servers.length && <Empty>No servers found in opencode.json on this machine.</Empty>}
+                  <div className="row">
+                    <Btn
+                      variant="primary"
+                      disabled={!Object.values(importSelected).some(Boolean)}
+                      onClick={() => run(saveImport)}
+                    >
+                      Import selected & push
+                    </Btn>
+                    <Btn onClick={() => setImportPreview(undefined)}>Cancel</Btn>
+                  </div>
+                </div>
+              )}
+            </Block>
+            <Block
               title="MCP servers"
               hint="For OAuth, sign in once using /mcps, then import the account under Logins. Keep the same server name and URL."
             >
@@ -323,19 +511,20 @@ export function ConfigEditor({
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                 />
-                <select
-                  aria-label="Server type"
+                <Select
+                  label="Server type"
                   value={type}
-                  onChange={(e) => {
-                    setType(e.target.value as Server['type'])
+                  options={[
+                    { value: 'remote', label: 'Remote' },
+                    { value: 'local', label: 'Local' },
+                  ]}
+                  onChange={(v) => {
+                    setType(v as Server['type'])
                     setTarget('')
                     setText('{}')
                     setOauth('automatic')
                   }}
-                >
-                  <option value="remote">Remote</option>
-                  <option value="local">Local</option>
-                </select>
+                />
               </div>
               <input
                 aria-label={type === 'remote' ? 'Server URL' : 'Command array'}
@@ -348,11 +537,16 @@ export function ConfigEditor({
               {type === 'remote' && (
                 <label>
                   OAuth
-                  <select value={oauth} onChange={(e) => setOauth(e.target.value)}>
-                    <option value="automatic">Automatic</option>
-                    <option value="custom">Custom registration</option>
-                    <option value="off">Off</option>
-                  </select>
+                  <Select
+                    label="OAuth mode"
+                    value={oauth}
+                    options={[
+                      { value: 'automatic', label: 'Automatic' },
+                      { value: 'custom', label: 'Custom registration' },
+                      { value: 'off', label: 'Off' },
+                    ]}
+                    onChange={(v) => setOauth(v)}
+                  />
                 </label>
               )}
               <label>

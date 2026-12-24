@@ -123,7 +123,7 @@ export type WorkerToHost =
   | { type: 'render'; key: string; tree: UiTree | null }
   | { type: 'dialog'; action: 'open' | 'close'; id?: string }
   | { type: 'toast'; toast: ToastInfo }
-  | { type: 'rpc'; id: number; rpcID: string; method: string; input?: unknown }
+  | { type: 'rpc'; id: number; rpcID: string; method: string; input?: unknown; directory?: string }
   | { type: 'open-url'; url: string }
   | { type: 'copy-text'; text: string }
   | { type: 'store-set'; key: string; value: unknown }
@@ -327,7 +327,15 @@ export function parseWorkerMessage(value: unknown): WorkerToHost | null {
       const rpcID = str(value.rpcID, 64)
       const method = str(value.method, 128)
       if (typeof value.id !== 'number' || !rpcID || !RPC_ID_RE.test(rpcID) || !method) return null
-      return { type: 'rpc', id: value.id, rpcID, method, input: cleanValue(value.input, 0) }
+      const directory = str(value.directory, 4096)
+      return {
+        type: 'rpc',
+        id: value.id,
+        rpcID,
+        method,
+        input: cleanValue(value.input, 0),
+        ...(directory ? { directory } : {}),
+      }
     }
     case 'open-url': {
       const url = str(value.url, 2048)

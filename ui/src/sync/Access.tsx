@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Btn } from '../ui'
+import { Select, type SelectOption } from '../Select'
 import type { Access, Client, Rule } from '../types'
 
 /**
@@ -51,17 +52,12 @@ export function RuleEditor<T extends string | boolean>({
   const [adding, setAdding] = useState('')
   const label = (value: T) => options.find((o) => o.value === value)?.label ?? String(value)
   const pick = (value: T, onChange: (value: T) => void, aria: string) => (
-    <select
-      aria-label={aria}
+    <Select
+      label={aria}
       value={String(value)}
-      onChange={(e) => onChange(options.find((o) => String(o.value) === e.target.value)!.value)}
-    >
-      {options.map((o) => (
-        <option key={String(o.value)} value={String(o.value)}>
-          {o.label}
-        </option>
-      ))}
-    </select>
+      options={options.map((o) => ({ value: String(o.value), label: o.label }))}
+      onChange={(v) => onChange(options.find((o) => String(o.value) === v)!.value)}
+    />
   )
   const rest = names.filter((n) => !(n in draft.computers))
   const clean = () => ({
@@ -101,12 +97,13 @@ export function RuleEditor<T extends string | boolean>({
       ))}
       {rest.length > 0 && (
         <div className="row">
-          <select aria-label="Computer" value={adding} onChange={(e) => setAdding(e.target.value)}>
-            <option value="">Add an exception for…</option>
-            {rest.map((n) => (
-              <option key={n}>{n}</option>
-            ))}
-          </select>
+          <Select
+            label="Computer"
+            placeholder="Add an exception for…"
+            value={adding}
+            options={rest.map((n) => ({ value: n, label: n }))}
+            onChange={(v) => setAdding(v)}
+          />
           <Btn
             size="xs"
             disabled={!adding}

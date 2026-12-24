@@ -1,0 +1,318 @@
+//! Live updates end to end: browser socket auth, status feed fan-out, on-demand
+//! events socket with single-use tickets, and event filtering per session.
+
+use futures_util::{SinkExt, StreamExt};
+use osbmanager::{
+    routes,
+    state::{AppConfig, AppState},
+};
+use serde_json::{json, Value};
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
+
+const EMAIL: &str = "admin@example.com";
+const PASSWORD: &str = "correct horse battery staple";
+
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+struct Harness {
+    base: String,
+    http: reqwest::Client,
+    _dir: tempfile::TempDir,
+}
+
+impl Harness {
+    async fn start() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let config = AppConfig {
+            public_url: base.clone(),
+            sandbox_root: "/sandbox".into(),
+            sandbox_manager_url: base.clone(),
+            sandbox_image: "unused".into(),
+            sandbox_add_host: None,
+            sandbox_network: "osb-sandboxes".into(),
+            manager_container: None,
+        };
+        let state = AppState::open(
+            &dir.path().join("manager.duckdb"),
+            Some(EMAIL.into()),
+            Some(PASSWORD.into()),
+            config,
+        )
+        .unwrap();
+        let app = routes::router().with_state(state);
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Self {
+            base,
+            http: reqwest::Client::new(),
+            _dir: dir,
+        }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base)
+    }
+
+    fn ws(&self, path: &str) -> String {
+        format!("{}{path}", self.base.replace("http", "ws"))
+    }
+
+    async fn login(&self) -> String {
+        let response: Value = self
+            .http
+            .post(self.url("/api/login"))
+            .json(&json!({ "email": EMAIL, "password": PASSWORD }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        response["token"].as_str().unwrap().to_owned()
+    }
+
+    async fn enroll(&self, admin: &str) -> String {
+        let device: Value = self
+            .http
+            .post(self.url("/oauth/device/code"))
+            .form(&[
+                ("client_id", "osbplugin"),
+                ("name", "live"),
+                ("location", "/p"),
+            ])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        self.http
+            .post(self.url("/api/devices/approve"))
+            .bearer_auth(admin)
+            .json(&json!({ "user_code": device["user_code"] }))
+            .send()
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        let issued: Value = self
+            .http
+            .post(self.url("/oauth/token"))
+            .form(&[
+                ("client_id", "osbplugin"),
+                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+                ("device_code", device["device_code"].as_str().unwrap()),
+            ])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        issued["access_token"].as_str().unwrap().to_owned()
+    }
+
+    async fn client_socket(&self, token: &str) -> Socket {
+        let mut request = self.ws("/ws/client").into_client_request().unwrap();
+        let headers = request.headers_mut();
+        headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+        headers.insert("x-osb-plugin", "0.2.8".parse().unwrap());
+        headers.insert("x-osb-events", "1".parse().unwrap());
+        tokio_tungstenite::connect_async(request).await.unwrap().0
+    }
+
+    async fn events_socket(&self, token: &str, ticket: &str) -> Result<Socket, ()> {
+        let mut request = self.ws("/ws/client/events").into_client_request().unwrap();
+        let headers = request.headers_mut();
+        headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+        headers.insert("x-osb-ticket", ticket.parse().unwrap());
+        tokio_tungstenite::connect_async(request)
+            .await
+            .map(|(s, _)| s)
+            .map_err(|_| ())
+    }
+
+    async fn browser(&self, admin: &str) -> Socket {
+        let (mut socket, _) = tokio_tungstenite::connect_async(self.ws("/ws/ui"))
+            .await
+            .unwrap();
+        send(&mut socket, json!({ "type": "auth", "token": admin })).await;
+        assert_eq!(next_of(&mut socket, "ready").await["type"], "ready");
+        socket
+    }
+}
+
+async fn send(socket: &mut Socket, value: Value) {
+    socket
+        .send(Message::Text(value.to_string().into()))
+        .await
+        .unwrap();
+}
+
+/// Next JSON frame whose type is `kind`, skipping others.
+async fn next_of(socket: &mut Socket, kind: &str) -> Value {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match socket.next().await.expect("closed").expect("error") {
+                Message::Text(text) => {
+                    let value: Value = serde_json::from_str(&text).unwrap();
+                    if value["type"] == kind {
+                        break value;
+                    }
+                }
+                _ => continue,
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no {kind} frame"))
+}
+
+async fn close_code(socket: &mut Socket) -> Option<u16> {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Close(frame))) => break frame.map(|f| u16::from(f.code)),
+                None | Some(Err(_)) => break None,
+                _ => continue,
+            }
+        }
+    })
+    .await
+    .expect("socket stayed open")
+}
+
+#[tokio::test]
+async fn browser_socket_requires_an_admin_token_frame() {
+    let harness = Harness::start().await;
+    let (mut socket, _) = tokio_tungstenite::connect_async(harness.ws("/ws/ui"))
+        .await
+        .unwrap();
+    send(
+        &mut socket,
+        json!({ "type": "auth", "token": "f".repeat(64) }),
+    )
+    .await;
+    assert_eq!(close_code(&mut socket).await, Some(4401));
+
+    let (mut silent, _) = tokio_tungstenite::connect_async(harness.ws("/ws/ui"))
+        .await
+        .unwrap();
+    assert_eq!(
+        close_code(&mut silent).await,
+        Some(4401),
+        "5 s auth timeout"
+    );
+}
+
+#[tokio::test]
+async fn status_feed_watch_tickets_and_filtered_events() {
+    let harness = Harness::start().await;
+    let admin = harness.login().await;
+    let token = harness.enroll(&admin).await;
+    let mut control = harness.client_socket(&token).await;
+    let mut browser = harness.browser(&admin).await;
+    let clients: Vec<Value> = harness
+        .http
+        .get(harness.url("/api/clients"))
+        .bearer_auth(&admin)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let client = clients[0]["id"].as_str().unwrap().to_owned();
+
+    // Status from the plugin reaches the browser, sanitized.
+    send(
+        &mut control,
+        json!({ "type": "status", "full": true, "sessions": [
+            { "id": "s1", "title": "One", "state": "busy", "pending": { "permissions": 1 }, "secret": "x" }
+        ] }),
+    )
+    .await;
+    let status = next_of(&mut browser, "status").await;
+    assert_eq!(status["client"], client.as_str());
+    assert_eq!(status["sessions"][0]["state"], "busy");
+    assert!(status["sessions"][0].get("secret").is_none());
+
+    // Watching a session sends the plugin a watch frame with a ticket.
+    send(
+        &mut browser,
+        json!({ "type": "watch", "client": client, "sessions": ["s1"] }),
+    )
+    .await;
+    let watch = next_of(&mut control, "watch").await;
+    assert_eq!(watch["sessions"], json!(["s1"]));
+    let ticket = watch["ticket"].as_str().unwrap().to_owned();
+
+    assert!(harness.events_socket(&token, "wrong").await.is_err());
+    let mut events = harness.events_socket(&token, &ticket).await.unwrap();
+    assert!(
+        harness.events_socket(&token, &ticket).await.is_err(),
+        "tickets are single use"
+    );
+
+    send(
+        &mut events,
+        json!({ "type": "events", "events": [
+            { "type": "session.text.delta", "seq": 1, "data": { "sessionID": "s1", "delta": "hi" } },
+            { "type": "session.text.delta", "seq": 2, "data": { "sessionID": "other", "delta": "no" } }
+        ] }),
+    )
+    .await;
+    let forwarded = next_of(&mut browser, "events").await;
+    let list = forwarded["events"].as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["data"]["delta"], "hi");
+
+    send(&mut events, json!({ "type": "gap" })).await;
+    assert_eq!(
+        next_of(&mut browser, "gap").await["client"],
+        client.as_str()
+    );
+
+    // A dropped events socket gets a fresh ticket without another browser watch.
+    events.close(None).await.unwrap();
+    let retry = next_of(&mut control, "watch").await;
+    assert_eq!(retry["sessions"], json!(["s1"]));
+    assert_ne!(retry["ticket"], ticket);
+    let mut events = harness
+        .events_socket(&token, retry["ticket"].as_str().unwrap())
+        .await
+        .unwrap();
+    send(&mut events, json!({"type":"gap"})).await;
+    next_of(&mut browser, "gap").await;
+    send(
+        &mut browser,
+        json!({"type":"watch","client":client,"sessions":["s2"]}),
+    )
+    .await;
+    let update = next_of(&mut control, "watch").await;
+    assert_eq!(update["sessions"], json!(["s2"]));
+    assert!(
+        update.get("ticket").is_none(),
+        "reuse a healthy events socket"
+    );
+
+    // The client going away clears its status for browsers.
+    control.close(None).await.unwrap();
+    let cleared = loop {
+        let frame = next_of(&mut browser, "status").await;
+        if frame["full"] == true && frame["sessions"].as_array().unwrap().is_empty() {
+            break frame;
+        }
+    };
+    assert_eq!(cleared["client"], client.as_str());
+    let mut control = harness.client_socket(&token).await;
+    let restored = next_of(&mut control, "watch").await;
+    assert_eq!(restored["sessions"], json!(["s2"]));
+    assert!(harness
+        .events_socket(&token, restored["ticket"].as_str().unwrap())
+        .await
+        .is_ok());
+}

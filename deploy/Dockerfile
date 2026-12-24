@@ -1,4 +1,4 @@
-﻿# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1
 #
 # OSB Manager: Rust server, web UI and the sandbox image build context.
 # The host Docker Engine runs sandboxes. Build context: repository root.
@@ -14,7 +14,7 @@
 # memory hungry; raise it on machines with more than 8 GB of RAM.
 
 ARG OSBPLUGIN_REPO=https://github.com/dtvnpoc/osbplugin.git
-ARG OSBPLUGIN_REF=v0.2.7
+ARG OSBPLUGIN_REF=v0.2.8
 
 FROM node:24-bookworm-slim AS ui
 WORKDIR /src/ui

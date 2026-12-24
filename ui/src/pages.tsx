@@ -1,9 +1,10 @@
-﻿export { SettingsPage } from './sync/SettingsPage'
+export { SettingsPage } from './sync/SettingsPage'
 import { useMemo, useState, type RefObject } from 'react'
 import { Checkbox } from '@chakra-ui/react'
 import { LuPlus, LuSearch, LuX } from 'react-icons/lu'
 import { letterOf, projectFor, projectLabel, shortId, syncErrorText, timeAgo, inProject } from './format'
 import { PluginSlot } from './plugins/PluginViews'
+import { SessionBadge } from './LiveBadges'
 import type { Device, ManagerViewProps } from './types'
 import {
   Block,
@@ -28,7 +29,7 @@ function isLocalUrl(url: string) {
 export function ConnectGuide({ publicUrl }: { publicUrl: string }) {
   const [copied, setCopied] = useState(false)
   const url = publicUrl.trim().replace(/\/+$/, '')
-  const command = `npx --yes --package=https://github.com/dtvnpoc/osbplugin/releases/download/v0.2.7/setup-osb-0.2.7.tgz -- setup-osb --host ${url || '<publicUrl>'} --sync`
+  const command = `npx --yes --package=https://github.com/dtvnpoc/osbplugin/releases/download/v0.2.8/setup-osb-0.2.8.tgz -- setup-osb --host ${url || '<publicUrl>'} --sync`
   const insecure = url !== '' && !url.toLowerCase().startsWith('https://') && !isLocalUrl(url)
   const local = url !== '' && isLocalUrl(url)
 
@@ -119,6 +120,7 @@ export function HomePage({
   onNewSession,
   onSync,
   onRevoke,
+  sessionStatus,
 }: ManagerViewProps & {
   query: string
   onQuery: (value: string) => void
@@ -302,7 +304,11 @@ export function HomePage({
                             </span>
                             <span className="osb-row-title">{session.title || 'Untitled'}</span>
                             <span className="osb-row-project">{label}</span>
-                            {session.busy ? <Spinner /> : null}
+                            {sessionStatus?.[session.id] ? (
+                              <SessionBadge entry={sessionStatus[session.id]} />
+                            ) : session.busy ? (
+                              <Spinner />
+                            ) : null}
                             {session.updated ? (
                               <span className="osb-row-time">{timeAgo(session.updated)}</span>
                             ) : null}

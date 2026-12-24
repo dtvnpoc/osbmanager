@@ -1,4 +1,4 @@
-﻿# Deploying OSB Manager
+# Deploying OSB Manager
 
 OSB Manager runs the Rust server and web UI in one container. It uses the
 host Docker Engine for workers. External OpenCode clients use the public HTTPS
@@ -249,7 +249,7 @@ git clone https://github.com/dtvnpoc/osbmanager && cd osbmanager
 docker build -f deploy/Dockerfile -t osbmanager .
 ```
 
-osbplugin is fetched from GitHub at `v0.2.7` (`--build-arg OSBPLUGIN_REF=<branch or tag>`).
+osbplugin is fetched from GitHub at `v0.2.8` (`--build-arg OSBPLUGIN_REF=<branch or tag>`).
 To bundle a local checkout instead:
 
 ```sh

@@ -34,6 +34,8 @@ pub struct Capabilities {
     /// The plugin applies per-computer MCP rules and installs limited skills
     /// outside a read-only shared config.
     pub access: bool,
+    /// The plugin sends a status feed and opens an events socket on demand.
+    pub events: bool,
 }
 
 struct PendingRequest {
@@ -106,6 +108,18 @@ impl ClientBridge {
             .ok()?
             .get(client_id)
             .map(|peer| peer.generation.clone())
+    }
+
+    /// Queues a frame on a client's control socket without waiting for a reply.
+    pub fn send_frame(&self, client_id: &str, generation: &str, frame: Value) -> Result<()> {
+        let peers = self.peers.lock().expect("peer registry lock poisoned");
+        let peer = peers
+            .get(client_id)
+            .filter(|p| p.generation == generation && p.capabilities.events)
+            .ok_or_else(|| ApiError::unavailable("Client offline"))?;
+        peer.outbound
+            .try_send(frame)
+            .map_err(|_| ApiError::unavailable("Client is busy"))
     }
 
     pub fn publish_settings(&self, settings: &Settings) {
@@ -249,7 +263,8 @@ impl Drop for PendingCleanup {
 pub fn rpc_timeout(method: &str) -> Duration {
     match method {
         "sessions.btw" | "sessions.rename" | "sync.scan" | "sync.read" | "sync.credentials"
-        | "config.reload" => LONG_RPC_TIMEOUT,
+        | "config.reload" | "mcp.connect" | "sessions.shell" | "sessions.fork" | "fs.read"
+        | "sessions.diff" | "vcs.diff" => LONG_RPC_TIMEOUT,
         _ => RPC_TIMEOUT,
     }
 }
@@ -257,6 +272,11 @@ pub fn rpc_timeout(method: &str) -> Duration {
 const ID: usize = 256;
 const NAME: usize = 128;
 const PROMPT: usize = 64 * 1024;
+/// Base64 attachment data (about 1.4 MiB of files), leaving room in one
+/// 2 MiB socket message for the prompt text and JSON.
+const MAX_ATTACHMENT_DATA: usize = 1900 * 1024;
+const _: () =
+    assert!(crate::compression::MAX_MESSAGE_BYTES > MAX_ATTACHMENT_DATA + PROMPT + 64 * 1024);
 
 /// Checks an RPC against the fixed allowlist. Every method declares exactly
 /// which keys it accepts; unknown keys or methods are rejected before
@@ -290,10 +310,76 @@ pub fn validate_rpc(method: &str, params: &Value) -> Result<()> {
             rules.only(&["sessionID"]) && rules.session()
         }
         "sessions.prompt" => {
-            rules.only(&["sessionID", "text", "delivery"])
-                && rules.session()
+            rules.only(&[
+                "sessionID",
+                "text",
+                "delivery",
+                "files",
+                "agents",
+                "skills",
+                "attachments",
+            ]) && rules.session()
                 && rules.text("text", PROMPT)
                 && rules.optional_choice("delivery", &["steer", "queue"])
+                && rules.mentions("files", "path", 4096)
+                && rules.mentions("agents", "name", NAME)
+                && rules.mentions("skills", "id", ID)
+                && rules.attachments("attachments")
+        }
+        "sessions.diff" => {
+            rules.only(&["sessionID", "from", "to"])
+                && rules.session()
+                && rules.optional_text("from", ID)
+                && rules.optional_text("to", ID)
+        }
+        "vcs.status" | "sessions.revert.commit" | "sessions.revert.clear" => {
+            rules.only(&["sessionID"]) && rules.session()
+        }
+        "vcs.diff" => {
+            rules.only(&["sessionID", "mode"])
+                && rules.session()
+                && rules.optional_choice("mode", &["working", "branch"])
+        }
+        "fs.list" => {
+            rules.only(&["sessionID", "path"])
+                && rules.session()
+                && rules.optional_string("path", 4096)
+        }
+        "fs.read" => {
+            rules.only(&["sessionID", "path"]) && rules.session() && rules.text("path", 4096)
+        }
+        "sessions.revert.stage" => {
+            rules.only(&["sessionID", "messageID"])
+                && rules.session()
+                && rules.text("messageID", ID)
+        }
+        "sessions.fork" => {
+            rules.only(&["sessionID", "messageID"])
+                && rules.session()
+                && rules.optional_text("messageID", ID)
+        }
+        "sessions.shell" => {
+            rules.only(&["sessionID", "command"])
+                && rules.session()
+                && rules.text("command", 8 * 1024)
+        }
+        "sessions.inbox" | "mcp.list" => rules.only(&["sessionID"]) && rules.session(),
+        "sessions.inbox.update" => {
+            rules.only(&["sessionID", "inboxID", "delivery"])
+                && rules.session()
+                && rules.text("inboxID", ID)
+                && rules.choice("delivery", &["steer", "queue"])
+        }
+        "sessions.inbox.cancel" => {
+            rules.only(&["sessionID", "inboxID"]) && rules.session() && rules.text("inboxID", ID)
+        }
+        "files.find" => {
+            rules.only(&["sessionID", "query"])
+                && rules.session()
+                && rules.optional_string("query", 256)
+        }
+        "mcp.connect" | "mcp.disconnect" => {
+            rules.only(&["sessionID", "name"]) && rules.session() && rules.text("name", NAME)
         }
         "sessions.command" => {
             rules.only(&["sessionID", "name", "text"])
@@ -342,7 +428,8 @@ pub fn validate_rpc(method: &str, params: &Value) -> Result<()> {
         "plugins.list" => rules.only(&[]),
         "plugins.gui" => rules.only(&["id"]) && rules.plugin_id("id"),
         "plugins.rpc" => {
-            rules.only(&["rpcID", "method", "input"])
+            rules.only(&["rpcID", "method", "input", "directory"])
+                && rules.optional_text("directory", 4096)
                 && rules.plugin_id("rpcID")
                 && rules.text("method", NAME)
                 && rules.json_size("input", PROMPT)
@@ -429,6 +516,57 @@ impl RpcParams<'_> {
             .is_none_or(|value| value.to_string().len() <= max)
     }
 
+    /// Prompt attachments: up to 10 `{name, mime, data}` with base64 data,
+    /// together small enough to fit in one socket message.
+    fn attachments(&self, key: &str) -> bool {
+        let Some(value) = self.params.get(key) else {
+            return true;
+        };
+        let Some(items) = value.as_array() else {
+            return false;
+        };
+        let mut total = 0;
+        items.len() <= 10
+            && items.iter().all(|item| {
+                let text = |k: &str, max: usize| {
+                    item.get(k)
+                        .and_then(Value::as_str)
+                        .filter(|t| !t.is_empty() && t.len() <= max)
+                };
+                let (Some(_), Some(_), Some(data)) = (
+                    text("name", 256),
+                    text("mime", 128),
+                    text("data", MAX_ATTACHMENT_DATA),
+                ) else {
+                    return false;
+                };
+                total += data.len();
+                item.as_object().is_some_and(|o| o.len() == 3) && total <= MAX_ATTACHMENT_DATA
+            })
+    }
+
+    /// `@` mentions: up to 20 `{<key>, start, end}` objects with a short text key.
+    fn mentions(&self, field: &str, key: &str, max: usize) -> bool {
+        let Some(value) = self.params.get(field) else {
+            return true;
+        };
+        value.as_array().is_some_and(|items| {
+            items.len() <= 20
+                && items.iter().all(|item| {
+                    item.as_object().is_some_and(|item| {
+                        item.len() == 3
+                            && item
+                                .get(key)
+                                .and_then(Value::as_str)
+                                .is_some_and(|text| !text.is_empty() && text.len() <= max)
+                            && ["start", "end"]
+                                .iter()
+                                .all(|k| item.get(*k).is_some_and(Value::is_u64))
+                    })
+                })
+        })
+    }
+
     /// Form answers map field keys to strings, numbers, booleans, or string lists.
     fn form_answer(&self, key: &str) -> bool {
         let Some(answer) = self.params.get(key).and_then(Value::as_object) else {
@@ -467,6 +605,81 @@ mod tests {
             &json!({"sessionID": "s", "requestID": "r", "decision": "allow"})
         )
         .is_err());
+    }
+
+    #[test]
+    fn parity_rpcs_are_allowlisted_with_bounds() {
+        let ok = |m: &str, p: Value| validate_rpc(m, &p).is_ok();
+        assert!(ok("sessions.diff", json!({"sessionID":"s"})));
+        assert!(ok("vcs.diff", json!({"sessionID":"s","mode":"branch"})));
+        assert!(!ok("vcs.diff", json!({"sessionID":"s","mode":"committed"})));
+        assert!(ok("fs.list", json!({"sessionID":"s"})));
+        assert!(ok("fs.read", json!({"sessionID":"s","path":"src/a.rs"})));
+        assert!(!ok("fs.read", json!({"sessionID":"s"})));
+        assert!(ok(
+            "sessions.revert.stage",
+            json!({"sessionID":"s","messageID":"m"})
+        ));
+        assert!(ok("sessions.revert.commit", json!({"sessionID":"s"})));
+        assert!(ok("sessions.fork", json!({"sessionID":"s"})));
+        assert!(ok(
+            "sessions.shell",
+            json!({"sessionID":"s","command":"ls"})
+        ));
+        assert!(!ok(
+            "sessions.shell",
+            json!({"sessionID":"s","command":"x".repeat(9000)})
+        ));
+        let image = json!({"name":"a.png","mime":"image/png","data":"aGk="});
+        assert!(ok(
+            "sessions.prompt",
+            json!({"sessionID":"s","text":"x","attachments":[image]})
+        ));
+        assert!(!ok(
+            "sessions.prompt",
+            json!({"sessionID":"s","text":"x","attachments":[{"name":"a","mime":"image/png","data":"x","extra":1}]})
+        ));
+        let big = json!({"name":"a","mime":"image/png","data":"A".repeat(1024 * 1024)});
+        assert!(!ok(
+            "sessions.prompt",
+            json!({"sessionID":"s","text":"x","attachments":[big.clone(), big]})
+        ));
+    }
+
+    #[test]
+    fn session_inbox_mcp_and_mentions_are_allowlisted() {
+        let ok = |m: &str, p: Value| validate_rpc(m, &p).is_ok();
+        assert!(ok("sessions.inbox", json!({"sessionID":"s"})));
+        assert!(ok(
+            "sessions.inbox.update",
+            json!({"sessionID":"s","inboxID":"i","delivery":"queue"})
+        ));
+        assert!(!ok(
+            "sessions.inbox.update",
+            json!({"sessionID":"s","inboxID":"i","delivery":"now"})
+        ));
+        assert!(ok(
+            "sessions.inbox.cancel",
+            json!({"sessionID":"s","inboxID":"i"})
+        ));
+        assert!(ok("files.find", json!({"sessionID":"s","query":"read"})));
+        assert!(ok("mcp.connect", json!({"sessionID":"s","name":"browse"})));
+        assert!(!ok(
+            "mcp.connect",
+            json!({"sessionID":"s","name":"browse","url":"x"})
+        ));
+        assert!(ok(
+            "sessions.prompt",
+            json!({"sessionID":"s","text":"@a.md hi","files":[{"path":"a.md","start":0,"end":5}]})
+        ));
+        assert!(!ok(
+            "sessions.prompt",
+            json!({"sessionID":"s","text":"x","files":[{"path":"a.md","start":-1,"end":5}]})
+        ));
+        assert!(!ok(
+            "sessions.prompt",
+            json!({"sessionID":"s","text":"x","agents":[{"name":"a","start":0,"end":1,"extra":1}]})
+        ));
     }
 
     #[test]

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { FormAnswer, FormField, FormValue, PendingForm } from './types'
 import { Btn } from './ui'
+import { Select } from './Select'
 
 function initialValue(field: FormField): FormValue | undefined {
   if (field.default !== undefined) return field.default
@@ -95,19 +96,16 @@ function FieldInput({
 
   if (field.type === 'string' && field.options?.length) {
     return (
-      <select
-        id={id}
-        className="osb-input"
+      <Select
+        label={field.title || field.key}
+        placeholder="—"
         value={typeof value === 'string' ? value : ''}
-        onChange={(event) => onChange(event.target.value === '' ? undefined : event.target.value)}
-      >
-        {!field.required ? <option value="">—</option> : null}
-        {field.options.map((option) => (
-          <option key={option.value} value={option.value}>
-            {option.label}
-          </option>
-        ))}
-      </select>
+        options={[
+          ...(field.required ? [] : [{ value: '', label: '—' }]),
+          ...field.options.map((o) => ({ value: o.value, label: o.label })),
+        ]}
+        onChange={(v) => onChange(v === '' ? undefined : v)}
+      />
     )
   }
 

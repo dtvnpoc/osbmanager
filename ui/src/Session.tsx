@@ -7,6 +7,7 @@ import {
   LuDownload,
   LuEllipsis,
   LuGitFork,
+  LuGlobe,
   LuFlag,
   LuMinimize2,
   LuPanelRight,
@@ -59,6 +60,7 @@ import {
   type PickItem,
 } from './ui'
 
+const BrowserAttachment = lazy(() => import('./BrowserAttachment').then((m) => ({ default: m.BrowserAttachment })))
 const SessionLog = lazy(() => import('./SessionLog').then((m) => ({ default: m.SessionLog })))
 const TerminalPanel = lazy(() => import('./TerminalPanel').then((m) => ({ default: m.TerminalPanel })))
 
@@ -450,6 +452,8 @@ export function SessionPage(
     // Only the desktop column is remembered; the mobile drawer always starts closed.
     if (wide) localStorage.setItem(PANEL_KEY, open ? '1' : '0')
   }
+  const [browserOpen, setBrowserOpen] = useState(false)
+  const browserAvailable = hasSession && !offline && atLeast(clientVersion, '0.2.106') && !!props.terminalToken
   const [logOpen, setLogOpen] = useState(false)
   const logAvailable = hasSession && atLeast(clientVersion, '0.2.102') && !!props.terminalToken
   const [terminalOpen, setTerminalOpen] = useState(false)
@@ -853,9 +857,13 @@ export function SessionPage(
     : []
 
   const menuItems: PickItem[] = [
+    ...(browserAvailable ? [{
+      id: 'browser-preview', label: 'Browser preview', title: 'Browser preview', icon: <LuGlobe {...ICON_SMALL} />,
+      onSelect: () => { closePopup(); setTerminalOpen(false); setLogOpen(false); setBrowserOpen(true) },
+    }] : []),
     ...(logAvailable ? [{
       id: 'session-log', label: 'Session log', title: 'Session log', icon: <LuList {...ICON_SMALL} />,
-      onSelect: () => { closePopup(); setLogOpen(true); setTerminalOpen(false) },
+      onSelect: () => { closePopup(); setLogOpen(true); setTerminalOpen(false); setBrowserOpen(false) },
     }] : []),
     ...(supportsActivity && !offline ? [{
       id: 'goal', label: 'Session goal', title: 'Session goal', icon: <LuFlag {...ICON_SMALL} />,
@@ -1123,7 +1131,7 @@ export function SessionPage(
           <PluginSlot name="session.header" />
           {terminalAvailable ? (
             <button type="button" className="osb-iconbtn" title="Terminal" aria-label="Terminal"
-              aria-pressed={terminalOpen} onClick={() => { setLogOpen(false); setTerminalOpen((open) => !open) }}>
+              aria-pressed={terminalOpen} onClick={() => { setLogOpen(false); setBrowserOpen(false); setTerminalOpen((open) => !open) }}>
               <LuTerminal {...ICON} />
             </button>
           ) : null}
@@ -1218,6 +1226,12 @@ export function SessionPage(
         </div>
       </div>
 
+      {browserAvailable && browserOpen && props.terminalToken ? (
+        <Suspense fallback={<p className="osb-muted">Loading browser preview</p>}>
+          <BrowserAttachment key={`${selectedClient}:${selectedSession}`} token={props.terminalToken}
+            clientID={selectedClient} sessionID={selectedSession} onClose={() => setBrowserOpen(false)} />
+        </Suspense>
+      ) : null}
       {logAvailable && logOpen && props.terminalToken ? (
         <Suspense fallback={<p className="osb-muted">Loading session log</p>}>
           <SessionLog key={selectedSession} token={props.terminalToken} clientID={selectedClient}

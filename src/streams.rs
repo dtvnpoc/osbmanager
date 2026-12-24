@@ -49,6 +49,7 @@ enum Mode {
     Log,
     Events,
     BrowserTunnel,
+    BrowserAttachment,
 }
 
 struct Pending {
@@ -101,7 +102,7 @@ impl Open {
                         && self.directory.len() <= 4096
                         && !self.directory.chars().any(char::is_control)
                 }
-                Mode::Log => {
+                Mode::Log | Mode::BrowserAttachment => {
                     self.session_id.starts_with("ses")
                         && self.session_id.len() > 3
                         && self.session_id.len() <= 203
@@ -150,6 +151,8 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/ws/client/pty", get(agent))
         .route("/ws/ui/persistent-pty", get(persistent_browser))
         .route("/ws/client/persistent-pty", get(persistent_agent))
+        .route("/ws/ui/browser-attachment", get(attachment_browser))
+        .route("/ws/client/browser-attachment", get(attachment_agent))
         .route("/ws/ui/browser-tunnel", get(tunnel_browser))
         .route("/ws/client/browser-tunnel", get(tunnel_agent))
         .route("/ws/ui/events", get(events_browser))
@@ -166,6 +169,9 @@ async fn persistent_browser(State(state): State<AppState>, upgrade: WebSocketUpg
 }
 async fn events_browser(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
     upgrade_browser(state, upgrade, Mode::Events)
+}
+async fn attachment_browser(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
+    upgrade_browser(state, upgrade, Mode::BrowserAttachment)
 }
 async fn tunnel_browser(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
     upgrade_browser(state, upgrade, Mode::BrowserTunnel)
@@ -207,6 +213,13 @@ async fn events_agent(
     upgrade: WebSocketUpgrade,
 ) -> Result<Response> {
     upgrade_agent(state, headers, upgrade, Mode::Events)
+}
+async fn attachment_agent(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Result<Response> {
+    upgrade_agent(state, headers, upgrade, Mode::BrowserAttachment)
 }
 async fn tunnel_agent(
     State(state): State<AppState>,
@@ -319,6 +332,9 @@ async fn run_browser(state: AppState, mut browser: WebSocket, mode: Mode) {
         Mode::BrowserTunnel => {
             json!({"type":"browser-tunnel.open","ticket":ticket,"sessionID":open.session_id,"directory":open.directory,"connectionID":open.connection_id,"upstreamTicket":open.upstream_ticket,"protocol":1})
         }
+        Mode::BrowserAttachment => {
+            json!({"type":"browser-attachment.open","ticket":ticket,"sessionID":open.session_id})
+        }
         Mode::Events => json!({"type":"raw-events.open","ticket":ticket}),
         Mode::Log => {
             json!({"type":"session-log.open","ticket":ticket,"sessionID":open.session_id,"after":open.after})
@@ -374,6 +390,9 @@ async fn run_browser(state: AppState, mut browser: WebSocket, mode: Mode) {
                     Some(Ok(Message::Binary(bytes))) if mode == Mode::BrowserTunnel && tunnel_ready => {
                         if !send(&mut agent, Message::Binary(bytes)).await { break (1013, "tunnel input backed up"); }
                     }
+                    Some(Ok(Message::Text(text))) if mode == Mode::BrowserAttachment && valid_preview(&text, true) => {
+                        if !send(&mut agent, Message::Text(text)).await { break (1013, "preview request backed up"); }
+                    }
                     Some(Ok(Message::Text(text))) if matches!(mode, Mode::Pty | Mode::PersistentPty) && valid_frame(&text, true) => {
                         if !send(&mut agent, Message::Text(text)).await { break (1013, "terminal input backed up"); }
                     }
@@ -404,7 +423,7 @@ async fn run_browser(state: AppState, mut browser: WebSocket, mode: Mode) {
                             _ => (1012, "OpenCode tunnel disconnected"),
                         };
                     }
-                    Some(Ok(Message::Text(text))) if match mode { Mode::Pty | Mode::PersistentPty => valid_frame(&text, false), Mode::Log | Mode::Events => valid_event_frame(&text), Mode::BrowserTunnel => false } => {
+                    Some(Ok(Message::Text(text))) if match mode { Mode::Pty | Mode::PersistentPty => valid_frame(&text, false), Mode::Log | Mode::Events => valid_event_frame(&text), Mode::BrowserTunnel => false, Mode::BrowserAttachment => valid_preview(&text, false) } => {
                         if !send(&mut browser, Message::Text(text)).await { break (1013, "stream output backed up"); }
                     }
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => {},
@@ -456,6 +475,26 @@ fn valid_frame(text: &str, from_browser: bool) -> bool {
         (false, Some("role")) => matches!(value["role"].as_str(), Some("controller" | "observer")),
         (false, Some("ready" | "exit")) => true,
         (false, Some("error")) => value["message"].as_str().is_some_and(|s| s.len() <= 2048),
+        _ => false,
+    }
+}
+
+fn valid_preview(text: &str, from_browser: bool) -> bool {
+    let Ok(value) = serde_json::from_str::<Value>(text) else {
+        return false;
+    };
+    let bounded = |key: &str, max| value[key].as_str().is_some_and(|s| s.len() <= max);
+    match (from_browser, value["type"].as_str()) {
+        (true, Some("preview")) => bounded("url", 2048),
+        (false, Some("ready")) => true,
+        (false, Some("error")) => bounded("message", 2048),
+        (false, Some("preview")) => {
+            bounded("url", 4096)
+                && bounded("text", 24 * 1024)
+                && value["status"]
+                    .as_u64()
+                    .is_some_and(|code| (100..=599).contains(&code))
+        }
         _ => false,
     }
 }

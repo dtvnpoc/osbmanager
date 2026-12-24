@@ -151,7 +151,7 @@ The browser authenticates `/ws/ui/pty` in its first frame. The manager creates a
 | `GET /api/experimental/session/{sessionID}/log` | **Session menu > Session log** (plugin 0.2.102+). Reads available durable history then follows new events. Reconnect uses `after` (exclusive). |
 | `GET /api/pty/{ptyID}/connect` | Interactive terminal in chat (plugin 0.2.101+). |
 | `GET /api/experimental/persistent-pty/{ptyID}/connect` | **Terminal > Persistent** in a chat session (plugin 0.2.103+). Requires the upstream persistent terminal service. |
-| `GET /api/experimental/browser/tunnel` | Native attachment transport via `/ws/ui/browser-tunnel` (plugin 0.2.105+); no embedded browser UI. |
+| `GET /api/experimental/browser/tunnel` | Native attachment transport (plugin 0.2.105+) and **Session menu > Browser preview** for local HTTP response text (plugin 0.2.106+). |
 
 The log uses `/ws/ui/session-log` and `/ws/client/session-log` with the same authentication and one-use ticket binding as PTY. The browser holds at most 200 displayed events. The request is read-only and always targets the enrolled client's own OpenCode service; no arbitrary URL is accepted. `POST /api/experimental/mcp/{server}/connect` is a normal HTTP action, not a live endpoint.
 
@@ -174,3 +174,8 @@ The OSB transport starts **after** the native attachment has obtained its OpenCo
 The manager authorizes the caller and issues a separate one-use ticket for the enrolled plugin's `/ws/client/browser-tunnel` connection. The plugin passes the native ticket in OpenCode's required header, only to the fixed local OpenCode tunnel endpoint. It does not mint attachment tickets or change egress policy. The caller waits for `{"type":"ready"}` before sending upstream mux frames. All subsequent application frames are binary and forwarded with bounded buffering. The two sockets are coupled for disconnect cleanup; a new attachment requires a new upstream ticket, not automatic replay. Keep both tokens out of URLs and logs.
 
 An isolated OpenCode 2.6.7 integration test verified the upstream mux through OSB, including rejection of incorrect session, connection, location or protocol, ticket reuse, and access or grant requests for the OpenCode server's own port. A permitted local fixture returned `200`, and disconnect revoked the native permission grant and unused ticket. This does not verify the Desktop UI itself. The API console remains HTTP-only and does not create native browser attachments.
+
+
+### Chat browser preview
+
+With OpenCode's `experimental.browser_stream_tunnel` enabled, open **Session menu > Browser preview** and explicitly attach. The enrolled plugin resolves the session location and uses OpenCode's v4 attach RPC and upstream client mux. OpenCode keeps its permission and egress checks; OSB does not request additional network grants. The panel accepts HTTP GET previews for `localhost` and `127.0.0.1` only. It does not follow redirects, forward browser cookies, run page scripts, or handle OpenCode browser tool commands. The response is bounded and shown as text. Closing the panel or losing the relay connection closes the upstream attachment. A new attach requires a fresh native ticket. This is not an embedded interactive browser.

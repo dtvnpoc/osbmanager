@@ -2,7 +2,7 @@ import { GoalBar } from './Goal'
 import { ActivityStrip } from './Activity'
 import { DraftBar, type DraftInfo } from './ProjectPicker'
 import { getPrefs, usePrefs } from './prefs'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import {
   LuDownload,
   LuEllipsis,
@@ -13,6 +13,7 @@ import {
   LuPencil,
   LuSparkles,
   LuTrash2,
+  LuTerminal,
   LuUndo2,
   LuX,
   LuListOrdered,
@@ -56,6 +57,8 @@ import {
   StatusDot,
   type PickItem,
 } from './ui'
+
+const TerminalPanel = lazy(() => import('./TerminalPanel').then((m) => ({ default: m.TerminalPanel })))
 
 /** A request from the shell (palette, header) for the session page to act on. */
 export type SessionIntent = {
@@ -445,6 +448,9 @@ export function SessionPage(
     // Only the desktop column is remembered; the mobile drawer always starts closed.
     if (wide) localStorage.setItem(PANEL_KEY, open ? '1' : '0')
   }
+  const [terminalOpen, setTerminalOpen] = useState(false)
+  const terminalDirectory = info?.directory ?? session?.directory ?? draft?.directory ?? client?.location
+  const terminalAvailable = atLeast(clientVersion, '0.2.101') && !!terminalDirectory && !!props.terminalToken && !!props.clientRpc
   const panelAvailable = hasSession && supportsNew && !!props.clientRpc
   const panelShown = panelOpen && panelAvailable
 
@@ -741,6 +747,7 @@ export function SessionPage(
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || (event.target instanceof Element && event.target.closest('.osb-terminal-panel'))) return
       if (event.ctrlKey && event.key === '.') {
         event.preventDefault()
         cycleRef.current()
@@ -1106,6 +1113,12 @@ export function SessionPage(
             </span>
           ) : null}
           <PluginSlot name="session.header" />
+          {terminalAvailable ? (
+            <button type="button" className="osb-iconbtn" title="Terminal" aria-label="Terminal"
+              aria-pressed={terminalOpen} onClick={() => setTerminalOpen((open) => !open)}>
+              <LuTerminal {...ICON} />
+            </button>
+          ) : null}
           {panelAvailable ? (
             <button
               type="button"
@@ -1197,6 +1210,12 @@ export function SessionPage(
         </div>
       </div>
 
+      {terminalAvailable && terminalOpen && terminalDirectory && props.terminalToken && props.clientRpc ? (
+        <Suspense fallback={<p className="osb-muted">Loading terminal</p>}>
+          <TerminalPanel key={terminalDirectory} token={props.terminalToken} clientID={selectedClient}
+            directory={terminalDirectory} rpc={props.clientRpc} onClose={() => setTerminalOpen(false)} />
+        </Suspense>
+      ) : null}
       <div className="osb-dock">
         {staged ? (
           <div className="osb-revert-bar" role="status">

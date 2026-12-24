@@ -136,3 +136,9 @@ and symlinks leaving the folder are refused.
 | `sessions.fork` | `{ sessionID, messageID? }` | session summary |
 | `sessions.shell` | `{ sessionID, command }` | `{}` (output arrives as events/messages) |
 | `sessions.prompt` | adds `attachments: [{ name, mime, data }]` (base64, ≤ 5 MiB total) | `{ id }` |
+
+## Interactive terminals
+
+The terminal button in chat opens a terminal in that project on the selected client (plugin 0.2.101 or later). Closing the panel detaches the browser without stopping the process. Use the stop/remove control to terminate it. A dropped connection resumes the same terminal using OpenCode's output cursor; keystrokes are never retried across connections.
+
+The browser authenticates `/ws/ui/pty` in its first frame. The manager creates a short-lived, single-use attachment ticket bound to the authenticated client's current control connection. The client connects outbound to `/ws/client/pty` using its enrollment bearer and that ticket. The plugin attaches to OpenCode's local PTY and uses the local API for resize; neither the upstream service password nor the terminal input is persisted by the relay. The usual `/ws/ui` and client events protocol are unchanged. Reverse proxies must allow WebSocket upgrades on both PTY routes.

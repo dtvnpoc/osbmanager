@@ -6,6 +6,7 @@ pub mod docker;
 pub mod error;
 pub mod live;
 mod logins;
+mod pty;
 pub mod routes;
 pub mod sandbox;
 pub mod settings;

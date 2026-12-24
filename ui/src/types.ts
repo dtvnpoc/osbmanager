@@ -250,6 +250,7 @@ export type LoginViewProps = {
 }
 
 export type ManagerViewProps = {
+  terminalToken?: string
   email: string
   clients: Client[]
   settings: Settings | null

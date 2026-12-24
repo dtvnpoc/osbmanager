@@ -994,6 +994,7 @@ export default function App() {
       onToast={(text, tone) => (tone === 'error' ? setError(text) : setNotice(text))}
     >
       <ManagerView
+        terminalToken={token}
         onNavigate={(view, projectId) =>
           setNavigation((current) =>
             current.view === view && current.projectId === projectId

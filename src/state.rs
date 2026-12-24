@@ -60,6 +60,7 @@ pub struct AppState {
     pub sandbox_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) sandbox_revision: Arc<tokio::sync::Mutex<Option<i64>>>,
     pub live: crate::live::LiveHub,
+    pub(crate) pty: crate::pty::PtyRelay,
     pub webhooks: crate::webhooks::Webhooks,
 }
 
@@ -106,6 +107,7 @@ impl AppState {
             sandbox_lock: Arc::default(),
             sandbox_revision: Arc::default(),
             live: Default::default(),
+            pty: Default::default(),
             webhooks: Default::default(),
         })
     }

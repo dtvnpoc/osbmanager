@@ -1,0 +1,304 @@
+//! On-demand terminal relay. The plugin dials out with a single-use ticket;
+//! neither the browser nor the manager needs the upstream service password.
+use crate::{auth, live::token_shape_ok, ApiError, AppState, Result};
+use axum::{
+    extract::{
+        ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
+        State,
+    },
+    http::HeaderMap,
+    response::{IntoResponse, Response},
+    routing::get,
+    Router,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+use tokio::{
+    sync::{oneshot, Semaphore},
+    time::{self, Duration, Instant},
+};
+
+const MAX_FRAME: usize = 128 * 1024;
+const ATTACH: Duration = Duration::from_secs(12);
+const SEND: Duration = Duration::from_secs(5);
+const MAX_CURSOR: u64 = 9_007_199_254_740_991;
+
+#[derive(Clone)]
+pub(crate) struct PtyRelay {
+    slots: Arc<Semaphore>,
+    pending: Arc<Mutex<HashMap<String, Pending>>>,
+}
+
+impl Default for PtyRelay {
+    fn default() -> Self {
+        Self {
+            slots: Arc::new(Semaphore::new(32)),
+            pending: Arc::default(),
+        }
+    }
+}
+
+struct Pending {
+    client_id: String,
+    generation: String,
+    expires: Instant,
+    agent: oneshot::Sender<(WebSocket, String)>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Open {
+    #[serde(rename = "type")]
+    kind: String,
+    token: String,
+    #[serde(rename = "clientID")]
+    client_id: String,
+    #[serde(rename = "ptyID")]
+    pty_id: String,
+    directory: String,
+    #[serde(default)]
+    cursor: u64,
+}
+
+impl Open {
+    fn valid(&self) -> bool {
+        self.kind == "open"
+            && !self.client_id.is_empty()
+            && self.client_id.len() <= 256
+            && self.pty_id.len() > 3
+            && self.pty_id.len() <= 203
+            && self.pty_id.starts_with("pty")
+            && self
+                .pty_id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+            && !self.directory.is_empty()
+            && self.directory.len() <= 4096
+            && !self.directory.chars().any(char::is_control)
+            && self.cursor <= MAX_CURSOR
+    }
+}
+
+pub(crate) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/ws/ui/pty", get(browser))
+        .route("/ws/client/pty", get(agent))
+}
+
+async fn browser(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
+    // Bound even sockets that never send the first frame.
+    let Ok(slot) = state.pty.slots.clone().try_acquire_owned() else {
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    upgrade
+        .max_message_size(MAX_FRAME)
+        .max_frame_size(MAX_FRAME)
+        .on_upgrade(move |socket| async move {
+            let _slot = slot;
+            run_browser(state, socket).await;
+        })
+}
+
+async fn agent(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Result<Response> {
+    let (id, token_hash) = state.client_for(&headers)?;
+    let ticket = headers
+        .get("x-osb-ticket")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| token_shape_ok(v))
+        .ok_or_else(ApiError::unauthorized)?;
+    let generation = state
+        .bridge
+        .current_generation(&id)
+        .ok_or_else(ApiError::unauthorized)?;
+    let pending = {
+        let mut waiting = state.pty.pending.lock().expect("pty relay lock");
+        if !waiting.get(ticket).is_some_and(|p| {
+            p.client_id == id && p.generation == generation && p.expires > Instant::now()
+        }) {
+            return Err(ApiError::unauthorized());
+        }
+        waiting.remove(ticket).expect("checked ticket")
+    };
+    Ok(upgrade
+        .max_message_size(MAX_FRAME)
+        .max_frame_size(MAX_FRAME)
+        .on_upgrade(move |socket| async move {
+            let _ = pending.agent.send((socket, token_hash));
+        }))
+}
+
+async fn send(socket: &mut WebSocket, message: Message) -> bool {
+    matches!(time::timeout(SEND, socket.send(message)).await, Ok(Ok(())))
+}
+
+async fn close(socket: &mut WebSocket, code: u16, reason: &'static str) {
+    send(
+        socket,
+        Message::Close(Some(CloseFrame {
+            code,
+            reason: reason.into(),
+        })),
+    )
+    .await;
+}
+
+async fn run_browser(state: AppState, mut browser: WebSocket) {
+    let open = match time::timeout(Duration::from_secs(5), browser.recv()).await {
+        Ok(Some(Ok(Message::Text(text)))) => serde_json::from_str::<Open>(&text).ok(),
+        _ => None,
+    };
+    let Some(open) = open
+        .filter(|o| token_shape_ok(&o.token) && state.admin_token_valid(&o.token).unwrap_or(false))
+    else {
+        close(&mut browser, 4401, "unauthorized").await;
+        return;
+    };
+    if !open.valid() {
+        close(&mut browser, 1008, "invalid terminal request").await;
+        return;
+    }
+    let Some(generation) = state.bridge.current_generation(&open.client_id) else {
+        close(&mut browser, 1013, "client offline").await;
+        return;
+    };
+    let ticket = auth::random_token();
+    let (tx, rx) = oneshot::channel();
+    state.pty.pending.lock().expect("pty relay lock").insert(
+        ticket.clone(),
+        Pending {
+            client_id: open.client_id.clone(),
+            generation: generation.clone(),
+            expires: Instant::now() + ATTACH,
+            agent: tx,
+        },
+    );
+    let requested = state.bridge.send_frame(&open.client_id, &generation, json!({
+        "type": "pty.open", "ticket": ticket, "ptyID": open.pty_id, "directory": open.directory, "cursor": open.cursor,
+    })).is_ok();
+    let attached = if requested {
+        tokio::select! {
+            result = time::timeout(ATTACH, rx) => result.ok().and_then(|value| value.ok()),
+            _ = browser.recv() => None,
+        }
+    } else {
+        None
+    };
+    state
+        .pty
+        .pending
+        .lock()
+        .expect("pty relay lock")
+        .remove(&ticket);
+    let Some((mut agent, token_hash)) = attached else {
+        close(&mut browser, 1013, "terminal client unavailable").await;
+        return;
+    };
+
+    let mut heartbeat = time::interval(Duration::from_secs(5));
+    let mut browser_seen = Instant::now();
+    let mut agent_seen = Instant::now();
+    let (code, reason) = loop {
+        tokio::select! {
+            biased;
+            _ = heartbeat.tick() => {
+                if !state.admin_token_valid(&open.token).unwrap_or(false) {
+                    break (4401, "unauthorized");
+                }
+                if state.bridge.current_generation(&open.client_id).as_deref() != Some(generation.as_str())
+                    || !state.client_token_is_current(&open.client_id, &token_hash).unwrap_or(false) {
+                    break (1012, "client changed");
+                }
+                if browser_seen.elapsed() > Duration::from_secs(20) || agent_seen.elapsed() > Duration::from_secs(20)
+                    || !send(&mut browser, Message::Ping(Default::default())).await
+                    || !send(&mut agent, Message::Ping(Default::default())).await {
+                    break (1012, "terminal connection interrupted");
+                }
+            }
+            frame = browser.recv() => {
+                browser_seen = Instant::now();
+                match frame {
+                    Some(Ok(Message::Text(text))) if valid_frame(&text, true) => {
+                        if !send(&mut agent, Message::Text(text)).await { break (1013, "terminal input backed up"); }
+                    }
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => {},
+                    Some(Ok(Message::Text(_) | Message::Binary(_))) => break (1008, "invalid terminal input"),
+                    _ => break (1000, "browser detached"),
+                }
+            }
+            frame = agent.recv() => {
+                agent_seen = Instant::now();
+                match frame {
+                    Some(Ok(Message::Text(text))) if valid_frame(&text, false) => {
+                        if !send(&mut browser, Message::Text(text)).await { break (1013, "terminal output backed up"); }
+                    }
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => {},
+                    Some(Ok(Message::Text(_) | Message::Binary(_))) => break (1008, "invalid terminal output"),
+                    _ => break (1012, "terminal client disconnected"),
+                }
+            }
+        }
+    };
+    tokio::join!(
+        close(&mut browser, code, reason),
+        close(&mut agent, code, reason)
+    );
+}
+
+fn valid_frame(text: &str, from_browser: bool) -> bool {
+    let Ok(value) = serde_json::from_str::<Value>(text) else {
+        return false;
+    };
+    let cursor = |v: &Value| v.as_u64().is_some_and(|n| n <= MAX_CURSOR);
+    match (from_browser, value["type"].as_str()) {
+        (true, Some("input")) => value["data"].as_str().is_some_and(|s| s.len() <= 16 * 1024),
+        (true, Some("resize")) => {
+            value["cols"]
+                .as_u64()
+                .is_some_and(|n| (1..=500).contains(&n))
+                && value["rows"]
+                    .as_u64()
+                    .is_some_and(|n| (1..=300).contains(&n))
+        }
+        (false, Some("output")) => {
+            value["data"].is_string() && value.get("cursor").is_none_or(cursor)
+        }
+        (false, Some("cursor")) => cursor(&value["cursor"]),
+        (false, Some("ready" | "exit")) => true,
+        (false, Some("error")) => value["message"].as_str().is_some_and(|s| s.len() <= 2048),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_frames_are_directional_and_bounded() {
+        assert!(valid_frame(r#"{"type":"input","data":"abc\r"}"#, true));
+        assert!(valid_frame(
+            r#"{"type":"resize","cols":80,"rows":24}"#,
+            true
+        ));
+        assert!(!valid_frame(
+            r#"{"type":"resize","cols":900,"rows":24}"#,
+            true
+        ));
+        assert!(!valid_frame(r#"{"type":"ready"}"#, true));
+        assert!(valid_frame(
+            r#"{"type":"output","data":"\u001b[31m","cursor":20}"#,
+            false
+        ));
+        assert!(valid_frame(r#"{"type":"cursor","cursor":20}"#, false));
+        assert!(!valid_frame(r#"{"type":"cursor","cursor":-1}"#, false));
+        assert!(!valid_frame(r#"{"type":"input","data":"abc"}"#, false));
+    }
+}

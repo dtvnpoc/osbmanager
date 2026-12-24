@@ -316,3 +316,68 @@ async fn status_feed_watch_tickets_and_filtered_events() {
         .await
         .is_ok());
 }
+
+#[tokio::test]
+async fn terminal_ticket_is_one_use_and_scoped_to_a_live_client() {
+    let harness = Harness::start().await;
+    let admin = harness.login().await;
+    let token = harness.enroll(&admin).await;
+    let mut control = harness.client_socket(&token).await;
+    let clients: Vec<Value> = harness
+        .http
+        .get(harness.url("/api/clients"))
+        .bearer_auth(&admin)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = clients[0]["id"].as_str().unwrap();
+    let (mut browser, _) = tokio_tungstenite::connect_async(harness.ws("/ws/ui/pty"))
+        .await
+        .unwrap();
+    send(&mut browser, json!({"type":"open","token":admin,"clientID":id,"ptyID":"pty_test","directory":"/project","cursor":7})).await;
+    let open = next_of(&mut control, "pty.open").await;
+    assert_eq!(open["cursor"], 7);
+    assert_eq!(open["ptyID"], "pty_test");
+    let ticket = open["ticket"].as_str().unwrap();
+    let request = |bearer: &str| {
+        let mut req = harness.ws("/ws/client/pty").into_client_request().unwrap();
+        req.headers_mut()
+            .insert("authorization", format!("Bearer {bearer}").parse().unwrap());
+        req.headers_mut()
+            .insert("x-osb-ticket", ticket.parse().unwrap());
+        req
+    };
+    assert!(tokio_tungstenite::connect_async(request(&"f".repeat(64)))
+        .await
+        .is_err());
+    let (mut agent, _) = tokio_tungstenite::connect_async(request(&token))
+        .await
+        .unwrap();
+    assert!(tokio_tungstenite::connect_async(request(&token))
+        .await
+        .is_err());
+    send(&mut agent, json!({"type":"ready"})).await;
+    next_of(&mut browser, "ready").await;
+    send(&mut browser, json!({"type":"input","data":"abc\r"})).await;
+    assert_eq!(next_of(&mut agent, "input").await["data"], "abc\r");
+    send(&mut browser, json!({"type":"resize","cols":55,"rows":14})).await;
+    assert_eq!(next_of(&mut agent, "resize").await["cols"], 55);
+    send(
+        &mut agent,
+        json!({"type":"output","data":"hello","cursor":12}),
+    )
+    .await;
+    assert_eq!(next_of(&mut browser, "output").await["cursor"], 12);
+    let logged_out = harness
+        .http
+        .post(harness.url("/api/logout"))
+        .bearer_auth(&admin)
+        .send()
+        .await
+        .unwrap();
+    assert!(logged_out.status().is_success());
+    assert_eq!(close_code(&mut browser).await, Some(4401));
+}

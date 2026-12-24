@@ -438,6 +438,7 @@ export function ManagerView(props: ManagerViewProps) {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || (event.target instanceof Element && event.target.closest('.osb-terminal-panel'))) return
       if ((event.ctrlKey || event.metaKey) && (event.key === 'k' || event.key === 'p')) {
         event.preventDefault()
         setPaletteOpen((open) => !open)

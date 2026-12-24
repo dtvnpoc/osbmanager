@@ -1,0 +1,179 @@
+@import '@xterm/xterm/css/xterm.css';
+
+/* Terminal Panel Styles - Matching OpenCode / OSB Manager Theme */
+.osb-terminal-panel {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
+  border-top: 1px solid var(--card-border);
+  height: min(280px, 40dvh);
+  min-height: 115px;
+  min-width: 0;
+  flex-shrink: 0;
+  max-height: 80vh;
+  position: relative;
+  z-index: 20;
+  box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.3);
+  font-family: inherit;
+}
+
+/* Header bar with tabs / terminals list */
+.osb-term-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  background: var(--card);
+  border-bottom: 1px solid var(--card-border);
+  flex: none;
+  min-height: 40px;
+}
+
+.osb-term-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  flex: 1;
+  padding-right: 12px;
+}
+
+.osb-term-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--card-border);
+  background: var(--pill);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-family: var(--mono);
+  cursor: pointer;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+
+.osb-term-tab:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.osb-term-tab.active {
+  background: var(--raise);
+  border-color: var(--text);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.osb-term-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--bad);
+}
+
+.osb-term-status-dot.running {
+  background: var(--ok);
+  box-shadow: 0 0 4px rgba(74, 222, 128, 0.4);
+}
+
+.osb-term-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0;
+}
+
+.osb-term-tab-close:hover {
+  background: var(--hover);
+  color: var(--bad);
+}
+
+.osb-term-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+/* Main terminal view area */
+.osb-term-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+  background: #111113;
+}
+
+.osb-term-container {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  padding: 8px;
+  overflow: hidden;
+}
+
+/* Status / overlay banners inside terminal */
+.osb-term-banner {
+  position: absolute;
+  top: 12px;
+  right: 16px;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  background: rgba(17, 17, 19, 0.85);
+  backdrop-filter: blur(4px);
+  border: 1px solid var(--card-border);
+  font-size: 11px;
+  font-family: var(--mono);
+  color: var(--muted);
+}
+
+.osb-term-banner.disconnected {
+  color: var(--bad);
+  border-color: rgba(248, 113, 113, 0.3);
+}
+
+.osb-term-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 32px;
+  gap: 12px;
+  color: var(--muted);
+  text-align: center;
+  font-size: 13px;
+}
+
+.osb-term-tabs, .osb-term-body { min-width: 0; }
+.osb-term-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: inherit;
+  background: none;
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+}
+.osb-term-select span:last-child { max-width: 14em; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 600px) {
+  .osb-term-header { flex-wrap: wrap; padding: 4px 8px; }
+  .osb-term-tabs { flex: 1 1 165px; padding-right: 0; }
+  .osb-term-actions { margin-left: auto; gap: 2px; }
+}

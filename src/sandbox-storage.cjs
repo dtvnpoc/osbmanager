@@ -6,20 +6,47 @@ const { randomUUID } = require('node:crypto')
 const [action, id] = process.argv.slice(1)
 const root = '/storage'
 const stat = (path) => fs.lstatSync(path, { throwIfNoEntry: false })
+// The manager shows the reason after this prefix and replaces /storage with
+// the host directory.
+const REASON = 'osb-storage: '
+const FIX_ROOT = `Fix it on the Docker host: sudo chown root:root ${root} && sudo chmod 0700 ${root}`
 
-function check(ok) {
-  if (!ok) throw Error('Unexpected sandbox storage layout')
+class StorageError extends Error {}
+
+function check(ok, reason = `Unexpected file layout in ${root}`) {
+  if (!ok) throw new StorageError(reason)
 }
+
+const mode = (info) => (info.mode & 0o777).toString(8).padStart(4, '0')
 
 function owned(path) {
   const info = stat(path)
-  check(info?.isDirectory() && info.uid === 0 && !(info.mode & 0o022))
+  const fix = path === root ? ` ${FIX_ROOT}` : ''
+  check(info?.isDirectory(), `${path} is not a directory.${fix}`)
+  check(info.uid === 0, `${path} must be owned by root, not uid ${info.uid}.${fix}`)
+  check(
+    !(info.mode & 0o022),
+    `${path} must not be writable by group or others (mode ${mode(info)}).${fix}`,
+  )
 }
 
 function marker(path, expected) {
   const info = stat(path)
-  check(info?.isFile() && info.uid === 0 && info.nlink === 1 && info.size === expected.length)
-  check(fs.readFileSync(path, 'utf8') === expected)
+  const ok = info?.isFile() && info.uid === 0 && info.nlink === 1 && info.size === expected.length
+  check(ok && fs.readFileSync(path, 'utf8') === expected, `${path} is missing or was changed`)
+}
+
+// A new, empty directory made by a hosting panel or a permissive umask is
+// often 0777. Nothing in it can have been planted yet, so tighten it instead
+// of refusing. A non-empty one could hold entries from other host users and
+// must be fixed by hand.
+function prepareRoot() {
+  const info = stat(root)
+  if (!info?.isDirectory() || info.uid !== 0 || !(info.mode & 0o022)) return
+  if (fs.readdirSync(root).length) return
+  fs.chmodSync(root, 0o700)
+  // Entries created before the chmod would remain, so look again.
+  check(!fs.readdirSync(root).length, `${root} changed while it was being secured`)
 }
 
 function workspace() {
@@ -133,7 +160,14 @@ function clear() {
   fs.unlinkSync(CONFIG_MARKER)
 }
 
-owned(root)
-if (action === 'publish') publish()
-else if (action === 'clear') clear()
-else workspace()
+try {
+  prepareRoot()
+  owned(root)
+  if (action === 'publish') publish()
+  else if (action === 'clear') clear()
+  else workspace()
+} catch (error) {
+  const reason = error instanceof StorageError ? error.message : `${error.code ?? 'Error'}: ${error.message}`
+  process.stderr.write(`${REASON}${reason.replace(/\s+/g, ' ')}\n`)
+  process.exitCode = 1
+}

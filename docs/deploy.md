@@ -235,7 +235,7 @@ container metadata or replace the host engine's disaster recovery plan.
 | Symptom                                      | Check                                                                                                                                   |
 | -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | Docker socket unavailable                    | Check `docker info` and that `/var/run/docker.sock` exists and is accessible.                                                           |
-| Sandbox storage check failed                 | Check that the host directory exists, is owned by root and is not group/world writable. Do not reuse an unmanaged `config/`.            |
+| Sandbox storage check failed                 | The message names the problem. The host directory must be owned by root and not group/world writable; an empty one is fixed automatically. Otherwise run the `chown`/`chmod` it shows. Do not reuse an unmanaged `config/`. |
 | Sandboxes show `unavailable`                 | `docker compose logs osbmanager \| grep -i docker` for engine setup errors.                                                             |
 | Sandbox stays offline                        | Run `docker logs osb-sandbox-<uuid>` and `docker network inspect osb-sandboxes-<uuid>`. Both the worker and manager should be attached. |
 | Device link opens the wrong host             | `OSB_PUBLIC_URL` must be the exact public origin, without a path.                                                                       |

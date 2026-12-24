@@ -188,8 +188,16 @@ async fn list_sandboxes(
 
     let rows = stored_sandboxes(&state)?;
     let mut sandboxes = pending_summaries(&state, &rows)?;
+    // The row is stored just before its container exists; until creation
+    // finishes, report it as creating rather than missing.
+    let in_progress: Vec<String> = pending_list(&state)?
+        .iter()
+        .filter(|p| p.error.is_none())
+        .map(|p| p.id.clone())
+        .collect();
     sandboxes.extend(rows.into_iter().map(|row| {
         let status = match &runtime {
+            _ if in_progress.contains(&row.id) => "creating".to_owned(),
             None => "unavailable".to_owned(),
             Some(states) => states
                 .get(&row.id)

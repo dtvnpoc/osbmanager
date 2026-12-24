@@ -16,8 +16,9 @@ use bollard::{
     },
     query_parameters::{
         BuildImageOptionsBuilder, CreateContainerOptionsBuilder, CreateImageOptionsBuilder,
-        InspectImageOptions, ListContainersOptionsBuilder, RemoveContainerOptionsBuilder,
-        StopContainerOptionsBuilder, UploadToContainerOptionsBuilder,
+        InspectImageOptions, ListContainersOptionsBuilder, LogsOptionsBuilder,
+        RemoveContainerOptionsBuilder, StopContainerOptionsBuilder,
+        UploadToContainerOptionsBuilder,
     },
     Docker, API_DEFAULT_VERSION,
 };
@@ -158,6 +159,22 @@ fn storage_body(
         host_config: Some(host_config),
         ..Default::default()
     })
+}
+
+/// The reason the storage helper printed, with its `/storage` mount shown as
+/// the host directory the admin has to fix.
+fn storage_reason(output: &str, root: &str) -> Option<String> {
+    let line = output
+        .lines()
+        .rev()
+        .find_map(|line| line.trim().strip_prefix("osb-storage: "))?;
+    let reason: String = line
+        .replace("/storage", root.trim_end_matches('/'))
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(400)
+        .collect();
+    (!reason.is_empty()).then_some(reason)
 }
 
 const REQUEST_TIMEOUT_SECONDS: u64 = 120;
@@ -440,10 +457,15 @@ impl Engine {
             match self.docker.wait_container(&helper.id, None).next().await {
                 Some(Ok(exit)) if exit.status_code == 0 => Ok(()),
                 Some(Err(DockerError::DockerContainerWaitError { code, .. })) => {
-                    eprintln!("Sandbox storage helper failed, exit {code}");
-                    Err(ApiError::unavailable(
-                        "Sandbox storage check failed. Check host directory ownership, permissions and sandbox marker",
-                    ))
+                    let reason = storage_reason(&self.output(&helper.id).await, root);
+                    eprintln!(
+                        "Sandbox storage helper failed, exit {code}: {}",
+                        reason.as_deref().unwrap_or("no reason given")
+                    );
+                    Err(ApiError::unavailable(match reason {
+                        Some(reason) => format!("Sandbox storage check failed: {reason}"),
+                        None => "Sandbox storage check failed. Check host directory ownership, permissions and sandbox marker".into(),
+                    }))
                 }
                 Some(Err(e)) => Err(engine_error(e)),
                 _ => Err(ApiError::unavailable("Sandbox storage helper did not complete")),
@@ -458,6 +480,20 @@ impl Engine {
             );
         }
         result
+    }
+
+    /// The last few KiB a stopped container wrote to stderr.
+    async fn output(&self, container: &str) -> String {
+        let options = LogsOptionsBuilder::new().stderr(true).tail("20").build();
+        let mut stream = self.docker.logs(container, Some(options));
+        let mut text = String::new();
+        while let Some(Ok(chunk)) = stream.next().await {
+            text.push_str(&chunk.to_string());
+            if text.len() > 8192 {
+                break;
+            }
+        }
+        text
     }
 
     pub async fn start(&self, container: &str) -> Result<()> {
@@ -748,6 +784,21 @@ mod tests {
         assert!(body.exposed_ports.is_none());
         assert_eq!(host.network_mode.as_deref(), Some("osb-sandboxes"));
         assert_eq!(host.extra_hosts, None);
+    }
+
+    #[test]
+    fn storage_failures_name_the_host_directory() {
+        let output = "node noise\nosb-storage: /storage must be owned by root, not uid 1000. Fix it on the Docker host: sudo chown root:root /storage && sudo chmod 0700 /storage\n";
+        assert_eq!(
+            storage_reason(output, "/AppData/osb/sandbox/").as_deref(),
+            Some("/AppData/osb/sandbox must be owned by root, not uid 1000. Fix it on the Docker host: sudo chown root:root /AppData/osb/sandbox && sudo chmod 0700 /AppData/osb/sandbox")
+        );
+        assert_eq!(storage_reason("plain crash\n", "/srv/osb"), None);
+        assert_eq!(storage_reason("osb-storage:   \n", "/srv/osb"), None);
+        let long = format!("osb-storage: {}\u{1b}[31m", "x".repeat(1000));
+        let reason = storage_reason(&long, "/srv/osb").unwrap();
+        assert_eq!(reason.len(), 400);
+        assert!(!reason.contains('\u{1b}'));
     }
 
     #[test]

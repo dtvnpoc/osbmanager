@@ -88,6 +88,79 @@ pub struct SandboxSummary {
     pub status: String,
     pub client_id: Option<String>,
     pub path: String,
+    /// Why creation failed, for `status: "failed"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// A sandbox being created in the background, or one whose creation failed.
+/// Creation can take minutes (the first one downloads the worker image), far
+/// longer than a browser request should wait, so the API answers at once and
+/// the list reports progress.
+#[derive(Clone)]
+pub(crate) struct Pending {
+    id: String,
+    name: String,
+    error: Option<String>,
+}
+
+fn pending_list(state: &AppState) -> Result<std::sync::MutexGuard<'_, Vec<Pending>>> {
+    state
+        .sandbox_pending
+        .lock()
+        .map_err(|_| ApiError::internal("Sandbox state lock poisoned"))
+}
+
+/// Pending entries not yet stored as sandboxes, as `creating` or `failed`.
+fn pending_summaries(state: &AppState, stored: &[StoredSandbox]) -> Result<Vec<SandboxSummary>> {
+    Ok(pending_list(state)?
+        .iter()
+        .filter(|p| !stored.iter().any(|row| row.id == p.id))
+        .map(|p| SandboxSummary {
+            path: format!("{}/{}", state.config.sandbox_root, p.id),
+            id: p.id.clone(),
+            name: p.name.clone(),
+            client_id: None,
+            status: if p.error.is_some() {
+                "failed"
+            } else {
+                "creating"
+            }
+            .into(),
+            error: p.error.clone(),
+        })
+        .collect())
+}
+
+fn finish_pending(state: &AppState, id: &str, error: Option<ApiError>) {
+    let Ok(mut pending) = pending_list(state) else {
+        return;
+    };
+    match error {
+        None => pending.retain(|p| p.id != id),
+        Some(error) => {
+            eprintln!("Sandbox {id} could not be created: {}", error.message());
+            if let Some(entry) = pending.iter_mut().find(|p| p.id == id) {
+                entry.error = Some(error.message().to_owned());
+            }
+        }
+    }
+}
+
+/// Removes a failed creation from the list. One still in progress stays.
+fn dismiss_pending(state: &AppState, id: &str) -> Result<bool> {
+    let mut pending = pending_list(state)?;
+    let Some(index) = pending.iter().position(|p| p.id == id) else {
+        return Ok(false);
+    };
+    if pending[index].error.is_none() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "Sandbox is still being created",
+        ));
+    }
+    pending.remove(index);
+    Ok(true)
 }
 
 #[derive(Deserialize)]
@@ -114,56 +187,92 @@ async fn list_sandboxes(
     };
 
     let rows = stored_sandboxes(&state)?;
-    let sandboxes = rows
-        .into_iter()
-        .map(|row| {
-            let status = match &runtime {
-                None => "unavailable".to_owned(),
-                Some(states) => states
-                    .get(&row.id)
-                    .cloned()
-                    .unwrap_or_else(|| "missing".to_owned()),
-            };
-            SandboxSummary {
-                path: row.path(),
-                id: row.id,
-                name: row.name,
-                client_id: row.client_id,
-                status,
-            }
-        })
-        .collect();
+    let mut sandboxes = pending_summaries(&state, &rows)?;
+    sandboxes.extend(rows.into_iter().map(|row| {
+        let status = match &runtime {
+            None => "unavailable".to_owned(),
+            Some(states) => states
+                .get(&row.id)
+                .cloned()
+                .unwrap_or_else(|| "missing".to_owned()),
+        };
+        SandboxSummary {
+            path: row.path(),
+            id: row.id,
+            name: row.name,
+            client_id: row.client_id,
+            status,
+            error: None,
+        }
+    }));
     Ok(Json(sandboxes))
 }
 
+/// Answers `202 Accepted` with `status: "creating"` and creates the worker in
+/// the background. `GET /api/sandboxes` shows it as `running` once done, or
+/// as `failed` with an `error` that `DELETE` dismisses.
 async fn create_sandbox(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(request): Json<CreateSandbox>,
-) -> Result<Json<SandboxSummary>> {
+) -> Result<(StatusCode, Json<SandboxSummary>)> {
     state.authorize_admin(&headers)?;
     let engine = engine().await?;
     let name = validate_name(&request.name)?;
-    let _guard = state.sandbox_lock.lock().await;
-
     let id = uuid::Uuid::new_v4().to_string();
+    pending_list(&state)?.push(Pending {
+        id: id.clone(),
+        name: name.clone(),
+        error: None,
+    });
+
+    let task = (state.clone(), id.clone(), name.clone());
+    tokio::spawn(async move {
+        let (state, id, name) = task;
+        let work = tokio::spawn({
+            let (state, id) = (state.clone(), id.clone());
+            async move { provision(&state, &engine, &id, &name).await }
+        });
+        let error = match work.await {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => Some(error),
+            Err(_) => Some(ApiError::internal("Sandbox creation stopped unexpectedly")),
+        };
+        finish_pending(&state, &id, error);
+    });
+
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(SandboxSummary {
+            path: format!("{}/{id}", state.config.sandbox_root),
+            id,
+            name,
+            client_id: None,
+            status: "creating".into(),
+            error: None,
+        }),
+    ))
+}
+
+async fn provision(state: &AppState, engine: &Engine, id: &str, name: &str) -> Result<()> {
+    let _guard = state.sandbox_lock.lock().await;
     if !engine.image_exists(&state.config.sandbox_image).await? {
         engine.pull_image(&state.config.sandbox_image).await?;
     }
-    publish(&state).await?;
+    publish(state).await?;
     let root = &state.config.sandbox_root;
     let image = &state.config.sandbox_image;
     let (client_id, token) = state.provision_client(&format!("sandbox: {name}"), CONTAINER_HOME)?;
-    let container = container_name(&id);
-    let spec = sandbox_spec(&state, &id, &container, &client_id, &token);
+    let container = container_name(id);
+    let spec = sandbox_spec(state, id, &container, &client_id, &token);
     // Persist the sandbox identity before the worker can open its socket.
     let mut created = false;
     let result: Result<()> = async {
         engine
-            .storage(image, root, StorageAction::Create(&id))
+            .storage(image, root, StorageAction::Create(id))
             .await?;
         created = true;
-        attach(&state, &engine, &id, &client_id).await?;
+        attach(state, engine, id, &client_id).await?;
         {
             let conn = state.db.lock()?;
             conn.execute(
@@ -181,26 +290,17 @@ async fn create_sandbox(
         let _ = state.revoke_client(&client_id);
         if created {
             let _ = engine
-                .detach(&network_name(&state, &id), &id, &client_id)
+                .detach(&network_name(state, id), id, &client_id)
                 .await;
-            let _ = engine
-                .storage(image, root, StorageAction::Remove(&id))
-                .await;
+            let _ = engine.storage(image, root, StorageAction::Remove(id)).await;
             state
                 .db
                 .lock()?
-                .execute("DELETE FROM sandboxes WHERE id=?1", [&id])?;
+                .execute("DELETE FROM sandboxes WHERE id=?1", [id])?;
         }
         return Err(error);
     }
-
-    Ok(Json(SandboxSummary {
-        path: format!("{root}/{id}"),
-        id,
-        name,
-        client_id: Some(client_id),
-        status: "running".into(),
-    }))
+    Ok(())
 }
 
 async fn start_sandbox(
@@ -260,6 +360,7 @@ async fn change_state(
         name: row.name,
         client_id: row.client_id,
         status,
+        error: None,
     }))
 }
 
@@ -269,6 +370,10 @@ async fn delete_sandbox(
     Path(id): Path<String>,
 ) -> Result<StatusCode> {
     state.authorize_admin(&headers)?;
+    // A failed creation left nothing behind but its list entry.
+    if dismiss_pending(&state, validate_id(&id)?)? {
+        return Ok(StatusCode::NO_CONTENT);
+    }
     let engine = engine().await?;
     let _guard = state.sandbox_lock.lock().await;
     let row = find_sandbox(&state, &id)?;
@@ -528,6 +633,69 @@ mod tests {
         ] {
             assert!(validate_id(id).is_err(), "{id}");
         }
+    }
+
+    #[test]
+    fn background_creation_is_listed_until_done_and_failures_can_be_dismissed() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::state::AppConfig {
+            public_url: "https://public.example.org".into(),
+            sandbox_root: "/srv/osb".into(),
+            sandbox_manager_url: "http://osb-manager:8080".into(),
+            sandbox_image: "test-worker".into(),
+            sandbox_add_host: None,
+            sandbox_network: "osb-sandboxes".into(),
+            manager_container: None,
+        };
+        let state = AppState::open(&dir.path().join("test.duckdb"), None, None, config).unwrap();
+        let ok = "2f1d1e0a-7c9b-4a43-a7f4-0e8b8c6d5a10";
+        let bad = "3f1d1e0a-7c9b-4a43-a7f4-0e8b8c6d5a10";
+        for (id, name) in [(ok, "ok"), (bad, "bad")] {
+            pending_list(&state).unwrap().push(Pending {
+                id: id.into(),
+                name: name.into(),
+                error: None,
+            });
+        }
+        let listed = pending_summaries(&state, &[]).unwrap();
+        assert_eq!(listed.len(), 2);
+        assert!(listed
+            .iter()
+            .all(|s| s.status == "creating" && s.error.is_none()));
+        assert_eq!(listed[0].path, format!("/srv/osb/{ok}"));
+        // Still creating: cannot be dismissed.
+        assert_eq!(
+            dismiss_pending(&state, bad).unwrap_err().status(),
+            StatusCode::CONFLICT
+        );
+
+        finish_pending(&state, ok, None);
+        finish_pending(
+            &state,
+            bad,
+            Some(ApiError::unavailable("Image pull failed")),
+        );
+        let listed = pending_summaries(&state, &[]).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, bad);
+        assert_eq!(listed[0].status, "failed");
+        assert_eq!(listed[0].error.as_deref(), Some("Image pull failed"));
+        let json = serde_json::to_value(&listed[0]).unwrap();
+        assert_eq!(json["error"], "Image pull failed");
+
+        // A stored row with the same id hides the pending entry.
+        let stored = StoredSandbox {
+            id: bad.into(),
+            name: "bad".into(),
+            client_id: None,
+            container_name: container_name(bad),
+            host_root: Some("/srv/osb".into()),
+        };
+        assert!(pending_summaries(&state, &[stored]).unwrap().is_empty());
+
+        assert!(dismiss_pending(&state, bad).unwrap());
+        assert!(!dismiss_pending(&state, bad).unwrap());
+        assert!(pending_summaries(&state, &[]).unwrap().is_empty());
     }
 
     #[test]

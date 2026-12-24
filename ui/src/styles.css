@@ -468,103 +468,6 @@ button {
   display: none;
 }
 
-.osb-tabs {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.osb-tabs::-webkit-scrollbar {
-  display: none;
-}
-
-.osb-tab {
-  display: flex;
-  flex: none;
-  align-items: center;
-  max-width: 220px;
-  height: 28px;
-  border-radius: 6px;
-  color: var(--faint);
-}
-
-.osb-tab:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-
-.osb-tab.is-active {
-  background: var(--pill);
-  color: var(--text);
-}
-
-.osb-tab-main {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  height: 100%;
-  padding: 0 4px 0 8px;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-}
-
-.osb-tab-close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  margin-right: 4px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: inherit;
-  opacity: 0;
-  cursor: pointer;
-}
-
-.osb-tab:hover .osb-tab-close,
-.osb-tab.is-active .osb-tab-close {
-  opacity: 0.7;
-}
-
-.osb-tab-close:hover {
-  background: #333;
-  opacity: 1;
-}
-
-.osb-tab-new {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-}
-
-.osb-tab-new:hover:not(:disabled) {
-  background: var(--hover);
-  color: var(--text);
-}
-
-.osb-tab-new:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
 .osb-email {
   max-width: 200px;
   overflow: hidden;
@@ -2582,8 +2485,7 @@ button {
     padding: 0;
   }
 
-  .osb-desk,
-  .osb-tabs {
+  .osb-desk {
     display: none !important;
   }
 
@@ -2614,7 +2516,6 @@ button {
 
   /* 40px touch targets */
   .osb-iconbtn,
-  .osb-tab-new,
   .osb-composer-add,
   .osb-send,
   .osb-pop-close {

@@ -59,6 +59,8 @@ pub struct AppState {
     login_attempts: Arc<Mutex<VecDeque<i64>>>,
     pub sandbox_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) sandbox_revision: Arc<tokio::sync::Mutex<Option<i64>>>,
+    /// Sandboxes being created in the background, and failed creations.
+    pub(crate) sandbox_pending: Arc<Mutex<Vec<crate::sandbox::Pending>>>,
     pub live: crate::live::LiveHub,
     pub(crate) streams: crate::streams::StreamRelay,
     pub webhooks: crate::webhooks::Webhooks,
@@ -106,6 +108,7 @@ impl AppState {
             login_attempts: Arc::default(),
             sandbox_lock: Arc::default(),
             sandbox_revision: Arc::default(),
+            sandbox_pending: Arc::default(),
             live: Default::default(),
             streams: Default::default(),
             webhooks: Default::default(),

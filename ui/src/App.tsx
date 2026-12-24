@@ -70,6 +70,9 @@ const FALLBACK_RUNNING_MS = 4_000
 type DetailParts = { messages?: boolean; info?: boolean; permissions?: boolean; forms?: boolean }
 const ALL_PARTS: DetailParts = { messages: true, info: true, permissions: true, forms: true }
 
+/** Pages about the selected client. GUI plugins act on that client, so only these show them. */
+const CLIENT_VIEWS = new Set(['home', 'session', 'archives', 'import', 'plugins', 'api', 'workspace'])
+
 export default function App() {
   const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) ?? '')
   const [setupRequired, setSetupRequired] = useState<boolean | null>(null)
@@ -201,6 +204,27 @@ export default function App() {
     },
     [api],
   )
+
+  // While a sandbox is being created, follow it until it runs or fails.
+  const creatingSandbox = sandboxes.some((sandbox) => sandbox.status === 'creating')
+  useEffect(() => {
+    if (!token || !creatingSandbox) return
+    const timer = window.setInterval(() => {
+      request<Sandbox[]>(token, '/api/sandboxes')
+        .then((next) => {
+          if (tokenRef.current !== token) return
+          setSandboxes(next)
+          // A finished sandbox enrolls a new client.
+          if (!next.some((sandbox) => sandbox.status === 'creating')) {
+            void request<Client[]>(token, '/api/clients').then((clients) => {
+              if (tokenRef.current === token) setClients(clients)
+            })
+          }
+        })
+        .catch(() => undefined)
+    }, 3000)
+    return () => window.clearInterval(timer)
+  }, [token, creatingSandbox])
 
   const refresh = useCallback(async (requestToken: string, includeSettings = false) => {
     const [nextClients, nextDevices, nextSandboxes] = await Promise.all([
@@ -990,6 +1014,7 @@ export default function App() {
       clientId={selectedClient}
       online={selectedOnline}
       enabled={!!token}
+      visible={CLIENT_VIEWS.has(navigation.view)}
       hostState={pluginState}
       api={pluginApi}
       onToast={(text, tone) => (tone === 'error' ? setError(text) : setNotice(text))}
@@ -1239,6 +1264,11 @@ export default function App() {
             throw caught
           }
         }}
+        onBackground={async () => {
+          const ok = await sessionCall('sessions.background')
+          if (ok) setNotice('Running tools moved to the background')
+          return ok
+        }}
         onCompact={async () => {
           const ok = await sessionCall('sessions.compact', {}, { long: true })
           if (ok) {
@@ -1437,9 +1467,10 @@ export default function App() {
         }
         onCreateSandbox={(name) =>
           void perform(async () => {
+            // Answers right away; the list shows "creating" until the worker is up.
             await api('/api/sandboxes', 'POST', { name })
             await refresh(token)
-          }, 'Sandbox created')
+          }, 'Creating sandbox. The first one downloads the worker image and can take a few minutes.')
         }
         onSandboxAction={(id, action: SandboxAction) =>
           void perform(async () => {

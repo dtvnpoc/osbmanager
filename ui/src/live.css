@@ -116,15 +116,6 @@
   color: var(--bad);
 }
 
-.osb-tab-main .osb-sbadge {
-  margin-left: 2px;
-}
-
-.osb-tab-main .osb-sbadge-needs {
-  height: 16px;
-  padding: 0 4px;
-}
-
 .osb-client-live {
   display: inline-flex;
   align-items: center;
@@ -1247,6 +1238,24 @@
 .osb-recent-meta { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 11.5px; color: var(--faint); }
 .osb-recent-meta > .osb-ellipsis { flex: 1; min-width: 0; }
 .osb-recent-time { flex: none; font-variant-numeric: tabular-nums; }
+/* Opened sessions act as tabs: they stay on top and can be closed. */
+.osb-recent-item { position: relative; }
+.osb-recent-item.is-pinned .osb-recent-row { padding-right: 30px; }
+.osb-recent-close {
+  position: absolute; top: 50%; right: 6px; transform: translateY(-50%);
+  display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0;
+  border: 0; border-radius: 5px; background: transparent; color: var(--faint);
+  opacity: 0; cursor: pointer;
+}
+.osb-recent-item:hover .osb-recent-close,
+.osb-recent-item:focus-within .osb-recent-close,
+.osb-recent-row.is-current + .osb-recent-close { opacity: .8; }
+.osb-recent-close:hover { opacity: 1; background: var(--pill); color: var(--text); }
+.osb-recent-item.is-pinned + .osb-recent-item:not(.is-pinned) { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+@media (hover: none), (max-width: 768px) {
+  .osb-recent-close { opacity: .7; width: 34px; height: 34px; right: 2px; }
+  .osb-recent-item.is-pinned .osb-recent-row { padding-right: 40px; }
+}
 .osb-side-all { margin-top: 4px; color: var(--faint); }
 
 /* ---------- draft session ---------- */
@@ -1307,14 +1316,12 @@
 }
 
 /* ---------- steer (blue, in the chat) and queue (above the composer) ---------- */
-.osb-msg-user.is-steer .osb-msg-user-text {
-  border: 1px solid rgba(56, 139, 253, .55);
-  background: rgba(56, 139, 253, .14);
-}
+/* A steering message waits to join the running reply: same bubble, dimmed, with a label. */
+.osb-msg-user.is-steer { opacity: .7; }
 .osb-msg-user.is-steer::after {
   content: 'Steering';
-  display: block; margin-top: 3px; text-align: right;
-  font-size: 11px; color: #79b8ff;
+  flex: none; align-self: center;
+  font-size: 11px; color: var(--faint);
 }
 .osb-queue {
   margin-bottom: 6px; padding: 6px 8px; border: 1px solid var(--card-border);
@@ -1331,33 +1338,49 @@
 }
 .osb-queue-act:hover { color: var(--text); background: var(--hover); }
 
-/* ---------- activity: subagents and background commands ---------- */
-.osb-act { margin-bottom: 6px; border: 1px solid var(--card-border); border-radius: 10px; background: var(--raise); overflow: hidden; }
-.osb-act-head {
-  display: flex; align-items: center; gap: 6px; width: 100%; padding: 6px 10px; border: 0;
-  background: transparent; color: var(--text); font: inherit; font-size: 12px; font-weight: 500; cursor: pointer;
+/* ---------- activity: running subagents and commands (pill above the composer) ---------- */
+.osb-act { margin-bottom: 6px; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
+.osb-act-list {
+  list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; align-items: flex-start;
+  gap: 4px; max-width: 100%; max-height: 260px; overflow: auto;
 }
-.osb-act-list { list-style: none; margin: 0; padding: 0 4px 4px; display: flex; flex-direction: column; gap: 2px; max-height: 260px; overflow: auto; }
-.osb-act-row { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.osb-act-item { max-width: 100%; border: 1px solid var(--card-border); border-radius: 10px; background: var(--raise); }
+.osb-act-item:has(.osb-act-detail) { align-self: stretch; }
+.osb-act-row { display: flex; align-items: center; gap: 2px; min-width: 0; padding-right: 2px; }
 .osb-act-main {
-  flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 5px 6px; border: 0;
-  border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 12.5px; text-align: left; cursor: pointer;
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 10px; border: 0;
+  border-radius: 9px; background: transparent; color: inherit; font: inherit; font-size: 12.5px; text-align: left; cursor: pointer;
 }
 .osb-act-main:hover:not(:disabled) { background: var(--hover); }
 .osb-act-main:disabled { cursor: default; }
 .osb-act-icon { flex: none; color: var(--faint); display: inline-flex; }
-.osb-act-kind { flex: none; color: var(--faint); text-transform: capitalize; }
-.osb-act-title { flex: 1; min-width: 0; }
-.osb-act-state { flex: none; display: inline-flex; align-items: center; gap: 6px; color: var(--faint); font-size: 11.5px; }
-.osb-act-item.is-error .osb-act-status { color: var(--bad, #ff8e8e); }
+.osb-act-kind {
+  flex: none; padding: 0 5px; border: 1px solid var(--card-border); border-radius: 4px;
+  color: var(--faint); font-size: 11px; line-height: 16px; text-transform: capitalize;
+}
+.osb-act-title { flex: 1; min-width: 0; color: var(--muted); }
+.osb-act-time { flex: none; margin-left: 8px; color: var(--faint); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .osb-act-btn {
   flex: none; display: inline-grid; place-items: center; width: 26px; height: 26px; border: 0;
   border-radius: 6px; background: transparent; color: var(--faint); cursor: pointer;
 }
 .osb-act-btn:hover { background: var(--hover); color: var(--text); }
-.osb-act-detail { padding: 2px 6px 8px 30px; display: flex; flex-direction: column; gap: 6px; }
+.osb-act-detail { padding: 2px 8px 8px 30px; display: flex; flex-direction: column; gap: 6px; }
 .osb-act-out { max-height: 220px; overflow: auto; }
-
+.osb-act-pill {
+  display: inline-flex; align-items: center; gap: 9px; height: 30px; padding: 0 12px 0 10px;
+  border: 1px solid var(--card-border); border-radius: 10px; background: var(--raise);
+  color: var(--text); font: inherit; font-size: 12.5px; cursor: pointer;
+}
+.osb-act-pill:hover, .osb-act-pill[aria-expanded='true'] { background: var(--pill); }
+.osb-act-dots { display: grid; grid-template-columns: repeat(3, 3px); gap: 2px; }
+.osb-act-dots i { width: 3px; height: 3px; border-radius: 1px; background: var(--muted); opacity: .25; animation: osb-act-dot 1.2s ease-in-out infinite; }
+@keyframes osb-act-dot { 0%, 100% { opacity: .2; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .osb-act-dots i { animation: none; opacity: .6; } }
+@media (max-width: 768px) {
+  .osb-act-pill { height: 36px; }
+  .osb-act-btn { width: 34px; height: 34px; }
+}
 /* ---------- session goal ---------- */
 .osb-goal {
   position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
@@ -1374,5 +1397,4 @@
 .osb-goal-form .osb-input { flex: 1; min-width: 0; }
 .osb-goal-error { flex-basis: 100%; }
 
-.osb-act-background { margin-right: 6px; }
-.osb-act-head { flex: 1; min-width: 0; }
+

@@ -69,7 +69,15 @@ export type Settings = {
 export type Device = { user_code: string; name: string; location: string }
 export type Delivery = 'steer' | 'queue'
 
-export type Sandbox = { id: string; name: string; status: string; client_id: string | null }
+export type Sandbox = {
+  id: string
+  name: string
+  /** `creating` and `failed` come from the manager; the rest are Docker container states. */
+  status: string
+  client_id: string | null
+  /** Why creation failed. */
+  error?: string
+}
 export type Project = { id: string; name: string; directory: string }
 export type AddProjectResult = { project: Project } | { error: string }
 export type Permission = { id: string; action: string; resources: string[] }
@@ -317,6 +325,8 @@ export type ManagerViewProps = {
   onExport: () => Promise<boolean>
   onDelete: () => Promise<boolean>
   onArchive?: () => Promise<boolean>
+  /** Moves the running reply's tools to the background so the session can take new prompts. */
+  onBackground?: () => Promise<boolean>
   onSessionRestored?: () => void
   onImportSession?: (body: Record<string, unknown>) => Promise<void>
   onFormReply: (formID: string, answer: FormAnswer) => Promise<boolean>

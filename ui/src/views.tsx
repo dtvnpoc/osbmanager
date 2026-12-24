@@ -12,7 +12,6 @@ import {
   LuMessageSquare,
   LuPanelLeft,
   LuPlug,
-  LuPlus,
   LuPuzzle,
   LuRefreshCw,
   LuSearch,
@@ -228,7 +227,16 @@ export function LoginView({ busy, error, onLogin }: LoginViewProps) {
 
 type View = 'home' | 'session' | 'archives' | 'import' | 'devices' | 'settings' | 'sandboxes' | 'connect' | 'plugins' | 'api' | 'workspace'
 
-type Tab = { id: string; clientId: string; title: string; letter: string }
+/** An opened session, pinned at the top of the sidebar's Recent list until it is closed. */
+type Tab = { id: string; clientId: string; title: string; where: string }
+
+/** Project name, or the last folder of the session's directory. */
+function folderOf(session: Session | undefined, projects: Project[]) {
+  if (!session) return ''
+  const project = projectFor(session, projects)
+  const dir = project?.directory || session.directory || ''
+  return project?.name || dir.split(/[\\/]/).filter(Boolean).pop() || ''
+}
 
 const VIEW_TITLES: Record<Exclude<View, 'session'>, string> = {
   home: 'Sessions',
@@ -326,16 +334,15 @@ export function ManagerView(props: ManagerViewProps) {
 
   const trackSession = (id: string) => {
     const session = sessions.find((s) => s.id === id)
-    const project = projectFor(session, projects)
     setTabs((current) => {
-      if (current.some((tab) => tab.id === id)) return current
+      if (current.some((tab) => tab.clientId === selectedClient && tab.id === id)) return current
       return [
         ...current,
         {
           id,
           clientId: selectedClient,
           title: session?.title || 'Untitled',
-          letter: letterOf(project?.name || session?.title || ''),
+          where: folderOf(session, projects),
         },
       ]
     })
@@ -348,6 +355,24 @@ export function ManagerView(props: ManagerViewProps) {
     trackSession(id)
     setNavOpen(false)
   }
+
+  // Sessions outside the list (subagents) get their title once their details load.
+  const openInfo = props.sessionInfo
+  useEffect(() => {
+    if (!openInfo?.id) return
+    setTabs((current) => {
+      let changed = false
+      const next = current.map((tab) => {
+        if (tab.clientId !== selectedClient || tab.id !== openInfo.id) return tab
+        const title = openInfo.title || tab.title
+        const where = folderOf(openInfo, projects) || tab.where
+        if (title === tab.title && where === tab.where) return tab
+        changed = true
+        return { ...tab, title, where }
+      })
+      return changed ? next : current
+    })
+  }, [openInfo?.id, openInfo?.title, openInfo?.directory, selectedClient, projects])
 
   // A session created from this UI becomes the selected one a moment later; open it as a tab.
   useEffect(() => {
@@ -406,9 +431,9 @@ export function ManagerView(props: ManagerViewProps) {
     }
   }
 
-  const closeTab = (id: string) => {
-    setTabs((current) => current.filter((tab) => tab.id !== id))
-    if (id === selectedSession && view === 'session') setView('home')
+  const closeTab = (clientId: string, id: string) => {
+    setTabs((current) => current.filter((tab) => tab.clientId !== clientId || tab.id !== id))
+    if (clientId === selectedClient && id === selectedSession && view === 'session') setView('home')
   }
 
   const focusSearch = () => {
@@ -544,12 +569,7 @@ export function ManagerView(props: ManagerViewProps) {
     }
   }
 
-  const tabItems = tabs.map((tab) => {
-    const live = tab.clientId === selectedClient ? sessions.find((s) => s.id === tab.id) : undefined
-    return { ...tab, title: live ? live.title || 'Untitled' : tab.title }
-  })
-
-  const selectedTab = tabs.find((tab) => tab.id === selectedSession)
+  const selectedTab = tabs.find((tab) => tab.clientId === selectedClient && tab.id === selectedSession)
 
   const mobileTitle =
     view === 'session' ? activeSession?.title || selectedTab?.title || 'Session' : VIEW_TITLES[view]
@@ -582,51 +602,6 @@ export function ManagerView(props: ManagerViewProps) {
         </div>
 
         <div className="osb-topbar-title">{mobileTitle}</div>
-
-        <div className="osb-tabs" role="tablist">
-          {tabItems.map((tab) => {
-            const active = view === 'session' && tab.id === selectedSession
-            const entry = tab.clientId === selectedClient ? props.sessionStatus?.[tab.id] : undefined
-            return (
-              <div key={tab.id} className={'osb-tab' + (active ? ' is-active' : '')}>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  className="osb-tab-main"
-                  onClick={() => openTab(tab)}
-                  title={tab.title}
-                >
-                  <span className="osb-badge">{tab.letter}</span>
-                  <span className="osb-ellipsis">{tab.title}</span>
-                  <SessionBadge entry={entry} compact />
-                </button>
-                <button
-                  type="button"
-                  className="osb-tab-close"
-                  title="Close tab"
-                  aria-label={`Close ${tab.title}`}
-                  onClick={() => closeTab(tab.id)}
-                >
-                  <LuX {...ICON_SMALL} />
-                </button>
-              </div>
-            )
-          })}
-          <button
-            type="button"
-            className="osb-tab-new"
-            title={client?.online ? 'New session' : 'New session (client offline)'}
-            aria-label="New session"
-            disabled={busy || !client?.online}
-            onClick={() => {
-              setView('home')
-              createSession('')
-            }}
-          >
-            <LuPlus {...ICON} />
-          </button>
-        </div>
 
         <div className="osb-topbar-right">
           <LiveIndicator connection={props.liveConnection} capable={props.liveCapable} />
@@ -676,6 +651,12 @@ export function ManagerView(props: ManagerViewProps) {
           selectedClient={selectedClient}
           selectedSession={selectedSession}
           sessionStatus={props.sessionStatus}
+          tabs={tabs}
+          onOpenTab={(tab) => {
+            openTab(tab)
+            setNavOpen(false)
+          }}
+          onCloseTab={(tab) => closeTab(tab.clientId, tab.id)}
           deviceCount={devices.length}
           email={email}
           busy={busy}
@@ -774,7 +755,7 @@ export function ManagerView(props: ManagerViewProps) {
               }
               onArchived={closeArchivedTab}
               onDeleted={() => {
-                closeTab(selectedSession)
+                closeTab(selectedClient, selectedSession)
                 setView('home')
               }}
             />
@@ -993,6 +974,9 @@ function Sidebar({
   selectedClient,
   selectedSession,
   sessionStatus,
+  tabs,
+  onOpenTab,
+  onCloseTab,
   deviceCount,
   email,
   busy,
@@ -1011,6 +995,9 @@ function Sidebar({
   selectedClient: string
   selectedSession: string
   sessionStatus?: ManagerViewProps['sessionStatus']
+  tabs: Tab[]
+  onOpenTab: (tab: Tab) => void
+  onCloseTab: (tab: Tab) => void
   deviceCount: number
   email: string
   busy: boolean
@@ -1022,14 +1009,63 @@ function Sidebar({
   onNavigate: (view: View) => void
 }) {
   const client = clients.find((c) => c.id === selectedClient)
-  const recent = useMemo(
-    () => [...sessions].sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0)).slice(0, 15),
-    [sessions],
+  const clientName = (id: string) => {
+    const owner = clients.find((c) => c.id === id)
+    return owner?.name || shortId(id)
+  }
+  // Opened sessions stay on top in the order they were opened, like tabs.
+  // The rest follow by latest activity.
+  const recent = useMemo(() => {
+    const pinned = new Set(tabs.filter((tab) => tab.clientId === selectedClient).map((tab) => tab.id))
+    return [...sessions]
+      .filter((session) => !pinned.has(session.id))
+      .sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0))
+      .slice(0, Math.max(5, 15 - tabs.length))
+  }, [sessions, tabs, selectedClient])
+  const row = (
+    key: string,
+    item: { id: string; title: string; where: string; owner: string; updated?: number },
+    current: boolean,
+    entry: ReturnType<typeof statusOf>,
+    onOpen: () => void,
+    onClose?: () => void,
+    directory?: string,
+  ) => (
+    <li key={key} className={'osb-recent-item' + (onClose ? ' is-pinned' : '')}>
+      <button
+        type="button"
+        className={'osb-recent-row' + (current ? ' is-current' : '')}
+        title={directory ? `${item.title}\n${directory}` : item.title}
+        aria-current={current ? 'page' : undefined}
+        onClick={onOpen}
+      >
+        <span className="osb-recent-top">
+          <span className="osb-recent-title osb-ellipsis">{item.title || 'Untitled'}</span>
+          <SessionBadge entry={entry} compact />
+        </span>
+        <span className="osb-recent-meta">
+          <span className="osb-ellipsis">
+            {item.owner}
+            {item.where ? ` / ${item.where}` : ''}
+          </span>
+          {item.updated ? <span className="osb-recent-time">{timeAgo(item.updated)}</span> : null}
+        </span>
+      </button>
+      {onClose ? (
+        <button
+          type="button"
+          className="osb-recent-close"
+          title="Close"
+          aria-label={`Close ${item.title || 'Untitled'}`}
+          onClick={onClose}
+        >
+          <LuX {...ICON_SMALL} />
+        </button>
+      ) : null}
+    </li>
   )
-  const folder = (session: Session) => {
-    const project = projectFor(session, projects)
-    const dir = project?.directory || session.directory || ''
-    return project?.name || dir.split(/[\\/]/).filter(Boolean).pop() || ''
+  function statusOf(clientId: string, id: string) {
+    return clientId === selectedClient ? sessionStatus?.[id] : undefined
   }
   return (
     <aside className={'osb-sidebar' + (open ? ' is-open' : '')}>
@@ -1070,41 +1106,52 @@ function Sidebar({
             <LuSquarePen {...ICON_SMALL} />
           </button>
         </div>
-        {!client ? null : recent.length === 0 ? (
-          <p className="osb-side-empty">{client.online ? 'No sessions yet.' : 'Client is offline.'}</p>
+        {tabs.length === 0 && (!client || recent.length === 0) ? (
+          client ? (
+            <p className="osb-side-empty">{client.online ? 'No sessions yet.' : 'Client is offline.'}</p>
+          ) : null
         ) : (
           <ul className="osb-recent">
-            {recent.map((session) => {
-              const current = view === 'session' && session.id === selectedSession
-              const where = folder(session)
-              return (
-                <li key={session.id}>
-                  <button
-                    type="button"
-                    className={'osb-recent-row' + (current ? ' is-current' : '')}
-                    title={session.directory ? `${session.title}\n${session.directory}` : session.title}
-                    aria-current={current ? 'page' : undefined}
-                    onClick={() => onOpenSession(session.id)}
-                  >
-                    <span className="osb-recent-top">
-                      <span className="osb-recent-title osb-ellipsis">
-                        {session.title || 'Untitled'}
-                      </span>
-                      <SessionBadge entry={sessionStatus?.[session.id]} compact />
-                    </span>
-                    <span className="osb-recent-meta">
-                      <span className="osb-ellipsis">
-                        {client.name || shortId(client.id)}
-                        {where ? ` / ${where}` : ''}
-                      </span>
-                      {session.updated ? (
-                        <span className="osb-recent-time">{timeAgo(session.updated)}</span>
-                      ) : null}
-                    </span>
-                  </button>
-                </li>
+            {tabs.map((tab) => {
+              const live =
+                tab.clientId === selectedClient ? sessions.find((s) => s.id === tab.id) : undefined
+              const current =
+                view === 'session' && tab.clientId === selectedClient && tab.id === selectedSession
+              return row(
+                `tab:${tab.clientId}:${tab.id}`,
+                {
+                  id: tab.id,
+                  title: live ? live.title : tab.title,
+                  where: live ? folderOf(live, projects) || tab.where : tab.where,
+                  owner: clientName(tab.clientId),
+                  updated: live?.updated,
+                },
+                current,
+                statusOf(tab.clientId, tab.id),
+                () => onOpenTab(tab),
+                () => onCloseTab(tab),
+                live?.directory,
               )
             })}
+            {client
+              ? recent.map((session) =>
+                  row(
+                    session.id,
+                    {
+                      id: session.id,
+                      title: session.title,
+                      where: folderOf(session, projects),
+                      owner: clientName(client.id),
+                      updated: session.updated,
+                    },
+                    view === 'session' && session.id === selectedSession,
+                    statusOf(client.id, session.id),
+                    () => onOpenSession(session.id),
+                    undefined,
+                    session.directory,
+                  ),
+                )
+              : null}
           </ul>
         )}
         <button

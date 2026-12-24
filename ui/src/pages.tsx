@@ -502,6 +502,38 @@ export function SandboxesPage({
           {sandboxes.map((s) => {
             const owner = s.client_id ? clients.find((c) => c.id === s.client_id) : undefined
             const running = s.status === 'running'
+            if (s.status === 'creating' || s.status === 'failed') {
+              return (
+                <li key={s.id} className="osb-item">
+                  <div className="osb-item-main">
+                    <div className="osb-item-title">
+                      <strong className="osb-ellipsis">{s.name}</strong>
+                      <Tag tone={statusTone(s.status)}>{s.status}</Tag>
+                    </div>
+                    {s.status === 'creating' ? (
+                      <div className="osb-item-sub">
+                        <Spinner /> Setting up the container. The first sandbox downloads the worker
+                        image (about 1 GB), so it can take a few minutes.
+                      </div>
+                    ) : (
+                      <p className="osb-field-error osb-wrap">{s.error || 'Creation failed'}</p>
+                    )}
+                  </div>
+                  {s.status === 'failed' ? (
+                    <div className="osb-item-actions">
+                      <Btn
+                        size="xs"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => onSandboxAction(s.id, 'delete')}
+                      >
+                        Dismiss
+                      </Btn>
+                    </div>
+                  ) : null}
+                </li>
+              )
+            }
             return (
               <li key={s.id} className="osb-item">
                 <div className="osb-item-main">

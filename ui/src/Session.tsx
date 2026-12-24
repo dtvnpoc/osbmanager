@@ -8,6 +8,7 @@ import { getPrefs, usePrefs } from './prefs'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   LuArchive,
+  LuArrowDownToLine,
   LuDownload,
   LuClipboardList,
   LuEllipsis,
@@ -975,6 +976,14 @@ export function SessionPage(
         ])
       },
     }] : []),
+    ...(running && supportsActivity && !offline && props.onBackground ? [{
+      id: 'background', label: 'Move tools to background', title: 'Move tools to background',
+      icon: <LuArrowDownToLine {...ICON_SMALL} />,
+      onSelect: () => {
+        closePopup()
+        void props.onBackground!()
+      },
+    }] : []),
     ...(supportsActivity && !offline ? [{
       id: 'goal', label: 'Session goal', title: 'Session goal', icon: <LuFlag {...ICON_SMALL} />,
       onSelect: () => {
@@ -1314,7 +1323,7 @@ export function SessionPage(
               <span className="osb-wordmark">opencode</span>
             </div>
           ) : !hasSession ? (
-            <Empty>Select a session from Home or from the tabs above.</Empty>
+            <Empty>Select a session from the sidebar.</Empty>
           ) : messages.length === 0 && steered.length === 0 ? (
             <Empty>No messages yet. Ask anything, or type / for commands.</Empty>
           ) : (

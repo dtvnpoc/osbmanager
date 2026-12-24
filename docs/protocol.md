@@ -168,6 +168,11 @@ earlier), such as WakaCode's title bar item, without plugin-specific code:
   `sidebar.footer`, `session.header`, `composer.before`, `composer.toolbar`
   and `home.main`. Dialogs open as modals (bottom sheets on mobile). Plugin
   commands with a `slash` name join the `/` menu and the Ctrl+K palette.
+- Plugins belong to the selected client, so their slots, dialogs and commands
+  show only on that client's pages (sessions, archives, import, Plugins,
+  Workspace, OpenCode API). Devices, Settings sync, Sandboxes and Connect a
+  client hide them, and leaving a client page closes an open plugin dialog.
+  The workers keep running in the background.
 - Unsupported services and `Add*` APIs log one warning and do nothing.
 - TUI plugins render in the terminal UI only. Their commands cannot be
   triggered remotely. Server plugin commands appear through `catalog.get`.
@@ -181,13 +186,18 @@ available through the generic client RPC route.
 
 ### Sandboxes
 
-| Method | Path                        | Body       | Response                            |
-| ------ | --------------------------- | ---------- | ----------------------------------- |
-| GET    | `/api/sandboxes`            |            | `[{ id, name, status, client_id }]` |
-| POST   | `/api/sandboxes`            | `{ name }` | sandbox                             |
-| POST   | `/api/sandboxes/{id}/start` |            | sandbox                             |
-| POST   | `/api/sandboxes/{id}/stop`  |            | sandbox                             |
-| DELETE | `/api/sandboxes/{id}`       |            | 204                                 |
+| Method | Path                        | Body       | Response                                    |
+| ------ | --------------------------- | ---------- | ------------------------------------------- |
+| GET    | `/api/sandboxes`            |            | `[{ id, name, status, client_id, error? }]` |
+| POST   | `/api/sandboxes`            | `{ name }` | 202, sandbox with `status: "creating"`      |
+| POST   | `/api/sandboxes/{id}/start` |            | sandbox                                     |
+| POST   | `/api/sandboxes/{id}/stop`  |            | sandbox                                     |
+| DELETE | `/api/sandboxes/{id}`       |            | 204                                         |
+
+Creating a sandbox can take minutes: the first one downloads the worker image.
+`POST` returns at once and the manager finishes in the background. The list
+shows `creating`, then the container state (`running`) or `failed` with an
+`error`. `DELETE` on a failed entry dismisses it.
 
 ## Client WebSocket
 

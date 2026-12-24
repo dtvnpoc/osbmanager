@@ -119,6 +119,7 @@ export function PluginHost({
   clientId,
   online,
   enabled,
+  visible = true,
   hostState,
   api,
   onToast,
@@ -128,6 +129,11 @@ export function PluginHost({
   online: boolean
   /** False while signed out. */
   enabled: boolean
+  /**
+   * False on pages that belong to no client (devices, settings sync, ...). Plugins keep running
+   * but their slots, dialogs and commands are hidden, because they act on the selected client.
+   */
+  visible?: boolean
   hostState: HostState
   api: PluginApi
   onToast: (text: string, tone: 'success' | 'error') => void
@@ -261,11 +267,18 @@ export function PluginHost({
     for (const runtime of runtimes.current.values()) runtime.setState(stateRef.current)
   }, [stateKey])
 
+  // Leaving the client's pages closes an open plugin dialog instead of keeping it for later.
+  useEffect(() => {
+    if (visible) return
+    for (const runtime of runtimes.current.values()) runtime.closeDialog()
+  }, [visible])
+
   /* ----- derived values ----- */
 
   const value = useMemo<PluginContextValue>(() => {
     const all = [...runtimes.current.values()]
     const running = all.filter((runtime) => runtime.status === 'running')
+    const shown = visible ? running : []
 
     const guiStates: GuiState[] = list
       .filter((entry) => entry.features.gui)
@@ -289,7 +302,7 @@ export function PluginHost({
 
     const slotsAt = (name: SlotName): PluginSlotEntry[] => {
       const out: PluginSlotEntry[] = []
-      for (const runtime of running) {
+      for (const runtime of shown) {
         for (const slot of runtime.slots) {
           if (slot.at !== name) continue
           const key = `slot:${slot.id}`
@@ -300,7 +313,7 @@ export function PluginHost({
       return out.sort((a, b) => a.order - b.order)
     }
 
-    const commands: PluginCommandEntry[] = running.flatMap((runtime) =>
+    const commands: PluginCommandEntry[] = shown.flatMap((runtime) =>
       runtime.commands.map((command) => ({
         pluginId: runtime.bundle.id,
         pluginName: runtime.name,
@@ -308,7 +321,7 @@ export function PluginHost({
       })),
     )
 
-    const withDialog = running.find((runtime) => runtime.openDialog)
+    const withDialog = shown.find((runtime) => runtime.openDialog)
     const dialogId = withDialog?.openDialog ?? null
     const dialogInfo = withDialog?.dialogs.find((item) => item.id === dialogId)
 
@@ -350,7 +363,7 @@ export function PluginHost({
         setReloadTick((tick) => tick + 1)
       },
     }
-  }, [version, list, listError, loading, disabled, clientId, stopAll])
+  }, [version, list, listError, loading, disabled, clientId, visible, stopAll])
 
   return <PluginContext.Provider value={value}>{children}</PluginContext.Provider>
 }

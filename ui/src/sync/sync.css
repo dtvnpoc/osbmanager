@@ -48,6 +48,12 @@
   padding-top: 12px;
   gap: 6px;
 }
+.sync .sync-pull-row {
+  flex-wrap: nowrap;
+}
+.sync .sync-pull-row > .osb-btn {
+  flex: none;
+}
 .sync .row > span:first-child,
 .sync .row > label:first-child,
 .sync .row > code:first-child {

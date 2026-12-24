@@ -1,0 +1,55 @@
+﻿.osb-session-assets {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.osb-assets-header,
+.osb-asset-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.osb-assets-header {
+  justify-content: space-between;
+  align-items: center;
+}
+
+.osb-assets-list {
+  display: grid;
+  gap: 8px;
+  max-height: min(260px, 34dvh);
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.osb-asset-item {
+  min-width: 0;
+  border-top: 1px solid var(--line);
+  padding: 8px 0 0;
+}
+
+.osb-asset-item > svg {
+  flex: none;
+}
+
+.osb-asset-details {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.osb-asset-preview {
+  max-width: min(100%, 160px);
+  max-height: 104px;
+  object-fit: contain;
+}
+
+.osb-session-assets button {
+  justify-self: start;
+}

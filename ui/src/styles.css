@@ -587,6 +587,15 @@ button {
 }
 
 /* ---------- MCP and Inbox additions for v0.2.8 ---------- */
+.osb-voice-dock {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+
 .osb-mcp-btn {
   display: inline-flex;
   align-items: center;

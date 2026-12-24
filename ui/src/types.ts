@@ -115,6 +115,8 @@ export type Session = {
 }
 
 export type SessionInfo = Session & {
+  idleAt?: number
+  viewedAt?: number
   agent?: string | null
   model?: ModelRef | null
   cost?: number
@@ -314,6 +316,9 @@ export type ManagerViewProps = {
   onMove: (directory: string) => Promise<boolean>
   onExport: () => Promise<boolean>
   onDelete: () => Promise<boolean>
+  onArchive?: () => Promise<boolean>
+  onSessionRestored?: () => void
+  onImportSession?: (body: Record<string, unknown>) => Promise<void>
   onFormReply: (formID: string, answer: FormAnswer) => Promise<boolean>
   onFormCancel: (formID: string) => Promise<boolean>
   onReload: () => Promise<boolean>

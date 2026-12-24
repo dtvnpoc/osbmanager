@@ -594,6 +594,7 @@ impl RpcParams<'_> {
                 path.starts_with("/api/")
                     && !path.starts_with("/api/pair")
                     && !path.starts_with("/api/debug/")
+                    && path != "/api/experimental/voice/session"
                     && path != "/api/rpc/osbplugin"
                     && !path.starts_with("/api/rpc/osbplugin/")
                     && !path.contains(['?', '#', '\\'])
@@ -679,6 +680,7 @@ mod tests {
             "/auth/connect/x",
             "/api/debug/heap-dump",
             "/api/rpc/osbplugin/authorize",
+            "/api/experimental/voice/session",
             "/api/../x",
             "/api/x?y=1",
             "/x",

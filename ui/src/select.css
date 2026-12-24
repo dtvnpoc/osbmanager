@@ -12,36 +12,40 @@
   min-width: 0;
   max-width: 100%;
 }
-.osb-select .chakra-select__trigger,
-.osb-select [data-part='trigger'] {
-  padding-right: 28px !important;
-  overflow: hidden;
-}
 
-.osb-select .chakra-select__control,
-.osb-select [data-scope="select"][data-part="control"],
-.osb-select .chakra-select__trigger {
+/* Paint only the trigger. Keep it in flow so auto-width selects size to their labels. */
+.osb-select [data-scope='select'][data-part='trigger'] {
+  box-sizing: border-box;
   height: 30px;
+  min-height: 30px;
   min-width: 0;
   width: 100%;
-  padding: 0 10px;
-  border: 1px solid #303030 !important;
-  border-radius: 6px !important;
-  background: var(--field) !important;
-  color: var(--text) !important;
-  font: inherit !important;
-  outline: none !important;
-  box-shadow: none !important;
+  padding: 0 28px 0 10px;
+  border: 1px solid var(--card-border);
+  border-radius: 6px;
+  background: var(--field);
+  color: var(--text);
+  font: inherit;
+  box-shadow: none;
 }
 
-.osb-select .chakra-select__trigger:hover {
-  border-color: #4a4a4a !important;
+.osb-select [data-part='trigger']:hover {
+  border-color: var(--muted);
 }
 
-.osb-select .chakra-select__trigger:focus,
-.osb-select .chakra-select__trigger:focus-visible {
-  border-color: #5a5a5a !important;
-  box-shadow: none !important;
+.osb-select [data-part='trigger']:focus-visible {
+  outline: 2px solid var(--muted);
+  outline-offset: 2px;
+}
+
+.osb-select [data-part='indicator-group'] {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 8px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  pointer-events: none;
 }
 
 .osb-select [data-part="value-text"] {

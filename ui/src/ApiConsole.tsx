@@ -139,6 +139,9 @@ function shouldHideOrRestrict(path: string, op: OpenApiOperation): { hidden: boo
   if (p === '/api/experimental/browser/tunnel') {
     return { hidden: false, restricted: true, reason: 'Requires an authenticated native OpenCode browser attachment' }
   }
+  if (p === '/api/experimental/voice/session') {
+    return { hidden: false, restricted: true, reason: 'Voice setup can return provider credentials and is not available through API passthrough' }
+  }
   if (p === '/api/event') {
     return { hidden: false, restricted: true, reason: 'Open Live events for the raw all-location stream' }
   }

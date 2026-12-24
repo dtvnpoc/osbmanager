@@ -1,0 +1,108 @@
+.osb-instructions {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.osb-instructions-head {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.osb-instructions-list {
+  display: grid;
+  gap: 8px;
+  max-height: min(280px, 34dvh);
+  overflow: auto;
+  padding: 0 4px 0 0;
+  margin: 0;
+  list-style: none;
+}
+
+.osb-instruction-card {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px;
+  background: var(--raise);
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.osb-instruction-card.is-reserved {
+  border-color: var(--line);
+  opacity: 0.85;
+}
+
+.osb-instruction-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.osb-instruction-key {
+  font-family: var(--mono);
+  font-weight: 600;
+  color: var(--text);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.osb-instruction-val {
+  font-family: var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 120px;
+  overflow: auto;
+  margin: 0;
+  background: var(--bg);
+  padding: 6px;
+  border-radius: 4px;
+  font-size: 11px;
+}
+
+.osb-instruction-form {
+  border: 1px solid var(--card-border);
+  border-radius: 6px;
+  padding: 10px;
+  display: grid;
+  gap: 8px;
+  background: var(--raise);
+}
+
+.osb-instruction-field {
+  display: grid;
+  gap: 2px;
+}
+
+.osb-instruction-label {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.osb-instruction-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.osb-instruction-textarea {
+  width: 100%;
+  min-height: 70px;
+  font-family: var(--mono);
+  font-size: 11px;
+  resize: vertical;
+  background: var(--field);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 6px;
+}

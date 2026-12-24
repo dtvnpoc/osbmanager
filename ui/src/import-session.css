@@ -1,0 +1,23 @@
+.osb-import-session {
+  display: grid;
+  gap: 12px;
+  width: min(100%, 440px);
+  min-width: 0;
+}
+
+.osb-import-session label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.osb-import-session input[type='file'] {
+  width: 100%;
+  min-width: 0;
+}
+
+.osb-import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

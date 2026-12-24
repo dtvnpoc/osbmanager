@@ -227,7 +227,7 @@ class LiveManager {
 
   /* ----- watching ----- */
 
-  /** Marks a session as viewed. Returns the release function. Reference counted. */
+  /** Subscribes to live events for a session. Reference counted; release when done. */
   watch(client: string, session: string) {
     if (!client || !session) return () => {}
     let map = this.watches.get(client)

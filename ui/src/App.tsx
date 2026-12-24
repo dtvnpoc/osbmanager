@@ -86,6 +86,7 @@ export default function App() {
   const [projects, setProjects] = useState<Project[]>([])
   const [sessions, setSessions] = useState<Session[]>([])
   const [sessionQuery, setSessionQuery] = useState('')
+  const [sessionListRevision, refreshSessionLists] = useState(0)
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [moreBusy, setMoreBusy] = useState(false)
   const loadedPages = useRef<Session[]>([])
@@ -420,7 +421,7 @@ export default function App() {
       offStatus()
       offClients()
     }
-  }, [handleError, rpc, selectedClient, selectedOnline, token, extended, searchKey])
+  }, [handleError, rpc, selectedClient, selectedOnline, token, extended, searchKey, sessionListRevision])
 
   async function loadMore() {
     if (!nextCursor || moreBusy) return
@@ -1305,6 +1306,50 @@ export default function App() {
               onResult: (data) => downloadJson(`session-${sessionID}.json`, data),
             },
           )
+        }}
+        onArchive={async () => {
+          const requestToken = tokenRef.current
+          const clientId = clientRef.current
+          const sessionID = sessionRef.current
+          if (!clientId || !sessionID) return false
+          setError('')
+          try {
+            const result = await rpc<{ status: number }>(clientId, 'api.request', {
+              method: 'PATCH', path: `/api/session/${encodeURIComponent(sessionID)}`, body: { archived: true },
+            })
+            if (result.status !== 204) throw new Error(`Could not archive session (HTTP ${result.status}).`)
+            if (tokenRef.current !== requestToken || clientRef.current !== clientId) return true
+            loadedPages.current = loadedPages.current.filter((session) => session.id !== sessionID)
+            setSessions((current) => current.filter((session) => session.id !== sessionID))
+            setNotice('Session archived')
+            refreshSessionLists((n) => n + 1)
+            return true
+          } catch (error) {
+            if (clientRef.current === clientId) handleError(error, requestToken)
+            return false
+          }
+        }}
+        onImportSession={async (body) => {
+          const requestToken = tokenRef.current
+          const clientId = clientRef.current
+          if (!clientId) throw new Error('Select an online OpenCode client.')
+          const result = await rpc<{ status: number; data?: { data?: { id?: string; time?: { archived?: number }; parentID?: string } } }>(clientId, 'api.request', {
+            method: 'POST', path: '/api/experimental/session/import', body,
+          })
+          if (result.status === 409) throw new Error('This export conflicts with an existing session or message on this client. Nothing was overwritten.')
+          if (result.status === 400) throw new Error('OpenCode rejected the session export. Check that it is a valid OpenCode JSON export.')
+          if (result.status === 404) throw new Error('OpenCode could not find the required parent session or import endpoint. Import the parent first if this is a child session.')
+          const imported = result.data?.data
+          if (result.status !== 200 || typeof imported?.id !== 'string') throw new Error(`OpenCode did not confirm the import (HTTP ${result.status}).`)
+          if (tokenRef.current === requestToken && clientRef.current === clientId) {
+            setNotice(imported.time?.archived != null ? 'Session imported into Archived' : imported.parentID ? 'Child session imported' : 'Session imported')
+            setSessionQuery('')
+            refreshSessionLists((n) => n + 1)
+          }
+        }}
+        onSessionRestored={() => {
+          setNotice('Session restored')
+          refreshSessionLists((n) => n + 1)
         }}
         onDelete={async () => {
           const sessionID = sessionRef.current

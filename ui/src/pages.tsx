@@ -1,7 +1,7 @@
 export { SettingsPage } from './sync/SettingsPage'
 import { useMemo, useState, type RefObject } from 'react'
 import { Checkbox } from '@chakra-ui/react'
-import { LuPlus, LuSearch, LuX } from 'react-icons/lu'
+import { LuArchive, LuPlus, LuSearch, LuUpload, LuX } from 'react-icons/lu'
 import { letterOf, projectFor, projectLabel, shortId, syncErrorText, timeAgo, inProject } from './format'
 import { PluginSlot } from './plugins/PluginViews'
 import { SessionBadge } from './LiveBadges'
@@ -29,7 +29,7 @@ function isLocalUrl(url: string) {
 export function ConnectGuide({ publicUrl }: { publicUrl: string }) {
   const [copied, setCopied] = useState(false)
   const url = publicUrl.trim().replace(/\/+$/, '')
-  const command = `npx --yes --package=https://github.com/dtvnpoc/osbplugin/releases/download/v0.2.106/thedtvn-osb-setup-0.2.106.tgz -- osb-setup --host ${url || '<publicUrl>'} --sync`
+  const command = `npx --yes --package=https://github.com/dtvnpoc/osbplugin/releases/download/v0.2.107/thedtvn-osb-setup-0.2.107.tgz -- osb-setup --host ${url || '<publicUrl>'} --sync`
   const insecure = url !== '' && !url.toLowerCase().startsWith('https://') && !isLocalUrl(url)
   const local = url !== '' && isLocalUrl(url)
 
@@ -118,6 +118,8 @@ export function HomePage({
   onClearProject,
   onOpenSession,
   onNewSession,
+  onOpenArchives,
+  onOpenImport,
   onSync,
   onRevoke,
   sessionStatus,
@@ -129,6 +131,8 @@ export function HomePage({
   onClearProject: () => void
   onOpenSession: (id: string) => void
   onNewSession: (title: string) => void
+  onOpenArchives?: () => void
+  onOpenImport?: () => void
 }) {
   const client = clients.find((c) => c.id === selectedClient)
   const offline = !!client && !client.online
@@ -256,15 +260,21 @@ export function HomePage({
               <span className="osb-group-count">{visible.length}</span>
             )}
           </div>
-          <button
-            type="button"
-            className="osb-text-action"
-            disabled={busy || !client || offline}
-            onClick={() => onNewSession('')}
-          >
-            <LuPlus {...ICON_SMALL} />
-            New session
-          </button>
+          <div className="osb-session-list-actions">
+            {onOpenImport ? (
+              <button type="button" className="osb-text-action" onClick={onOpenImport}>
+                <LuUpload {...ICON_SMALL} /> Import
+              </button>
+            ) : null}
+            {onOpenArchives ? (
+              <button type="button" className="osb-text-action" onClick={onOpenArchives}>
+                <LuArchive {...ICON_SMALL} /> Archived
+              </button>
+            ) : null}
+            <button type="button" className="osb-text-action" disabled={busy || !client || offline} onClick={() => onNewSession('')}>
+              <LuPlus {...ICON_SMALL} /> New session
+            </button>
+          </div>
         </div>
 
         {sessions.length === 0 ? (

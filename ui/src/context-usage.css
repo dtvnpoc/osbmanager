@@ -1,0 +1,32 @@
+.osb-context-usage {
+  display: grid;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.osb-context-summary,
+.osb-context-buckets > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.osb-context-buckets {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+}
+
+.osb-context-buckets dt {
+  overflow-wrap: anywhere;
+}
+
+.osb-context-buckets dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.osb-context-usage > button {
+  justify-self: start;
+}

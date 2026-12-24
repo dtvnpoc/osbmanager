@@ -26,6 +26,8 @@ import { usePlugins } from './plugins/PluginHost'
 import { PluginDialog, PluginSlot, PluginsPage } from './plugins/PluginViews'
 import { SessionPage, type SessionIntent } from './Session'
 import { RawEvents } from './RawEvents'
+import { ArchivedSessions } from './ArchivedSessions'
+import { ImportSession } from './ImportSession'
 import { ApiConsolePage, type ApiConsoleProps } from './ApiConsole'
 import { WorkspaceTools } from './WorkspaceTools'
 import { ClientLiveSummary, LiveIndicator, SessionBadge } from './LiveBadges'
@@ -224,12 +226,14 @@ export function LoginView({ busy, error, onLogin }: LoginViewProps) {
 
 /* ---------- Manager shell ---------- */
 
-type View = 'home' | 'session' | 'devices' | 'settings' | 'sandboxes' | 'connect' | 'plugins' | 'api' | 'workspace'
+type View = 'home' | 'session' | 'archives' | 'import' | 'devices' | 'settings' | 'sandboxes' | 'connect' | 'plugins' | 'api' | 'workspace'
 
 type Tab = { id: string; clientId: string; title: string; letter: string }
 
 const VIEW_TITLES: Record<Exclude<View, 'session'>, string> = {
   home: 'Sessions',
+  archives: 'Archived sessions',
+  import: 'Import session',
   devices: 'Devices',
   settings: 'Settings sync',
   sandboxes: 'Sandboxes',
@@ -285,6 +289,8 @@ export function ManagerView(props: ManagerViewProps) {
   const canOpenRawEvents = !!props.terminalToken && !!client?.online && atLeast(client.plugin_version, '0.2.104')
   const workspaceOnline = !!client?.online && atLeast(client.plugin_version, '0.2.100')
   const { clientRpc } = props
+  const canBrowseArchives = !!client?.online && atLeast(client.plugin_version, '0.2.104') && !!clientRpc
+  const canImport = canBrowseArchives && !!props.onImportSession
   const apiCall = useCallback<ApiConsoleProps['call']>(
     (request) => clientRpc!('api.request', request),
     [clientRpc],
@@ -387,6 +393,17 @@ export function ManagerView(props: ManagerViewProps) {
     if (tab.id !== selectedSession) setComposeKey((key) => key + 1)
     onSelectSession(tab.id)
     setView('session')
+  }
+
+  const currentSession = useRef({ clientId: selectedClient, sessionId: selectedSession, view })
+  currentSession.current = { clientId: selectedClient, sessionId: selectedSession, view }
+  const closeArchivedTab = (clientId: string, sessionId: string) => {
+    setTabs((current) => current.filter((tab) => tab.clientId !== clientId || tab.id !== sessionId))
+    const current = currentSession.current
+    if (current.clientId === clientId && current.sessionId === sessionId) {
+      onSelectSession('')
+      if (current.view === 'session') setView('home')
+    }
   }
 
   const closeTab = (id: string) => {
@@ -704,7 +721,33 @@ export function ManagerView(props: ManagerViewProps) {
               onClearProject={() => setProjectId('')}
               onOpenSession={openSession}
               onNewSession={createSession}
+              onOpenArchives={canBrowseArchives ? () => go('archives') : undefined}
+              onOpenImport={canImport ? () => go('import') : undefined}
             />
+          ) : null}
+          {view === 'import' ? (
+            canImport && props.onImportSession ? (
+              <ImportSession key={selectedClient} clientName={client?.name ?? ''} projects={projects}
+                defaultDirectory={projects.find((project) => project.id === projectId)?.directory ?? client?.location ?? ''}
+                onImport={props.onImportSession} onBack={() => go('home')}
+                onImported={() => { setProjectId(''); go('home') }} />
+            ) : (
+              <Page title="Import session">
+                <p className="osb-muted">Select an online OpenCode client to import a session.</p>
+                <Btn variant="outline" onClick={() => go('home')}>Back to sessions</Btn>
+              </Page>
+            )
+          ) : null}
+          {view === 'archives' ? (
+            canBrowseArchives && clientRpc ? (
+              <ArchivedSessions key={selectedClient} rpc={clientRpc}
+                onRestored={props.onSessionRestored} onBack={() => go('home')} />
+            ) : (
+              <Page title="Archived sessions">
+                <p className="osb-muted">Select an online client to view its archived sessions.</p>
+                <Btn variant="outline" onClick={() => go('home')}>Back to sessions</Btn>
+              </Page>
+            )
           ) : null}
           {view === 'session' ? (
             <SessionPage
@@ -729,6 +772,7 @@ export function ManagerView(props: ManagerViewProps) {
                     }
                   : null
               }
+              onArchived={closeArchivedTab}
               onDeleted={() => {
                 closeTab(selectedSession)
                 setView('home')

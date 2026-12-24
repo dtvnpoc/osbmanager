@@ -341,8 +341,12 @@ raw JSON. They use only the endpoints above:
 
 When pulling from a machine with both main config files, the manager merges
 objects recursively, with JSONC overriding JSON and root plugin arrays
-concatenated. It removes machine-specific osbplugin entries. Other custom
-JSONC files are transferred unchanged.
+concatenated. It removes machine-specific osbplugin entries and duplicate
+plugin entries, so pulling and applying the same config again does not grow
+the list. Without enable/disable rules, it keeps the first copy of an entry.
+With rules such as `-acme` or `*`, it keeps the last copy so the same rule
+still wins. A bare package entry is dropped when the same package also has an
+object entry with options. Other custom JSONC files are transferred unchanged.
 
 
 Plugins page (`plugins` array):
@@ -470,6 +474,23 @@ changed. The saved rules are loaded during setup, before OpenCode starts any
 server, so a hidden server is not started after a restart even while the
 manager is unreachable. A frame without `mcp` (an older manager) keeps the
 saved rules.
+
+Synced MCP servers (plugin 0.2.107+) are not written to the local main config.
+When the plugin applies `opencode.json`, it removes `mcp.servers`, saves them
+to `~/.osbplugin/mcp-servers-<key>.json`, and adds them with the same MCP
+transform. They load during setup before the manager connects, and a changed
+server list reloads MCP. `{env:NAME}` and `{file:path}` values are resolved
+only when the transform is built; the saved file keeps the original values.
+The global `mcp.timeout` stays in the config file and also applies to synced
+servers. A server of the same name in a project config takes precedence. Access
+rules apply after synced servers are added. On the first apply after upgrading,
+servers previously written to the file are moved out. Malformed server entries
+stay in the file so OpenCode reports them. A sandbox using the shared read-only
+config keeps the file as is. `sync.scan` and `sync.read` include runtime servers
+in the main config they return, so pulls and imports still see them. Conflict
+digests and reviewed `force` digests use that same view, so **Use manager
+copy** resolves a conflict on the main config. Removing
+the main config from sync removes its runtime servers.
 
 The plugin finds its own OpenCode server, in this order:
 

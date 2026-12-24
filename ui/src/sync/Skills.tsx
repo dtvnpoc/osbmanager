@@ -79,6 +79,12 @@ export function Skills({ state, clients, api, run, commit }: Controls) {
     [ids, setIds] = useState<string[]>([])
   const [updates, setUpdates] = useState<Update[]>()
   const [notice, setNotice] = useState('')
+  const [candidateQuery, setCandidateQuery] = useState('')
+  const searchTerms = candidateQuery.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const visibleCandidates = (result?.skills ?? []).filter((skill) => {
+    const searchable = [skill.id, skill.name, skill.description, skill.path].join(' ').toLowerCase()
+    return searchTerms.every((term) => searchable.includes(term))
+  })
   async function resolve(input: string, selected: string, branch: string) {
     const { source, picked } = parseSource(input, selected)
     const r = await api<Resolution>('/api/sync/skills/resolve', 'POST', {
@@ -94,6 +100,7 @@ export function Skills({ state, clients, api, run, commit }: Controls) {
           picked.includes(s.name?.toLowerCase() ?? '')),
     )
     setIds(chosen.map((s) => s.id))
+    setCandidateQuery('')
     setResult(r)
     setNotice(
       picked.length && !chosen.length
@@ -148,9 +155,19 @@ export function Skills({ state, clients, api, run, commit }: Controls) {
               <Btn onClick={() => setResult(undefined)}>Cancel</Btn>
             </div>
             {notice && <Notice tone="info">{notice}</Notice>}
+            {result.skills.length > 0 && (
+              <input
+                type="search"
+                aria-label="Search found skills"
+                placeholder="Search found skills"
+                value={candidateQuery}
+                onChange={(e) => setCandidateQuery(e.target.value)}
+              />
+            )}
             <div className="candidates">
-              {result.skills.length === 0 && <Empty>No SKILL.md files found.</Empty>}
-              {[...result.skills]
+              {result.skills.length === 0 ? <Empty>No SKILL.md files found.</Empty>
+                : visibleCandidates.length === 0 ? <Empty>No skills match your search.</Empty> : null}
+              {visibleCandidates
                 .sort((a, b) => Number(ids.includes(b.id)) - Number(ids.includes(a.id)))
                 .map((s) => (
                   <label key={s.path}>

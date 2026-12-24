@@ -77,6 +77,42 @@ pub struct SyncStore {
     download: tokio::sync::Semaphore,
 }
 
+fn configured_plugin(entry: &Value) -> Option<&str> {
+    entry.get("package").and_then(Value::as_str).or_else(|| {
+        entry
+            .as_array()
+            .and_then(|v| v.first())
+            .and_then(Value::as_str)
+    })
+}
+
+/// Remove repeated plugin entries so applying sync again is idempotent.
+/// Without enable/disable rules, keep the first copy to preserve hook order.
+/// With rules, keep the last copy: the last matching rule still wins.
+/// A bare package entry is also dropped when the same package is configured
+/// with options, so OpenCode does not load it a second time.
+fn dedupe_plugins(plugins: &mut Vec<Value>) {
+    let configured: HashSet<&str> = plugins.iter().filter_map(configured_plugin).collect();
+    let rules = plugins
+        .iter()
+        .filter_map(Value::as_str)
+        .any(|entry| entry.starts_with('-') || entry.contains('*'));
+    let keep: Vec<bool> = plugins
+        .iter()
+        .enumerate()
+        .map(|(i, entry)| {
+            let repeated = if rules {
+                plugins[i + 1..].contains(entry)
+            } else {
+                plugins[..i].contains(entry)
+            };
+            !repeated && !entry.as_str().is_some_and(|name| configured.contains(name))
+        })
+        .collect();
+    let mut keep = keep.into_iter();
+    plugins.retain(|_| keep.next().unwrap_or(true));
+}
+
 fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     serde_json::from_slice(bytes).map_err(|_| ApiError::internal("Stored sync data is invalid"))
 }
@@ -192,7 +228,8 @@ impl SyncStore {
     }
 
     // OpenCode loads json first, then jsonc; objects merge recursively and
-    // the top-level plugin arrays concatenate. Other arrays are replaced.
+    // the top-level plugin arrays concatenate. Repeated sync must converge, so
+    // keep one entry per package and let the later file's options win.
     fn normalize_config(&self, manifest: &mut Manifest) -> Result<()> {
         fn merge(dst: &mut Value, src: Value, root: bool) {
             if let (Value::Object(a), Value::Object(b)) = (&mut *dst, &src) {
@@ -265,6 +302,7 @@ impl SyncStore {
                         })
                     })
                 });
+                dedupe_plugins(plugins);
                 if plugins.is_empty() {
                     value.as_object_mut().unwrap().remove("plugins");
                 }
@@ -1040,6 +1078,63 @@ mod tests {
         assert_eq!(
             value,
             json!({"nested":{"a":1,"b":2,"x":3},"plugins":[{"package":"first"},{"package":"second"}]})
+        );
+    }
+
+    #[test]
+    fn canonical_config_deduplicates_plugins_and_keeps_options() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("manager.duckdb")).unwrap();
+        let store = SyncStore::open(&db, dir.path()).unwrap();
+        let notify =
+            json!({"package":"github:dtvnpoc/discord-notify","options":{"focus_noti":true}});
+        let waka = json!({"package":"github:dtvnpoc/wakacode#main","options":{"api_url":"https://example.test"}});
+        let config = json!({"plugins":[
+            "github:dtvnpoc/openor#main", "oh-my-opencode-slim@latest", notify,
+            "github:dtvnpoc/wakacode#main", notify, "oh-my-opencode-slim@latest", waka,
+            {"package":"github:dtvnpoc/osbplugin#v0.2.8","options":{"sync":true}}
+        ]});
+        let mut file = store.vault.store(config.to_string().as_bytes()).unwrap();
+        file.path = "opencode.jsonc".into();
+        let mut m = Manifest {
+            files: vec![file],
+            ..Default::default()
+        };
+        store.normalize_config(&mut m).unwrap();
+        let once = store.vault.read(&m.files[0].sha256).unwrap();
+        let value: Value = serde_json::from_slice(&once).unwrap();
+        assert_eq!(
+            value["plugins"],
+            json!([
+                "github:dtvnpoc/openor#main",
+                "oh-my-opencode-slim@latest",
+                notify,
+                waka
+            ])
+        );
+        store.normalize_config(&mut m).unwrap();
+        assert_eq!(store.vault.read(&m.files[0].sha256).unwrap(), once);
+    }
+
+    #[test]
+    fn plugin_dedupe_preserves_ordered_enable_and_disable_entries() {
+        let mut plugins = vec![
+            json!("acme"),
+            json!("-acme"),
+            json!("acme"),
+            json!("*"),
+            json!("-opencode.provider.*"),
+            json!("*"),
+        ];
+        dedupe_plugins(&mut plugins);
+        assert_eq!(
+            plugins,
+            vec![
+                json!("-acme"),
+                json!("acme"),
+                json!("-opencode.provider.*"),
+                json!("*")
+            ]
         );
     }
 

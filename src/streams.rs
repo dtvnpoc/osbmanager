@@ -50,6 +50,7 @@ enum Mode {
     Events,
     BrowserTunnel,
     BrowserAttachment,
+    Voice,
 }
 
 struct Pending {
@@ -102,6 +103,9 @@ impl Open {
                         && self.directory.len() <= 4096
                         && !self.directory.chars().any(char::is_control)
                 }
+                Mode::Voice => {
+                    self.session_id.starts_with("ses") && valid_id(&self.session_id, 4, 203)
+                }
                 Mode::Log | Mode::BrowserAttachment => {
                     self.session_id.starts_with("ses")
                         && self.session_id.len() > 3
@@ -147,6 +151,8 @@ fn valid_id(value: &str, min: usize, max: usize) -> bool {
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
+        .route("/ws/ui/voice", get(voice_browser))
+        .route("/ws/client/voice", get(voice_agent))
         .route("/ws/ui/pty", get(browser))
         .route("/ws/client/pty", get(agent))
         .route("/ws/ui/persistent-pty", get(persistent_browser))
@@ -161,6 +167,16 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/ws/client/session-log", get(log_agent))
 }
 
+async fn voice_browser(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
+    upgrade_browser(state, upgrade, Mode::Voice)
+}
+async fn voice_agent(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Result<Response> {
+    upgrade_agent(state, headers, upgrade, Mode::Voice)
+}
 async fn browser(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
     upgrade_browser(state, upgrade, Mode::Pty)
 }
@@ -335,6 +351,7 @@ async fn run_browser(state: AppState, mut browser: WebSocket, mode: Mode) {
         Mode::BrowserAttachment => {
             json!({"type":"browser-attachment.open","ticket":ticket,"sessionID":open.session_id})
         }
+        Mode::Voice => json!({"type":"voice.open","ticket":ticket,"sessionID":open.session_id}),
         Mode::Events => json!({"type":"raw-events.open","ticket":ticket}),
         Mode::Log => {
             json!({"type":"session-log.open","ticket":ticket,"sessionID":open.session_id,"after":open.after})
@@ -423,7 +440,19 @@ async fn run_browser(state: AppState, mut browser: WebSocket, mode: Mode) {
                             _ => (1012, "OpenCode tunnel disconnected"),
                         };
                     }
-                    Some(Ok(Message::Text(text))) if match mode { Mode::Pty | Mode::PersistentPty => valid_frame(&text, false), Mode::Log | Mode::Events => valid_event_frame(&text), Mode::BrowserTunnel => false, Mode::BrowserAttachment => valid_preview(&text, false) } => {
+                    Some(Ok(Message::Text(text))) if mode == Mode::Voice => {
+                        // Re-encode fixed status frames. Never relay provider payloads or error details.
+                        let status = match text.as_str() {
+                            r#"{"type":"ready"}"# if !tunnel_ready => {
+                                tunnel_ready = true;
+                                text
+                            }
+                            r#"{"type":"error"}"# => r#"{"type":"error","message":"Voice connection unavailable on this client."}"#.into(),
+                            _ => break (1008, "invalid voice status"),
+                        };
+                        if !send(&mut browser, Message::Text(status)).await { break (1013, "voice status backed up"); }
+                    }
+                    Some(Ok(Message::Text(text))) if match mode { Mode::Pty | Mode::PersistentPty => valid_frame(&text, false), Mode::Log | Mode::Events => valid_event_frame(&text), Mode::BrowserTunnel | Mode::Voice => false, Mode::BrowserAttachment => valid_preview(&text, false) } => {
                         if !send(&mut browser, Message::Text(text)).await { break (1013, "stream output backed up"); }
                     }
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => {},
@@ -433,8 +462,8 @@ async fn run_browser(state: AppState, mut browser: WebSocket, mode: Mode) {
             }
         }
     };
-    if mode == Mode::BrowserTunnel {
-        // Give the native caller time to acknowledge the close. Dropping a TCP
+    if matches!(mode, Mode::BrowserTunnel | Mode::Voice) {
+        // Give the caller time to acknowledge the close. Dropping a TCP
         // socket with an unread heartbeat reply can reset it before it sees the code.
         tokio::join!(
             async {
@@ -485,7 +514,12 @@ fn valid_preview(text: &str, from_browser: bool) -> bool {
     };
     let bounded = |key: &str, max| value[key].as_str().is_some_and(|s| s.len() <= max);
     match (from_browser, value["type"].as_str()) {
-        (true, Some("preview")) => bounded("url", 2048),
+        (true, Some("preview" | "tab.open")) => bounded("url", 2048),
+        (true, Some("tab.select" | "tab.close")) => bounded("tabID", 40),
+        (true, Some("tab.navigate")) => bounded("url", 2048) && bounded("tabID", 40),
+        (false, Some("tabs")) => value["tabs"].as_array().is_some_and(|tabs| tabs.len() <= 6),
+        // A workspace file the agent showed with browser.tabs.open({ path }) that is not a page.
+        (false, Some("file")) => bounded("path", 2048),
         (false, Some("ready")) => true,
         (false, Some("error")) => bounded("message", 2048),
         (false, Some("preview")) => {
@@ -542,5 +576,20 @@ mod tests {
         assert!(valid_frame(r#"{"type":"cursor","cursor":20}"#, false));
         assert!(!valid_frame(r#"{"type":"cursor","cursor":-1}"#, false));
         assert!(!valid_frame(r#"{"type":"input","data":"abc"}"#, false));
+    }
+
+    #[test]
+    fn preview_file_frames_only_come_from_the_client() {
+        assert!(valid_preview(
+            r#"{"type":"file","path":"docs/chart.png"}"#,
+            false
+        ));
+        assert!(!valid_preview(
+            r#"{"type":"file","path":"docs/chart.png"}"#,
+            true
+        ));
+        assert!(!valid_preview(r#"{"type":"file"}"#, false));
+        let long = format!(r#"{{"type":"file","path":"{}"}}"#, "a".repeat(2049));
+        assert!(!valid_preview(&long, false));
     }
 }

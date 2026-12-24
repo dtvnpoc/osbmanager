@@ -1,13 +1,19 @@
+import { VoiceConnection } from './VoiceConnection'
 import { GoalBar } from './Goal'
+import { ContextUsage } from './ContextUsage'
+import { useLiveSession } from './useLive'
 import { ActivityStrip } from './Activity'
 import { DraftBar, type DraftInfo } from './ProjectPicker'
 import { getPrefs, usePrefs } from './prefs'
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  LuArchive,
   LuDownload,
+  LuClipboardList,
   LuEllipsis,
   LuGitFork,
   LuGlobe,
+  LuImages,
   LuFlag,
   LuMinimize2,
   LuPanelRight,
@@ -19,6 +25,7 @@ import {
   LuUndo2,
   LuX,
   LuListOrdered,
+  LuCodeXml,
 } from 'react-icons/lu'
 import { addFiles, mentionOffsets, releasePreviews, type Pending } from './attachments'
 import { buildCommands, parseSlash, type SlashCommand } from './commands'
@@ -63,6 +70,9 @@ import {
 const BrowserAttachment = lazy(() => import('./BrowserAttachment').then((m) => ({ default: m.BrowserAttachment })))
 const SessionLog = lazy(() => import('./SessionLog').then((m) => ({ default: m.SessionLog })))
 const TerminalPanel = lazy(() => import('./TerminalPanel').then((m) => ({ default: m.TerminalPanel })))
+const RawContext = lazy(() => import('./RawContext').then((m) => ({ default: m.RawContext })))
+const SessionAssets = lazy(() => import('./SessionAssets').then((m) => ({ default: m.SessionAssets })))
+const SessionInstructions = lazy(() => import('./SessionInstructions').then((m) => ({ default: m.SessionInstructions })))
 
 /** A request from the shell (palette, header) for the session page to act on. */
 export type SessionIntent = {
@@ -85,6 +95,10 @@ type CardState =
       error?: string
     }
   | { id: number; kind: 'usage' }
+  | { id: number; kind: 'context'; clientID: string; sessionID: string }
+  | { id: number; kind: 'raw-context'; clientID: string; sessionID: string }
+  | { id: number; kind: 'assets'; clientID: string; sessionID: string }
+  | { id: number; kind: 'instructions'; clientID: string; sessionID: string }
   | { id: number; kind: 'mcp' }
   | { id: number; kind: 'note'; text: string }
 
@@ -92,6 +106,9 @@ type CardState =
 type NewCard =
   | { kind: 'btw'; question: string; status: 'loading' }
   | { kind: 'usage' }
+  | { kind: 'context'; clientID: string; sessionID: string }
+  | { kind: 'raw-context'; clientID: string; sessionID: string }
+  | { kind: 'assets'; clientID: string; sessionID: string }
   | { kind: 'mcp' }
   | { kind: 'note'; text: string }
 
@@ -255,6 +272,7 @@ export function SessionPage(
     onIntentHandled: () => void
     onGlobalCommand: (name: string, arg: string) => void
     onDeleted: () => void
+    onArchived: (clientID: string, sessionID: string) => void
     /** Opens a session (by id) as the current tab. Used after a fork. */
     onOpenSession?: (id: string) => void
     /** Set while composing a new session that does not exist yet. */
@@ -361,6 +379,17 @@ export function SessionPage(
   const [popup, setPopup] = useState<PopupKind>(null)
   const [variantFor, setVariantFor] = useState<CatalogModel | null>(null)
   const [cards, setCards] = useState<CardState[]>([])
+  const [assetRevision, setAssetRevision] = useState(0)
+  const assetsOpen = !offline && cards.some((card) => card.kind === 'assets' &&
+    card.clientID === selectedClient && card.sessionID === selectedSession)
+  useLiveSession(selectedClient, selectedSession, assetsOpen && liveCapable, {
+    onEvents: (events) => {
+      if (events.some(({ type }) => type.startsWith('session.asset.') || type.startsWith('session.revert.'))) {
+        setAssetRevision((n) => n + 1)
+      }
+    },
+    onGap: () => setAssetRevision((n) => n + 1),
+  })
   const [goalRequest, setGoalRequest] = useState<{ sessionID: string; nonce: number; text: string } | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
 
@@ -384,6 +413,36 @@ export function SessionPage(
       : typeof info?.busy === 'boolean'
         ? info.busy || hasPending
         : hasPending || lastMessage?.role === 'user')
+
+  // This page is mounted only for the active chat. A background event watch
+  // is not a view, and only the observed idle transition can be marked read.
+  const viewedAttempt = useRef<{ client: string; session: string; idle: number } | null>(null)
+  const { clientRpc } = props
+  const idleAt = info?.idleAt
+  const viewedAt = info?.viewedAt
+  useEffect(() => {
+    if (!clientRpc || !client?.online || !selectedSession || running ||
+        !atLeast(clientVersion, '0.2.104') ||
+        typeof idleAt !== 'number' || !Number.isSafeInteger(idleAt) || idleAt <= 0 ||
+        (viewedAt ?? 0) >= idleAt) return
+    const markViewed = () => {
+      if (document.visibilityState !== 'visible') return
+      const previous = viewedAttempt.current
+      if (previous?.client === selectedClient && previous.session === selectedSession && previous.idle === idleAt) return
+      const attempt = { client: selectedClient, session: selectedSession, idle: idleAt }
+      viewedAttempt.current = attempt
+      void clientRpc<{ status: number }>('api.request', {
+        method: 'POST', path: `/api/session/${encodeURIComponent(selectedSession)}/view`, body: { idle: idleAt },
+      }).then(({ status }) => {
+        if (status !== 204 && viewedAttempt.current === attempt) viewedAttempt.current = null
+      }).catch(() => {
+        if (viewedAttempt.current === attempt) viewedAttempt.current = null
+      })
+    }
+    markViewed()
+    document.addEventListener('visibilitychange', markViewed)
+    return () => document.removeEventListener('visibilitychange', markViewed)
+  }, [clientRpc, client?.online, clientVersion, selectedClient, selectedSession, running, idleAt, viewedAt])
 
   /* ----- attachments ----- */
 
@@ -453,6 +512,9 @@ export function SessionPage(
     if (wide) localStorage.setItem(PANEL_KEY, open ? '1' : '0')
   }
   const [browserOpen, setBrowserOpen] = useState(false)
+  // A workspace file the agent showed through the browser preview, waiting for the Files panel.
+  const [shownPath, setShownPath] = useState<string | null>(null)
+  const clearShownPath = useCallback(() => setShownPath(null), [])
   const browserAvailable = hasSession && !offline && atLeast(clientVersion, '0.2.106') && !!props.terminalToken
   const [logOpen, setLogOpen] = useState(false)
   const logAvailable = hasSession && atLeast(clientVersion, '0.2.102') && !!props.terminalToken
@@ -857,6 +919,42 @@ export function SessionPage(
     : []
 
   const menuItems: PickItem[] = [
+    ...(hasSession && client?.online && atLeast(clientVersion, '0.2.104') && props.clientRpc ? [{
+      id: 'session-assets', label: 'Session assets', icon: <LuImages {...ICON_SMALL} />,
+      onSelect: () => {
+        closePopup()
+        stickRef.current = true
+        const id = ++cardId.current
+        setCards((current) => [
+          ...current.filter((card) => card.kind !== 'assets'),
+          { id, kind: 'assets', clientID: selectedClient, sessionID: selectedSession },
+        ])
+      },
+    }] : []),
+    ...(hasSession && client?.online && atLeast(clientVersion, '0.2.104') && props.clientRpc ? [{
+      id: 'context-usage', label: 'Context usage', title: 'Context usage', icon: <LuListOrdered {...ICON_SMALL} />,
+      onSelect: () => {
+        closePopup()
+        stickRef.current = true
+        const id = ++cardId.current
+        setCards((current) => [
+          ...current.filter((card) => card.kind !== 'context'),
+          { id, kind: 'context', clientID: selectedClient, sessionID: selectedSession },
+        ])
+      },
+    }] : []),
+    ...(hasSession && client?.online && atLeast(clientVersion, '0.2.104') && props.clientRpc ? [{
+      id: 'raw-context', label: 'Raw context', icon: <LuCodeXml {...ICON_SMALL} />,
+      onSelect: () => {
+        closePopup()
+        stickRef.current = true
+        const id = ++cardId.current
+        setCards((current) => [
+          ...current.filter((card) => card.kind !== 'raw-context'),
+          { id, kind: 'raw-context', clientID: selectedClient, sessionID: selectedSession },
+        ])
+      },
+    }] : []),
     ...(browserAvailable ? [{
       id: 'browser-preview', label: 'Browser preview', title: 'Browser preview', icon: <LuGlobe {...ICON_SMALL} />,
       onSelect: () => { closePopup(); setTerminalOpen(false); setLogOpen(false); setBrowserOpen(true) },
@@ -864,6 +962,18 @@ export function SessionPage(
     ...(logAvailable ? [{
       id: 'session-log', label: 'Session log', title: 'Session log', icon: <LuList {...ICON_SMALL} />,
       onSelect: () => { closePopup(); setLogOpen(true); setTerminalOpen(false); setBrowserOpen(false) },
+    }] : []),
+    ...(hasSession && client?.online && atLeast(clientVersion, '0.2.104') && props.clientRpc ? [{
+      id: 'session-instructions', label: 'Session instructions', icon: <LuClipboardList {...ICON_SMALL} />,
+      onSelect: () => {
+        closePopup()
+        stickRef.current = true
+        const id = ++cardId.current
+        setCards((current) => [
+          ...current.filter((card) => card.kind !== 'instructions'),
+          { id, kind: 'instructions', clientID: selectedClient, sessionID: selectedSession },
+        ])
+      },
     }] : []),
     ...(supportsActivity && !offline ? [{
       id: 'goal', label: 'Session goal', title: 'Session goal', icon: <LuFlag {...ICON_SMALL} />,
@@ -914,6 +1024,15 @@ export function SessionPage(
         void work('Compacting the session…', onCompact, false)
       },
     },
+    ...(hasSession && client?.online && !running && !sending && atLeast(clientVersion, '0.2.104') && props.onArchive ? [{
+      id: 'archive', label: 'Archive session', icon: <LuArchive {...ICON_SMALL} />,
+      onSelect: () => {
+        closePopup()
+        void work('Archiving session…', props.onArchive!, false).then((ok) => {
+          if (ok) props.onArchived(selectedClient, selectedSession)
+        })
+      },
+    }] : []),
     {
       id: 'delete',
       label: 'Delete',
@@ -1229,7 +1348,8 @@ export function SessionPage(
       {browserAvailable && browserOpen && props.terminalToken ? (
         <Suspense fallback={<p className="osb-muted">Loading browser preview</p>}>
           <BrowserAttachment key={`${selectedClient}:${selectedSession}`} token={props.terminalToken}
-            clientID={selectedClient} sessionID={selectedSession} onClose={() => setBrowserOpen(false)} />
+            clientID={selectedClient} sessionID={selectedSession} onClose={() => setBrowserOpen(false)}
+            onShowFile={panelAvailable ? (path) => { setShownPath(path); togglePanel(true) } : undefined} />
         </Suspense>
       ) : null}
       {logAvailable && logOpen && props.terminalToken ? (
@@ -1263,6 +1383,14 @@ export function SessionPage(
           </div>
         ) : null}
         <PluginSlot name="composer.before" />
+        {import.meta.env.VITE_OSB_VOICE_TEST === '1' && hasSession && client?.online && props.terminalToken ? (
+          <VoiceConnection
+            key={`${selectedClient}:${selectedSession}:${props.terminalToken}`}
+            token={props.terminalToken}
+            clientID={selectedClient}
+            sessionID={selectedSession}
+          />
+        ) : null}
         {supportsActivity && hasSession && !offline ? (
           <ActivityStrip
             key={selectedSession}
@@ -1333,6 +1461,45 @@ export function SessionPage(
           }
           if (card.kind === 'usage') {
             return <UsageCard key={card.id} info={info} onClose={() => closeCard(card.id)} />
+          }
+          if (card.kind === 'assets') {
+            if (!props.clientRpc || offline || card.clientID !== selectedClient || card.sessionID !== selectedSession) return null
+            return (
+              <CardFrame key={card.id} title="Session assets" onClose={() => closeCard(card.id)}>
+                <Suspense fallback={<p className="osb-card-wait">Loading session assets?</p>}>
+                  <SessionAssets sessionID={card.sessionID} directory={info?.directory ?? session?.directory} rpc={props.clientRpc} revision={assetRevision} />
+                </Suspense>
+              </CardFrame>
+            )
+          }
+          if (card.kind === 'context') {
+            if (!props.clientRpc || offline || card.clientID !== selectedClient || card.sessionID !== selectedSession) return null
+            return (
+              <CardFrame key={card.id} title="Context usage" onClose={() => closeCard(card.id)}>
+                <ContextUsage sessionID={card.sessionID} directory={info?.directory ?? session?.directory} rpc={props.clientRpc} />
+              </CardFrame>
+            )
+          }
+          if (card.kind === 'instructions') {
+            if (!props.clientRpc || offline || card.clientID !== selectedClient || card.sessionID !== selectedSession) return null
+            const directory = info?.directory ?? session?.directory
+            return (
+              <CardFrame key={card.id} title="Session instructions" onClose={() => closeCard(card.id)}>
+                <Suspense fallback={<p className="osb-card-wait"><Spinner /> Loading session instructions</p>}>
+                  <SessionInstructions key={directory} sessionID={card.sessionID} directory={directory} rpc={props.clientRpc} />
+                </Suspense>
+              </CardFrame>
+            )
+          }
+          if (card.kind === 'raw-context') {
+            if (!props.clientRpc || offline || card.clientID !== selectedClient || card.sessionID !== selectedSession) return null
+            return (
+              <CardFrame key={card.id} title="Raw context" onClose={() => closeCard(card.id)}>
+                <Suspense fallback={<p className="osb-card-wait">Loading raw context…</p>}>
+                  <RawContext sessionID={card.sessionID} directory={info?.directory ?? session?.directory} rpc={props.clientRpc} />
+                </Suspense>
+              </CardFrame>
+            )
           }
           if (card.kind === 'mcp') {
             return (
@@ -1428,6 +1595,8 @@ export function SessionPage(
         live={liveCapable}
         drawer={!wide}
         onClose={() => togglePanel(false)}
+        showPath={shownPath}
+        onShowPath={clearShownPath}
       />
     ) : null}
     </div>

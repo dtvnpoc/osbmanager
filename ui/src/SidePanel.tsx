@@ -520,6 +520,8 @@ export function SessionSidePanel({
   live: isLive,
   drawer,
   onClose,
+  showPath,
+  onShowPath,
 }: {
   clientId: string
   sessionID: string
@@ -529,10 +531,20 @@ export function SessionSidePanel({
   /** Shown as an overlay drawer (narrow screens). */
   drawer: boolean
   onClose: () => void
+  /** A workspace file to open in Files, such as one the agent showed with the browser. */
+  showPath?: string | null
+  /** Called once `showPath` has been opened. */
+  onShowPath?: () => void
 }) {
   const [tab, setTab] = useState<SidePanelTab>('changes')
   const [openPath, setOpenPath] = useState<string | null>(null)
   const opened = useCallback(() => setOpenPath(null), [])
+  useEffect(() => {
+    if (!showPath) return
+    setOpenPath(showPath)
+    setTab('files')
+    onShowPath?.()
+  }, [showPath, onShowPath])
   const [filesSeen, setFilesSeen] = useState(false)
   useEffect(() => {
     if (tab === 'files') setFilesSeen(true)

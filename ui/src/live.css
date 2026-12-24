@@ -1216,14 +1216,15 @@
 .osb-tool-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); }
 
 /* ---------- appearance settings ---------- */
-.osb-prefs { display: flex; flex-direction: column; gap: 2px; max-width: 720px; }
+.osb-prefs { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .osb-pref-note { margin: 0 0 6px; font-size: 12px; color: var(--faint); }
 .osb-pref-group { margin: 14px 0 4px; font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--faint); }
 .osb-pref { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--card-border); flex-wrap: wrap; }
 .osb-pref-text { min-width: 0; flex: 1 1 220px; }
 .osb-pref-label { font-size: 13px; font-weight: 500; }
 .osb-pref-hint { font-size: 12px; color: var(--faint); margin-top: 2px; line-height: 1.4; }
-.osb-pref-seg { flex: none; max-width: 100%; }
+.osb-pref-seg { flex: 0 0 auto; max-width: 100%; flex-wrap: wrap; }
+.osb-pref-seg button { flex: 0 0 auto; white-space: nowrap; }
 .osb-pref-reset { align-self: flex-start; margin-top: 10px; }
 /* Comfortable density: more air between messages and rows. */
 [data-density='comfortable'] .osb-thread { gap: 22px; }

@@ -378,7 +378,7 @@ function Pull({
       }
     >
       {eligible.length ? (
-        <div className="row">
+        <div className="row sync-pull-row">
           <Select
             label="Source machine"
             value={id}

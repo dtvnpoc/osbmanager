@@ -48,6 +48,7 @@ enum Mode {
     PersistentPty,
     Log,
     Events,
+    BrowserTunnel,
 }
 
 struct Pending {
@@ -74,6 +75,11 @@ struct Open {
     #[serde(rename = "sessionID", default)]
     session_id: String,
     after: Option<u64>,
+    #[serde(rename = "connectionID", default)]
+    connection_id: String,
+    #[serde(default)]
+    upstream_ticket: String,
+    protocol: Option<u8>,
     #[serde(default)]
     cursor: u64,
 }
@@ -85,6 +91,16 @@ impl Open {
             && self.client_id.len() <= 256
             && match mode {
                 Mode::Events => true,
+                Mode::BrowserTunnel => {
+                    self.protocol == Some(1)
+                        && self.session_id.starts_with("ses")
+                        && valid_id(&self.session_id, 4, 203)
+                        && valid_id(&self.connection_id, 1, 128)
+                        && valid_id(&self.upstream_ticket, 43, 43)
+                        && !self.directory.is_empty()
+                        && self.directory.len() <= 4096
+                        && !self.directory.chars().any(char::is_control)
+                }
                 Mode::Log => {
                     self.session_id.starts_with("ses")
                         && self.session_id.len() > 3
@@ -121,12 +137,21 @@ impl Open {
     }
 }
 
+fn valid_id(value: &str, min: usize, max: usize) -> bool {
+    (min..=max).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/ws/ui/pty", get(browser))
         .route("/ws/client/pty", get(agent))
         .route("/ws/ui/persistent-pty", get(persistent_browser))
         .route("/ws/client/persistent-pty", get(persistent_agent))
+        .route("/ws/ui/browser-tunnel", get(tunnel_browser))
+        .route("/ws/client/browser-tunnel", get(tunnel_agent))
         .route("/ws/ui/events", get(events_browser))
         .route("/ws/client/raw-events", get(events_agent))
         .route("/ws/ui/session-log", get(log_browser))
@@ -141,6 +166,9 @@ async fn persistent_browser(State(state): State<AppState>, upgrade: WebSocketUpg
 }
 async fn events_browser(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
     upgrade_browser(state, upgrade, Mode::Events)
+}
+async fn tunnel_browser(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
+    upgrade_browser(state, upgrade, Mode::BrowserTunnel)
 }
 async fn log_browser(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
     upgrade_browser(state, upgrade, Mode::Log)
@@ -179,6 +207,13 @@ async fn events_agent(
     upgrade: WebSocketUpgrade,
 ) -> Result<Response> {
     upgrade_agent(state, headers, upgrade, Mode::Events)
+}
+async fn tunnel_agent(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Result<Response> {
+    upgrade_agent(state, headers, upgrade, Mode::BrowserTunnel)
 }
 async fn log_agent(
     State(state): State<AppState>,
@@ -281,6 +316,9 @@ async fn run_browser(state: AppState, mut browser: WebSocket, mode: Mode) {
         Mode::PersistentPty => {
             json!({"type":"persistent-pty.open","ticket":ticket,"ptyID":open.pty_id,"sessionID":open.session_id,"cursor":open.cursor})
         }
+        Mode::BrowserTunnel => {
+            json!({"type":"browser-tunnel.open","ticket":ticket,"sessionID":open.session_id,"directory":open.directory,"connectionID":open.connection_id,"upstreamTicket":open.upstream_ticket,"protocol":1})
+        }
         Mode::Events => json!({"type":"raw-events.open","ticket":ticket}),
         Mode::Log => {
             json!({"type":"session-log.open","ticket":ticket,"sessionID":open.session_id,"after":open.after})
@@ -309,6 +347,7 @@ async fn run_browser(state: AppState, mut browser: WebSocket, mode: Mode) {
         return;
     };
 
+    let mut tunnel_ready = false;
     let mut heartbeat = time::interval(Duration::from_secs(5));
     let mut browser_seen = Instant::now();
     let mut agent_seen = Instant::now();
@@ -332,6 +371,9 @@ async fn run_browser(state: AppState, mut browser: WebSocket, mode: Mode) {
             frame = browser.recv() => {
                 browser_seen = Instant::now();
                 match frame {
+                    Some(Ok(Message::Binary(bytes))) if mode == Mode::BrowserTunnel && tunnel_ready => {
+                        if !send(&mut agent, Message::Binary(bytes)).await { break (1013, "tunnel input backed up"); }
+                    }
                     Some(Ok(Message::Text(text))) if matches!(mode, Mode::Pty | Mode::PersistentPty) && valid_frame(&text, true) => {
                         if !send(&mut agent, Message::Text(text)).await { break (1013, "terminal input backed up"); }
                     }
@@ -343,7 +385,26 @@ async fn run_browser(state: AppState, mut browser: WebSocket, mode: Mode) {
             frame = agent.recv() => {
                 agent_seen = Instant::now();
                 match frame {
-                    Some(Ok(Message::Text(text))) if match mode { Mode::Pty | Mode::PersistentPty => valid_frame(&text, false), Mode::Log | Mode::Events => valid_event_frame(&text) } => {
+                    Some(Ok(Message::Text(text))) if mode == Mode::BrowserTunnel && !tunnel_ready && text == r#"{"type":"rejected"}"# => {
+                        break (4403, "OpenCode rejected the attachment");
+                    }
+                    Some(Ok(Message::Text(text))) if mode == Mode::BrowserTunnel && !tunnel_ready && text == r#"{"type":"ready"}"# => {
+                        tunnel_ready = true;
+                        if !send(&mut browser, Message::Text(text)).await { break (1013, "tunnel output backed up"); }
+                    }
+                    Some(Ok(Message::Binary(bytes))) if mode == Mode::BrowserTunnel && tunnel_ready => {
+                        if !send(&mut browser, Message::Binary(bytes)).await { break (1013, "tunnel output backed up"); }
+                    }
+                    Some(Ok(Message::Close(Some(frame)))) if mode == Mode::BrowserTunnel => {
+                        break match frame.code {
+                            4403 => (4403, "OpenCode rejected the attachment"),
+                            4001 => (4001, "OpenCode attachment closed"),
+                            4002 => (4002, "OpenCode attachment replaced"),
+                            1000 => (1000, "OpenCode tunnel closed"),
+                            _ => (1012, "OpenCode tunnel disconnected"),
+                        };
+                    }
+                    Some(Ok(Message::Text(text))) if match mode { Mode::Pty | Mode::PersistentPty => valid_frame(&text, false), Mode::Log | Mode::Events => valid_event_frame(&text), Mode::BrowserTunnel => false } => {
                         if !send(&mut browser, Message::Text(text)).await { break (1013, "stream output backed up"); }
                     }
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => {},
@@ -353,10 +414,24 @@ async fn run_browser(state: AppState, mut browser: WebSocket, mode: Mode) {
             }
         }
     };
-    tokio::join!(
-        close(&mut browser, code, reason),
-        close(&mut agent, code, reason)
-    );
+    if mode == Mode::BrowserTunnel {
+        // Give the native caller time to acknowledge the close. Dropping a TCP
+        // socket with an unread heartbeat reply can reset it before it sees the code.
+        tokio::join!(
+            async {
+                close(&mut browser, code, reason).await;
+                let _ = time::timeout(Duration::from_secs(1), async {
+                    while matches!(browser.recv().await, Some(Ok(frame)) if !matches!(frame, Message::Close(_))) {}
+                }).await;
+            },
+            close(&mut agent, code, reason),
+        );
+    } else {
+        tokio::join!(
+            close(&mut browser, code, reason),
+            close(&mut agent, code, reason)
+        );
+    }
 }
 
 fn valid_frame(text: &str, from_browser: bool) -> bool {

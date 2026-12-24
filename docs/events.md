@@ -151,7 +151,7 @@ The browser authenticates `/ws/ui/pty` in its first frame. The manager creates a
 | `GET /api/experimental/session/{sessionID}/log` | **Session menu > Session log** (plugin 0.2.102+). Reads available durable history then follows new events. Reconnect uses `after` (exclusive). |
 | `GET /api/pty/{ptyID}/connect` | Interactive terminal in chat (plugin 0.2.101+). |
 | `GET /api/experimental/persistent-pty/{ptyID}/connect` | **Terminal > Persistent** in a chat session (plugin 0.2.103+). Requires the upstream persistent terminal service. |
-| `GET /api/experimental/browser/tunnel` | Not relayed. |
+| `GET /api/experimental/browser/tunnel` | Native attachment transport via `/ws/ui/browser-tunnel` (plugin 0.2.105+); no embedded browser UI. |
 
 The log uses `/ws/ui/session-log` and `/ws/client/session-log` with the same authentication and one-use ticket binding as PTY. The browser holds at most 200 displayed events. The request is read-only and always targets the enrolled client's own OpenCode service; no arbitrary URL is accepted. `POST /api/experimental/mcp/{server}/connect` is a normal HTTP action, not a live endpoint.
 
@@ -160,3 +160,17 @@ OpenCode retains the event rows only when its host enables `events: { persist: t
 Persistent terminals are scoped to one chat session and use `/ws/ui/persistent-pty` and `/ws/client/persistent-pty`. Reconnect uses OpenCode's byte offset. If another attachment already controls the terminal, OSB observes it without taking over. The dedicated terminal service retains the process when the browser closes its panel.
 
 The raw feed is opt-in, read-only, and volatile: it does not replay events missed while disconnected. The browser retains up to 200 frames in memory while the inspector is open. Events above the relay size limit are marked omitted. Authentication is bound to the selected client, its active control generation, and a single-use ticket for `/ws/client/raw-events`.
+
+### Experimental desktop browser attachment
+
+OpenCode 2.6.7's native browser attachment uses the authenticated `experimental.browser` plugin RPC, not the session log or terminal channel. With `experimental.browser_stream_tunnel` enabled on the isolated host, the v4 attach call creates a live attachment and a temporary browser permission grant. The attachment can then request a protocol-v1 ticket for the binary WebSocket. OpenCode binds that ticket to the attachment generation, session, connection, and location, and consumes it on a successful upgrade. The native desktop client uses the upstream stream multiplexer; the server enforces its egress policy. Closing the attachment revokes its grant and unused tickets.
+
+The OSB transport starts **after** the native attachment has obtained its OpenCode ticket. Connect to `/ws/ui/browser-tunnel` and send the initial JSON frame:
+
+```json
+{"type":"open","token":"OSB admin token","clientID":"enrolled client","sessionID":"ses_...","connectionID":"native attachment ID","directory":"absolute location","upstreamTicket":"OpenCode ticket","protocol":1}
+```
+
+The manager authorizes the caller and issues a separate one-use ticket for the enrolled plugin's `/ws/client/browser-tunnel` connection. The plugin passes the native ticket in OpenCode's required header, only to the fixed local OpenCode tunnel endpoint. It does not mint attachment tickets or change egress policy. The caller waits for `{"type":"ready"}` before sending upstream mux frames. All subsequent application frames are binary and forwarded with bounded buffering. The two sockets are coupled for disconnect cleanup; a new attachment requires a new upstream ticket, not automatic replay. Keep both tokens out of URLs and logs.
+
+An isolated OpenCode 2.6.7 integration test verified the upstream mux through OSB, including rejection of incorrect session, connection, location or protocol, ticket reuse, and access or grant requests for the OpenCode server's own port. A permitted local fixture returned `200`, and disconnect revoked the native permission grant and unused ticket. This does not verify the Desktop UI itself. The API console remains HTTP-only and does not create native browser attachments.

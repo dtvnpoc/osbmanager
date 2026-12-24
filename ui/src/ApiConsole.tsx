@@ -137,7 +137,7 @@ function shouldHideOrRestrict(path: string, op: OpenApiOperation): { hidden: boo
     return { hidden: false, restricted: true, reason: 'Open Terminal ? Persistent in a chat session' }
   }
   if (p === '/api/experimental/browser/tunnel') {
-    return { hidden: false, restricted: true, reason: 'This WebSocket endpoint is not relayed' }
+    return { hidden: false, restricted: true, reason: 'Requires an authenticated native OpenCode browser attachment' }
   }
   if (p === '/api/event') {
     return { hidden: false, restricted: true, reason: 'Open Live events for the raw all-location stream' }

@@ -429,6 +429,45 @@ async fn terminal_ticket_is_one_use_and_scoped_to_a_live_client() {
         send(&mut raw_agent, event.clone()).await;
         assert_eq!(next_of(&mut raw, "event").await, event);
     }
+    let (mut tunnel, _) = tokio_tungstenite::connect_async(harness.ws("/ws/ui/browser-tunnel"))
+        .await
+        .unwrap();
+    send(&mut tunnel, json!({"type":"open","token":admin,"clientID":id,"sessionID":"ses_test","directory":"/test","connectionID":"connection_1","upstreamTicket":"t".repeat(43),"protocol":1})).await;
+    let tunnel_open = next_of(&mut control, "browser-tunnel.open").await;
+    assert_eq!(tunnel_open["sessionID"], "ses_test");
+    assert_eq!(tunnel_open["upstreamTicket"], "t".repeat(43));
+    let mut tunnel_request = request("/ws/client/browser-tunnel", &token);
+    tunnel_request.headers_mut().insert(
+        "x-osb-ticket",
+        tunnel_open["ticket"].as_str().unwrap().parse().unwrap(),
+    );
+    let (mut tunnel_agent, _) = tokio_tungstenite::connect_async(tunnel_request)
+        .await
+        .unwrap();
+    send(&mut tunnel_agent, json!({"type":"ready"})).await;
+    next_of(&mut tunnel, "ready").await;
+    tunnel
+        .send(Message::Binary(vec![1, 2, 3].into()))
+        .await
+        .unwrap();
+    let bytes = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match tunnel_agent.next().await.unwrap().unwrap() {
+                Message::Binary(bytes) => break bytes,
+                Message::Ping(_) | Message::Pong(_) => (),
+                other => panic!("unexpected tunnel frame: {other:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(&bytes[..], &[1, 2, 3]);
+    send(
+        &mut tunnel,
+        json!({"type":"input","data":"not a native frame"}),
+    )
+    .await;
+    assert_eq!(close_code(&mut tunnel).await, Some(1008));
     let logged_out = harness
         .http
         .post(harness.url("/api/logout"))

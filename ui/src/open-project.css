@@ -1,0 +1,367 @@
+/* ---------- Open project dialog (OpenCode Desktop style) ---------- */
+
+.osb-op-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  border: 0;
+  background: rgba(0, 0, 0, 0.55);
+  cursor: default;
+}
+
+.osb-op {
+  position: fixed;
+  z-index: 71;
+  top: 10vh;
+  left: 50%;
+  display: flex;
+  flex-direction: column;
+  width: min(560px, calc(100vw - 24px));
+  max-height: min(680px, 80vh);
+  overflow: hidden;
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  background: #1a1a1a;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
+  transform: translateX(-50%);
+  animation: osb-op-in 140ms ease-out;
+}
+
+@keyframes osb-op-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 6px);
+  }
+}
+
+.osb-op-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px 14px 8px 18px;
+}
+
+.osb-op-heading {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.osb-op-heading h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.osb-op-host {
+  color: var(--faint);
+  font-size: 12.5px;
+}
+
+.osb-op-x,
+.osb-op-clear {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--faint);
+  cursor: pointer;
+}
+
+.osb-op-x:hover,
+.osb-op-clear:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.osb-op-pathbox {
+  position: relative;
+  display: flex;
+  align-items: center;
+  margin: 0 16px 10px;
+  border: 1px solid var(--card-border);
+  border-radius: 9px;
+  background: var(--field);
+}
+
+.osb-op-pathbox:focus-within {
+  border-color: #4a4a4a;
+}
+
+.osb-op-input {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 4px 0 12px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 13px;
+}
+
+.osb-op-clear {
+  margin-right: 3px;
+}
+
+.osb-op-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 16px 10px;
+}
+
+.osb-op-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 180px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px 0 6px;
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  background: var(--raise);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.osb-op-chip:hover {
+  background: var(--hover);
+}
+
+.osb-op-crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 2px;
+  min-height: 32px;
+  padding: 4px 12px;
+  border-top: 1px solid var(--line);
+  color: var(--faint);
+}
+
+.osb-op-crumbitem {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.osb-op-sep {
+  flex: none;
+  opacity: 0.6;
+}
+
+.osb-op-crumb {
+  max-width: 200px;
+  height: 26px;
+  padding: 0 6px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-family: var(--mono);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.osb-op-crumb:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.osb-op-crumb.is-current {
+  color: var(--text);
+}
+
+.osb-op-list {
+  flex: 1;
+  min-height: 120px;
+  margin: 0;
+  padding: 4px 8px;
+  overflow: auto;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+
+.osb-op-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.osb-op-row .osb-ico {
+  flex: none;
+  color: var(--faint);
+}
+
+.osb-op-row:hover,
+.osb-op-row:focus-visible {
+  outline: none;
+  background: var(--hover);
+}
+
+.osb-op-row.is-hidden {
+  opacity: 0.5;
+}
+
+.osb-op-row.is-up .osb-op-name {
+  color: var(--faint);
+}
+
+.osb-op-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.osb-op-chev {
+  margin-left: auto;
+}
+
+.osb-op-empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 10px;
+  color: var(--faint);
+  font-size: 13px;
+}
+
+.osb-op-error {
+  margin: 0;
+  padding: 6px 16px;
+  color: var(--bad);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.osb-op-error.is-inline {
+  flex-basis: 100%;
+  padding: 0 0 0 22px;
+}
+
+.osb-op-mkdir {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px;
+  border-top: 1px solid var(--line);
+  color: var(--faint);
+}
+
+.osb-op-mkdir-input {
+  flex: 1;
+  min-width: 120px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--card-border);
+  border-radius: 7px;
+  outline: none;
+  background: var(--field);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.osb-op-mkdir-input:focus {
+  border-color: #4a4a4a;
+}
+
+.osb-op-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 16px 14px;
+  border-top: 1px solid var(--line);
+}
+
+.osb-op-current {
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.osb-op-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.osb-op-gap {
+  flex: 1;
+}
+
+/* Phones: a full-screen sheet */
+@media (max-width: 600px) {
+  .osb-op {
+    inset: 0;
+    width: 100vw;
+    max-height: none;
+    height: 100dvh;
+    border: 0;
+    border-radius: 0;
+    transform: none;
+    animation: none;
+  }
+
+  .osb-op-head {
+    padding-top: calc(12px + env(safe-area-inset-top));
+  }
+
+  .osb-op-foot {
+    padding-bottom: calc(14px + env(safe-area-inset-bottom));
+  }
+
+  .osb-op-input {
+    height: 40px;
+    font-size: 16px;
+  }
+
+  .osb-op-row {
+    min-height: 42px;
+  }
+
+  .osb-op-chip,
+  .osb-op-crumb {
+    height: 32px;
+  }
+
+  .osb-op-actions .osb-btn {
+    min-height: 36px;
+  }
+
+  .osb-op-mkdir-input {
+    height: 36px;
+    font-size: 16px;
+  }
+}

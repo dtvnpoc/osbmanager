@@ -294,6 +294,9 @@ pub fn validate_rpc(method: &str, params: &Value) -> Result<()> {
                 && rules.text("directory", 4096)
                 && rules.params.get("create").is_none_or(Value::is_boolean)
         }
+        // Folder browser for "Open project" (plugin 0.2.110+).
+        "fs.dirs" => rules.only(&["path"]) && rules.optional_text("path", 4096),
+        "fs.mkdir" => rules.only(&["path"]) && rules.text("path", 4096),
         "sessions.search" => {
             rules.only(&["query", "directory", "cursor"])
                 && rules.optional_text("query", 512)
@@ -810,6 +813,21 @@ mod tests {
             &json!({"directory":"/work/new", "command":"mkdir"})
         )
         .is_err());
+    }
+
+    #[test]
+    fn folder_browser_takes_only_a_path() {
+        let ok = |method: &str, params: Value| validate_rpc(method, &params).is_ok();
+        assert!(ok("fs.dirs", json!({})));
+        assert!(ok("fs.dirs", json!({"path":"/home/me"})));
+        assert!(!ok("fs.dirs", json!({"path":""})));
+        assert!(!ok("fs.dirs", json!({"path":1})));
+        assert!(!ok("fs.dirs", json!({"path":"/","sessionID":"s"})));
+        assert!(ok("fs.mkdir", json!({"path":"/home/me/new"})));
+        assert!(!ok("fs.mkdir", json!({})));
+        assert!(!ok("fs.mkdir", json!({"path":""})));
+        assert!(!ok("fs.mkdir", json!({"path":"/x","create":true})));
+        assert!(!ok("fs.dirs", json!({"path":"x".repeat(4097)})));
     }
 
     #[test]

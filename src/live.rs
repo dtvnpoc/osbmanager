@@ -137,6 +137,16 @@ impl LiveHub {
         }
     }
 
+    /// The shared VS Code profile changed; dashboards refetch it.
+    pub fn vscode_profile_changed(&self, revision: i64) {
+        let mut inner = self.lock();
+        broadcast(
+            &mut inner,
+            |_| true,
+            &json!({ "type": "vscode.profile", "revision": revision }),
+        );
+    }
+
     pub fn client_online(&self, state: &AppState, client: &str, generation: &str) {
         {
             let mut inner = self.lock();

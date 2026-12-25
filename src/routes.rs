@@ -52,6 +52,7 @@ pub fn router() -> Router<AppState> {
         .merge(crate::webhooks::routes())
         .merge(crate::sandbox::routes())
         .merge(crate::code::routes())
+        .merge(crate::vscode_profile::routes())
 }
 
 #[derive(Deserialize)]

@@ -1,0 +1,222 @@
+// @ts-check
+// OpenCode 2.6.7 HTTP client for the sandbox's own server (no VS Code dependency).
+'use strict'
+
+const { SseParser } = require('./lib')
+
+class HttpError extends Error {
+  /** @param {number} status @param {string} message */
+  constructor(status, message) {
+    super(message)
+    this.status = status
+  }
+}
+
+class OpenCode {
+  /** @param {{ url: string, password: string, directory: string }} options */
+  constructor(options) {
+    this.url = options.url.replace(/\/+$/, '')
+    this.directory = options.directory
+    this.auth = 'Basic ' + Buffer.from(`opencode:${options.password}`).toString('base64')
+  }
+
+  /**
+   * @param {string} method
+   * @param {string} path
+   * @param {unknown} [body]
+   * @param {number} [timeout]
+   */
+  async request(method, path, body, timeout = 30_000) {
+    const res = await fetch(this.url + path, {
+      method,
+      headers: {
+        authorization: this.auth,
+        'x-opencode-directory': this.directory,
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeout),
+    })
+    const text = await res.text()
+    if (!res.ok) {
+      let message = `OpenCode answered ${res.status}`
+      try {
+        const parsed = JSON.parse(text)
+        if (parsed && typeof parsed.message === 'string') message = parsed.message
+      } catch {
+        // keep the status message
+      }
+      throw new HttpError(res.status, message)
+    }
+    return text ? JSON.parse(text) : null
+  }
+
+  location() {
+    return `location[directory]=${encodeURIComponent(this.directory)}`
+  }
+
+  /** Sessions of the workspace, newest first (top-level only). */
+  async sessions() {
+    const query = new URLSearchParams({ directory: this.directory, limit: '50', order: 'desc' })
+    const page = await this.request('GET', `/api/session?${query}`)
+    return (page?.data ?? []).filter((s) => !s.parentID)
+  }
+
+  /** @param {string} id */
+  async session(id) {
+    return (await this.request('GET', `/api/session/${encodeURIComponent(id)}`))?.data
+  }
+
+  /** @param {string} [title] */
+  async createSession(title) {
+    const body = { location: { directory: this.directory }, ...(title ? { title } : {}) }
+    return (await this.request('POST', '/api/session', body))?.data
+  }
+
+  /** Raw messages, newest first (the caller projects them). @param {string} id */
+  async messages(id) {
+    const page = await this.request('GET', `/api/session/${encodeURIComponent(id)}/message?limit=200`)
+    return page?.data ?? []
+  }
+
+  /**
+   * @param {string} id
+   * @param {string} text
+   * @param {{ delivery?: 'steer' | 'queue', files?: { uri: string, name: string, mention: { start: number, end: number, text: string } }[] }} [options]
+   */
+  async prompt(id, text, options = {}) {
+    return this.request('POST', `/api/session/${encodeURIComponent(id)}/prompt`, {
+      text,
+      ...(options.delivery ? { delivery: options.delivery } : {}),
+      ...(options.files?.length ? { files: options.files } : {}),
+    })
+  }
+
+  /** @param {string} id */
+  async interrupt(id) {
+    return this.request('POST', `/api/session/${encodeURIComponent(id)}/interrupt`)
+  }
+
+  /** Session ids whose agent is running now. */
+  async active() {
+    const page = await this.request('GET', '/api/session/active')
+    return new Set(Object.keys(page?.data ?? {}))
+  }
+
+  /** @param {string} id */
+  async permissions(id) {
+    return (await this.request('GET', `/api/session/${encodeURIComponent(id)}/permission`))?.data ?? []
+  }
+
+  /**
+   * @param {string} id
+   * @param {string} requestID
+   * @param {'once' | 'always' | 'reject'} decision
+   */
+  async replyPermission(id, requestID, decision) {
+    return this.request(
+      'POST',
+      `/api/session/${encodeURIComponent(id)}/permission/${encodeURIComponent(requestID)}/reply`,
+      { decision },
+    )
+  }
+
+  /** @param {string} id */
+  async forms(id) {
+    return (await this.request('GET', `/api/session/${encodeURIComponent(id)}/form`))?.data ?? []
+  }
+
+  /**
+   * @param {string} id
+   * @param {string} formID
+   * @param {Record<string, string | number | boolean | string[]>} answer
+   */
+  async replyForm(id, formID, answer) {
+    return this.request(
+      'POST',
+      `/api/session/${encodeURIComponent(id)}/form/${encodeURIComponent(formID)}/reply`,
+      { answer },
+    )
+  }
+
+  /** @param {string} id @param {string} formID */
+  async cancelForm(id, formID) {
+    return this.request('DELETE', `/api/session/${encodeURIComponent(id)}/form/${encodeURIComponent(formID)}`)
+  }
+
+  /** Primary agents the user can pick. */
+  async agents() {
+    const page = await this.request('GET', `/api/agent?${this.location()}`)
+    return (page?.data ?? [])
+      .filter((a) => a.mode !== 'subagent' && !a.hidden)
+      .map((a) => ({ id: a.id, name: a.name || a.id }))
+  }
+
+  /** Enabled chat models, plus the default. */
+  async models() {
+    const [page, fallback] = await Promise.all([
+      this.request('GET', `/api/model?${this.location()}`),
+      this.request('GET', `/api/model/default?${this.location()}`).catch(() => null),
+    ])
+    const models = (page?.data ?? [])
+      .filter((m) => m.enabled !== false && (m.type === undefined || m.type === 'chat'))
+      .slice(0, 1000)
+      .map((m) => ({ providerID: m.providerID, id: m.id, name: m.name || m.id }))
+    const def = fallback?.data ? { providerID: fallback.data.providerID, id: fallback.data.id } : null
+    return { models, default: def }
+  }
+
+  /** @param {string} id @param {string} agent */
+  async switchAgent(id, agent) {
+    return this.request('POST', `/api/session/${encodeURIComponent(id)}/agent`, { agent })
+  }
+
+  /** @param {string} id @param {{ providerID: string, id: string }} model */
+  async switchModel(id, model) {
+    return this.request('POST', `/api/session/${encodeURIComponent(id)}/model`, {
+      model: { providerID: model.providerID, id: model.id },
+    })
+  }
+
+  /** Files changed in the workspace (git). */
+  async vcsStatus() {
+    return (await this.request('GET', `/api/vcs/status?${this.location()}`))?.data ?? []
+  }
+
+  /**
+   * One event stream for everything. Calls `onEvent` for each event and `onState` with
+   * `connected`/`disconnected`; reconnects with backoff until `signal` aborts.
+   * No type filter: OpenCode 2.6.7 rejects the whole stream if any listed type is unknown.
+   * @param {(event: any) => void} onEvent
+   * @param {(state: 'connected' | 'disconnected', error?: unknown) => void} onState
+   * @param {AbortSignal} signal
+   */
+  async stream(onEvent, onState, signal) {
+    let wait = 500
+    while (!signal.aborted) {
+      try {
+        const res = await fetch(this.url + '/api/event', {
+          headers: { authorization: this.auth, accept: 'text/event-stream' },
+          signal,
+        })
+        if (!res.ok || !res.body) throw new HttpError(res.status, `Event stream answered ${res.status}`)
+        onState('connected')
+        wait = 500
+        const parser = new SseParser()
+        const decoder = new TextDecoder()
+        for await (const chunk of /** @type {AsyncIterable<Uint8Array>} */ (/** @type {unknown} */ (res.body))) {
+          parser.push(decoder.decode(chunk, { stream: true }), onEvent)
+        }
+        onState('disconnected')
+      } catch (error) {
+        if (signal.aborted) return
+        onState('disconnected', error)
+      }
+      await new Promise((resolve) => setTimeout(resolve, wait))
+      wait = Math.min(wait * 2, 15_000)
+    }
+  }
+}
+
+module.exports = { OpenCode, HttpError }

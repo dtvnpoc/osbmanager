@@ -4,3 +4,4 @@ data
 ui/node_modules
 ui/dist
 deploy/.env
+deploy/sandbox/vscode-opencode/test

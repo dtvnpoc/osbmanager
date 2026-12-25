@@ -95,6 +95,8 @@ retried automatically. Calls to offline clients fail immediately.
 | ------------------- | ---------------------------------------------- | -------------------------------- | ---------------- |
 | `projects.list`     | `{}`                                           | `[{ id, name, directory }]`      |                  |
 | `projects.add` | `{ directory, create?: boolean }` | `{ id, name, directory }` |
+| `fs.dirs` | `{ path?: absolute }` | `{ path, parent, home, separator, roots, entries: [{ name, path, hidden }], truncated? }` |
+| `fs.mkdir` | `{ path: absolute }` | `{ path }` |
 | `sessions.search` | `{ query?, directory?, cursor? }` | `{ sessions: SessionSummary[], next: string or null }` |
 | `sessions.list`     | `{}`                                           | `[SessionSummary]`               |                  |
 | `sessions.get`      | `{ sessionID }`                                | `SessionInfo`                    | `/usage`         |
@@ -316,6 +318,8 @@ The plugin refuses plain `http://` hosts except `localhost`, `127.0.0.1`,
 reverse proxy or Cloudflare Tunnel and set `OSB_PUBLIC_URL` to that origin.
 
 `projects.add` opens an absolute path on the connected computer through OpenCode `/api/location`. Set `create: true` (osbplugin 0.2.4+) to create the directory and missing parents first. Existing directories are reused without overwriting files. No Git repository is initialized.
+
+`fs.dirs` and `fs.mkdir` (osbplugin 0.2.110+) back the "Open project" folder browser. `fs.dirs` lists the directories directly inside an absolute path (the user's home when `path` is omitted): hidden folders last, at most 1000 with `truncated: true` beyond that, files never included. `parent` is `null` at a filesystem root, and `roots` lists the drive roots on Windows or `/` elsewhere. `fs.mkdir` creates a folder and its missing parents without registering a project; `projects.add` does that once the user selects the folder.
 
 ### osbplugin 0.2.8
 

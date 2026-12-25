@@ -1236,14 +1236,16 @@
   .osb-recent-close { opacity: .7; width: 34px; height: 34px; right: 2px; }
   .osb-recent-item.is-pinned .osb-recent-row { padding-right: 40px; }
 }
-.osb-side-all { margin-top: 4px; color: var(--faint); }
+.osb-side-all { margin-bottom: 4px; color: var(--faint); }
 
 /* ---------- draft session ---------- */
-.osb-draft-empty { flex: 1; display: grid; place-items: center; min-height: 40vh; }
-.osb-wordmark {
-  font-family: var(--mono, ui-monospace, monospace);
-  font-weight: 800; font-size: clamp(40px, 9vw, 96px); letter-spacing: .04em;
-  color: #262626; user-select: none;
+/* New chat: the composer, project row and hint sit together in the middle, like OpenCode Desktop.
+   Auto margins center it while there is room and collapse when the phone keyboard shrinks the
+   viewport, so the group stays put instead of jumping. */
+.osb-session.is-draft { overflow-y: auto; }
+.osb-dock.osb-draft-center { margin-top: auto; margin-bottom: auto; padding-top: 16px; padding-bottom: 16px; }
+@media (max-width: 768px) {
+  .osb-dock.osb-draft-center { padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
 }
 .osb-draft-bar { position: relative; display: flex; align-items: center; gap: 10px; min-width: 0; padding: 6px 2px 0; }
 .osb-draft-chip {

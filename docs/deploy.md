@@ -168,7 +168,7 @@ example to `1h`).
    page:
 
    ```sh
-   npx --yes --package=https://github.com/dtvnpoc/osbplugin/releases/download/v0.2.109/thedtvn-osb-setup-0.2.109.tgz -- osb-setup --host https://osb.example.com --sync
+   npx --yes @thedtvn/osb-setup@0.2.110 --host https://osb.example.com --sync
    ```
 
    Keep `--sync` for settings, skills and logins on trusted
@@ -255,7 +255,7 @@ git clone https://github.com/dtvnpoc/osbmanager && cd osbmanager
 docker build -f deploy/Dockerfile -t osbmanager .
 ```
 
-osbplugin is fetched from GitHub at `v0.2.109` (`--build-arg OSBPLUGIN_REF=<branch or tag>`).
+osbplugin is fetched from GitHub at `v0.2.110` (`--build-arg OSBPLUGIN_REF=<branch or tag>`).
 To bundle a local checkout instead:
 
 ```sh

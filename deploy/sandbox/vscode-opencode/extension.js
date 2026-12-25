@@ -1,0 +1,647 @@
+// @ts-check
+// OSB OpenCode for VS Code: a chat with the sandbox's own OpenCode server, plus settings sync.
+'use strict'
+
+const vscode = require('vscode')
+const fs = require('node:fs/promises')
+const path = require('node:path')
+const crypto = require('node:crypto')
+const { pathToFileURL } = require('node:url')
+const { OpenCode } = require('./api')
+const { SettingsSync } = require('./sync')
+const {
+  projectMessages,
+  applyDraftEvents,
+  mergeDrafts,
+  rebaseDrafts,
+  buildPrompt,
+  sessionSelection,
+  projectForm,
+  checkFormAnswer,
+  eventSession,
+} = require('./lib')
+
+/** @typedef {{ opencode: { url: string, password: string }, workspace: string, manager?: { url: string, token: string } }} Config */
+
+/** `/run/osb/vscode.json` from the sandbox entrypoint, else the osbOpencode.* settings. */
+async function loadConfig() {
+  const file = process.env.OSB_VSCODE_CONFIG
+  if (file) {
+    try {
+      const parsed = JSON.parse(await fs.readFile(file, 'utf8'))
+      if (parsed?.opencode?.url && typeof parsed.opencode.password === 'string') return /** @type {Config} */ (parsed)
+    } catch {
+      // fall back to settings
+    }
+  }
+  const settings = vscode.workspace.getConfiguration('osbOpencode')
+  const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath
+  return {
+    opencode: { url: settings.get('url', 'http://127.0.0.1:4096'), password: settings.get('password', '') },
+    workspace: settings.get('directory', '') || folder || process.cwd(),
+  }
+}
+
+const REFRESH_EVENTS = new Set([
+  'session.step.ended',
+  'session.step.failed',
+  'session.execution.started',
+  'session.execution.succeeded',
+  'session.execution.failed',
+  'session.execution.interrupted',
+  'session.agent.selected',
+  'session.model.selected',
+  'session.compaction.ended',
+  'session.shell.ended',
+  'session.inbox.delivered',
+])
+const CATALOG_EVENTS = new Set(['agent.updated', 'model.updated', 'provider.updated', 'models-dev.refreshed', 'plugin.updated'])
+const REQUEST_EVENTS = new Set(['permission.asked', 'permission.replied', 'form.created', 'form.replied', 'form.cancelled'])
+const DELTA_EVENTS = new Set([
+  'session.text.delta',
+  'session.reasoning.delta',
+  'session.tool.input.started',
+  'session.tool.called',
+  'session.tool.progress',
+  'session.tool.success',
+  'session.tool.failed',
+])
+
+class Chat {
+  /** @param {vscode.ExtensionContext} context @param {Config} config */
+  constructor(context, config) {
+    this.context = context
+    this.config = config
+    this.api = new OpenCode({ url: config.opencode.url, password: config.opencode.password, directory: config.workspace })
+    /** @type {vscode.WebviewView | undefined} */
+    this.view = undefined
+    /** @type {string | undefined} */
+    this.sessionID = context.workspaceState.get('osbOpencode.session')
+    this.sessions = []
+    this.messages = []
+    /** @type {any[]} */
+    this.drafts = []
+    this.permissions = []
+    this.forms = []
+    this.busy = new Set()
+    this.agents = []
+    this.models = { models: [], default: null }
+    this.selection = { agent: undefined, model: undefined }
+    this.connected = false
+    this.error = ''
+    this.changed = 0
+    /** @type {{ id: string, path: string, file?: boolean, startLine?: number, endLine?: number, code?: string, language?: string }[]} */
+    this.context_ = []
+    this.useCurrentFile = true
+    this.notified = new Set()
+    this.status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100)
+    this.status.command = 'osbOpencode.focusChat'
+    this.status.name = 'OpenCode'
+    this.status.text = '$(sparkle) OpenCode'
+    this.status.tooltip = 'Open the OpenCode chat'
+    this.status.show()
+    this.abort = new AbortController()
+    /** @type {NodeJS.Timeout | undefined} */
+    this.refreshTimer = undefined
+    /** @type {Record<string, boolean> | undefined} debounced parts waiting for the timer */
+    this.pending = undefined
+    /** @type {Record<string, boolean> | undefined} parts waiting for the running refresh */
+    this.wanted = undefined
+    /** @type {Promise<void> | undefined} */
+    this.refreshing = undefined
+    context.subscriptions.push(this.status, { dispose: () => this.abort.abort() })
+  }
+
+  start() {
+    void this.api.stream(
+      (event) => this.onEvent(event),
+      (state, error) => {
+        const was = this.connected
+        this.connected = state === 'connected'
+        this.error = this.connected ? '' : error ? describe(error) : 'Reconnecting to OpenCode…'
+        if (this.connected && !was) void this.refresh({ all: true })
+        else this.post()
+      },
+      this.abort.signal,
+    )
+    void this.refresh({ all: true })
+  }
+
+  /** @param {any} event */
+  onEvent(event) {
+    const data = event.data || {}
+    const session = eventSession(event)
+    if (event.type === 'session.execution.started' && session) this.busy.add(session)
+    if (/^session\.execution\.(succeeded|failed|interrupted)$/.test(event.type) && session) this.busy.delete(session)
+    if (event.type === 'session.created' || event.type === 'session.renamed' || event.type === 'session.deleted') {
+      this.schedule({ sessions: true })
+    }
+    // The first model/agent snapshot can come before plugins and providers settle.
+    if (CATALOG_EVENTS.has(event.type)) this.schedule({ catalog: true }, 500)
+    if (session && session !== this.sessionID) {
+      if (event.type === 'permission.asked') void this.notifyPermission(session)
+      if (REFRESH_EVENTS.has(event.type)) this.updateStatus()
+      return
+    }
+    if (!session) return
+    if (DELTA_EVENTS.has(event.type)) {
+      const known = new Set(this.messages.map((m) => m.id))
+      const { drafts, resync } = applyDraftEvents(this.drafts, [event], known)
+      this.drafts = drafts
+      if (resync) this.schedule({ messages: true }, 100)
+      else this.post()
+      if (event.type === 'session.tool.success' && /^(edit|write|patch|multiedit)$/i.test(this.toolName(data.id))) {
+        this.schedule({ vcs: true }, 500)
+      }
+    } else if (REFRESH_EVENTS.has(event.type)) {
+      this.schedule({ messages: true, vcs: /execution\.(succeeded|failed|interrupted)/.test(event.type) })
+    } else if (REQUEST_EVENTS.has(event.type)) {
+      this.schedule({ requests: true }, 100)
+      if (event.type === 'permission.asked') void this.notifyPermission(session)
+    }
+    this.updateStatus()
+  }
+
+  /** @param {unknown} id */
+  toolName(id) {
+    for (const d of this.drafts) for (const t of d.tools) if (t.id === id) return t.name
+    return ''
+  }
+
+  /**
+   * Debounced refresh of parts of the state.
+   * @param {{ all?: boolean, sessions?: boolean, messages?: boolean, requests?: boolean, vcs?: boolean, catalog?: boolean }} what
+   * @param {number} [delay]
+   */
+  schedule(what, delay = 250) {
+    this.pending = { ...(this.pending || {}), ...what }
+    clearTimeout(this.refreshTimer)
+    this.refreshTimer = setTimeout(() => {
+      const next = this.pending || {}
+      this.pending = undefined
+      void this.refresh(next)
+    }, delay)
+  }
+
+  /**
+   * Refreshes run one at a time: requests made meanwhile are merged into the next run, so a
+   * slow older fetch can never overwrite newer state.
+   * @param {{ all?: boolean, sessions?: boolean, messages?: boolean, requests?: boolean, vcs?: boolean, catalog?: boolean }} what
+   */
+  refresh(what) {
+    this.wanted = { ...(this.wanted || {}), ...what }
+    if (!this.refreshing) {
+      this.refreshing = (async () => {
+        while (this.wanted) {
+          const next = this.wanted
+          this.wanted = undefined
+          await this.load(next)
+        }
+      })().finally(() => (this.refreshing = undefined))
+    }
+    return this.refreshing
+  }
+
+  /** @param {{ all?: boolean, sessions?: boolean, messages?: boolean, requests?: boolean, vcs?: boolean, catalog?: boolean }} what */
+  async load(what) {
+    const all = !!what.all
+    try {
+      if (all || what.sessions) {
+        this.sessions = await this.api.sessions()
+        if (this.sessionID && !this.sessions.some((s) => s.id === this.sessionID)) this.sessionID = undefined
+        if (!this.sessionID && this.sessions[0]) this.sessionID = this.sessions[0].id
+      }
+      if (all || what.catalog) {
+        const [agents, models] = await Promise.all([this.api.agents(), this.api.models()])
+        this.agents = agents
+        this.models = models
+      }
+      if (all) this.busy = await this.api.active()
+      const id = this.sessionID
+      if (id && (all || what.messages)) {
+        const raw = await this.api.messages(id)
+        if (id !== this.sessionID) return
+        this.messages = projectMessages(raw)
+        this.selection = sessionSelection(raw)
+        this.drafts = rebaseDrafts(this.drafts, this.messages)
+        if (!all) this.busy = await this.api.active()
+      }
+      if (id && (all || what.requests || what.messages)) {
+        const [permissions, forms] = await Promise.all([this.api.permissions(id), this.api.forms(id)])
+        this.permissions = permissions
+        this.forms = forms.map(projectForm)
+      }
+      if (!id) {
+        this.messages = []
+        this.drafts = []
+        this.permissions = []
+        this.forms = []
+      }
+      if (all || what.vcs) {
+        this.changed = await this.api.vcsStatus().then(
+          (files) => files.length,
+          () => 0,
+        )
+      }
+      this.error = this.connected || !all ? this.error : ''
+    } catch (error) {
+      this.error = describe(error)
+    }
+    this.updateStatus()
+    this.post()
+  }
+
+  updateStatus() {
+    const running = !!this.sessionID && this.busy.has(this.sessionID)
+    this.status.text = running ? '$(loading~spin) OpenCode' : '$(sparkle) OpenCode'
+    this.status.tooltip = running ? 'OpenCode is working. Click to open the chat.' : 'Open the OpenCode chat'
+    void vscode.commands.executeCommand('setContext', 'osbOpencode.busy', running)
+  }
+
+  /** @param {string} session */
+  async notifyPermission(session) {
+    if (this.view?.visible && session === this.sessionID) return
+    let requests = []
+    try {
+      requests = await this.api.permissions(session)
+    } catch {
+      return
+    }
+    for (const request of requests) {
+      if (this.notified.has(request.id)) continue
+      this.notified.add(request.id)
+      const title = this.sessions.find((s) => s.id === session)?.title || 'a session'
+      const what = [request.action, ...(request.resources || []).slice(0, 2)].filter(Boolean).join(' ')
+      void vscode.window
+        .showWarningMessage(`OpenCode wants to ${what} (${title}).`, 'Allow once', 'Always', 'Deny', 'Open chat')
+        .then(async (choice) => {
+          if (!choice) return
+          if (choice === 'Open chat') {
+            if (session !== this.sessionID) await this.select(session)
+            return void vscode.commands.executeCommand('osbOpencode.focusChat')
+          }
+          const decision = choice === 'Allow once' ? 'once' : choice === 'Always' ? 'always' : 'reject'
+          await this.guard(() => this.api.replyPermission(session, request.id, decision))
+          this.schedule({ requests: true }, 50)
+        })
+    }
+  }
+
+  /** @param {() => Promise<unknown>} work */
+  async guard(work) {
+    try {
+      await work()
+      return true
+    } catch (error) {
+      const message = describe(error)
+      this.post({ toast: message })
+      return false
+    }
+  }
+
+  /** @param {string} id */
+  async select(id) {
+    if (!this.sessions.some((s) => s.id === id)) return
+    this.sessionID = id
+    this.drafts = []
+    await this.context.workspaceState.update('osbOpencode.session', id)
+    await this.refresh({ messages: true, requests: true })
+  }
+
+  async newSession() {
+    await this.guard(async () => {
+      const created = await this.api.createSession()
+      this.sessions = [created, ...this.sessions]
+      await this.select(created.id)
+    })
+  }
+
+  async stop() {
+    if (this.sessionID) await this.guard(() => this.api.interrupt(/** @type {string} */ (this.sessionID)))
+  }
+
+  /** The active editor as context: its file, plus the selection when there is one. */
+  currentFile() {
+    const editor = vscode.window.activeTextEditor
+    if (!editor || editor.document.uri.scheme !== 'file') return undefined
+    const rel = this.relative(editor.document.uri.fsPath)
+    if (!rel) return undefined
+    const sel = editor.selection
+    if (sel && !sel.isEmpty) {
+      return { id: 'current', path: rel, startLine: sel.start.line + 1, endLine: sel.end.line + 1, label: `${rel}:${sel.start.line + 1}-${sel.end.line + 1}` }
+    }
+    return { id: 'current', path: rel, label: rel }
+  }
+
+  /** Workspace-relative path, or undefined outside the workspace. @param {string} file */
+  relative(file) {
+    const rel = path.relative(this.config.workspace, file)
+    return !rel || rel.startsWith('..') || path.isAbsolute(rel) ? undefined : rel.split(path.sep).join('/')
+  }
+
+  /** Sends a prompt; on failure the webview gets a toast. @param {string} text */
+  async send(text) {
+    text = text.trim()
+    if (!text || text.length > 60_000) {
+      this.post({ toast: text ? 'The message is too long.' : 'Type a message first.' })
+      return false
+    }
+    let id = this.sessionID
+    if (!id) {
+      const created = await this.api.createSession().catch((error) => {
+        this.post({ toast: describe(error) })
+        return null
+      })
+      if (!created) return false
+      this.sessions = [created, ...this.sessions]
+      id = created.id
+      this.sessionID = id
+      await this.context.workspaceState.update('osbOpencode.session', id)
+    }
+    const items = [...this.context_]
+    if (this.useCurrentFile) {
+      const current = this.currentFile()
+      const editor = vscode.window.activeTextEditor
+      if (current && editor) {
+        if (current.startLine) {
+          items.unshift({ ...current, code: editor.document.getText(editor.selection), language: editor.document.languageId })
+        } else if (!items.some((i) => i.path === current.path && i.file)) {
+          items.unshift({ id: 'current', path: current.path, file: true })
+        }
+      }
+    }
+    const built = buildPrompt(text, items)
+    const files = built.mentions.map((m) => ({
+      uri: pathToFileURL(path.join(this.config.workspace, m.path)).href,
+      name: m.path,
+      mention: { start: m.start, end: m.end, text: m.text },
+    }))
+    const delivery = this.busy.has(id) ? 'steer' : undefined
+    const ok = await this.guard(() => this.api.prompt(/** @type {string} */ (id), built.text, { delivery, files }))
+    if (ok) {
+      this.context_ = []
+      this.busy.add(id)
+      this.updateStatus()
+      this.schedule({ messages: true }, 150)
+    }
+    return ok
+  }
+
+  /** @param {{ id: string, path: string, file?: boolean, startLine?: number, endLine?: number, code?: string, language?: string }} item */
+  addContext(item) {
+    this.context_ = [...this.context_.filter((c) => c.id !== item.id), item].slice(-12)
+    this.post()
+  }
+
+  /** @param {Record<string, unknown>} [extra] */
+  post(extra) {
+    if (!this.view) return
+    const messages = mergeDrafts(this.messages, this.drafts).slice(-200)
+    const session = this.sessions.find((s) => s.id === this.sessionID)
+    const current = this.useCurrentFile ? this.currentFile() : undefined
+    void this.view.webview.postMessage({
+      type: 'state',
+      connected: this.connected,
+      error: this.error,
+      sessions: this.sessions.slice(0, 50).map((s) => ({ id: s.id, title: s.title || 'Untitled', updated: s.time?.updated ?? s.time?.created ?? 0, busy: this.busy.has(s.id) })),
+      sessionID: this.sessionID,
+      title: session?.title || '',
+      busy: !!this.sessionID && this.busy.has(this.sessionID),
+      messages,
+      permissions: this.permissions.map((p) => ({ id: p.id, action: p.action, resources: (p.resources || []).slice(0, 6), message: p.message || '' })),
+      forms: this.forms,
+      agents: this.agents,
+      models: this.models.models.slice(0, 500),
+      agent: this.selection.agent,
+      model: this.selection.model ?? this.models.default,
+      changed: this.changed,
+      context: this.context_.map((c) => ({
+        id: c.id,
+        selection: c.code !== undefined,
+        label: c.startLine ? `${c.path}:${c.startLine}${c.endLine !== c.startLine ? `-${c.endLine}` : ''}` : c.path,
+      })),
+      currentFile: current?.label ?? '',
+      useCurrentFile: this.useCurrentFile,
+      ...extra,
+    })
+  }
+
+  /** @param {any} message */
+  async onMessage(message) {
+    if (!message || typeof message !== 'object' || typeof message.type !== 'string') return
+    const str = (v, max = 512) => (typeof v === 'string' && v.length <= max ? v : undefined)
+    switch (message.type) {
+      case 'ready':
+        this.post()
+        if (!this.messages.length) void this.refresh({ all: true })
+        return
+      case 'retry':
+        return void this.refresh({ all: true })
+      case 'select': {
+        const id = str(message.sessionID, 128)
+        if (id) await this.select(id)
+        return
+      }
+      case 'new':
+        return void this.newSession()
+      case 'stop':
+        return void this.stop()
+      case 'send': {
+        const text = typeof message.text === 'string' ? message.text : ''
+        if (await this.send(text)) this.post({ sent: true })
+        return
+      }
+      case 'agent': {
+        const agent = str(message.agent, 128)
+        if (agent && this.sessionID && this.agents.some((a) => a.id === agent)) {
+          if (await this.guard(() => this.api.switchAgent(/** @type {string} */ (this.sessionID), agent))) {
+            this.selection.agent = agent
+            this.post()
+          }
+        }
+        return
+      }
+      case 'model': {
+        const providerID = str(message.providerID, 128)
+        const id = str(message.id, 256)
+        const model = this.models.models.find((m) => m.providerID === providerID && m.id === id)
+        if (model && this.sessionID) {
+          if (await this.guard(() => this.api.switchModel(/** @type {string} */ (this.sessionID), model))) {
+            this.selection.model = { providerID: model.providerID, id: model.id }
+            this.post()
+          }
+        }
+        return
+      }
+      case 'permission': {
+        const id = str(message.requestID, 128)
+        const decision = ['once', 'always', 'reject'].includes(message.decision) ? message.decision : undefined
+        if (id && decision && this.sessionID && this.permissions.some((p) => p.id === id)) {
+          await this.guard(() => this.api.replyPermission(/** @type {string} */ (this.sessionID), id, decision))
+          this.schedule({ requests: true }, 50)
+        }
+        return
+      }
+      case 'form': {
+        const form = this.forms.find((f) => f.id === message.formID)
+        if (!form || !this.sessionID) return
+        if (message.cancel === true) {
+          await this.guard(() => this.api.cancelForm(/** @type {string} */ (this.sessionID), form.id))
+        } else {
+          let answer
+          try {
+            answer = checkFormAnswer(form, message.answer)
+          } catch (error) {
+            return this.post({ toast: describe(error) })
+          }
+          await this.guard(() => this.api.replyForm(/** @type {string} */ (this.sessionID), form.id, answer))
+        }
+        this.schedule({ requests: true }, 50)
+        return
+      }
+      case 'toggleCurrentFile':
+        this.useCurrentFile = !!message.on
+        return this.post()
+      case 'removeContext':
+        this.context_ = this.context_.filter((c) => c.id !== message.id)
+        return this.post()
+      case 'openFile': {
+        const file = str(message.path, 4096)
+        if (!file) return
+        const full = path.resolve(this.config.workspace, file)
+        if (!this.relative(full)) return
+        try {
+          const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(full))
+          await vscode.window.showTextDocument(doc, { preview: true })
+        } catch (error) {
+          this.post({ toast: `Could not open ${file}: ${describe(error)}` })
+        }
+        return
+      }
+      case 'openLink': {
+        const url = str(message.url, 2048)
+        if (url && /^(https?:|mailto:)/i.test(url)) void vscode.env.openExternal(vscode.Uri.parse(url))
+        return
+      }
+      case 'copy': {
+        const text = str(message.text, 1_000_000)
+        if (text !== undefined) await vscode.env.clipboard.writeText(text)
+        return
+      }
+      case 'changes':
+        return void vscode.commands.executeCommand('workbench.view.scm')
+    }
+  }
+
+  /** @param {vscode.WebviewView} view */
+  resolveWebviewView(view) {
+    this.view = view
+    const media = vscode.Uri.joinPath(this.context.extensionUri, 'media')
+    view.webview.options = { enableScripts: true, localResourceRoots: [media] }
+    view.webview.html = html(view.webview, media)
+    view.webview.onDidReceiveMessage((message) => void this.onMessage(message), null, this.context.subscriptions)
+    view.onDidChangeVisibility(() => view.visible && this.post(), null, this.context.subscriptions)
+    view.onDidDispose(() => (this.view = undefined), null, this.context.subscriptions)
+  }
+}
+
+/** @param {unknown} error */
+function describe(error) {
+  if (error instanceof Error) {
+    const cause = /** @type {any} */ (error).cause
+    if (cause?.code === 'ECONNREFUSED') return 'OpenCode is not reachable yet. It may still be starting.'
+    return error.message
+  }
+  return String(error)
+}
+
+/** @param {vscode.Webview} webview @param {vscode.Uri} media */
+function html(webview, media) {
+  const nonce = crypto.randomBytes(16).toString('base64')
+  const css = webview.asWebviewUri(vscode.Uri.joinPath(media, 'chat.css'))
+  const md = webview.asWebviewUri(vscode.Uri.joinPath(media, 'markdown.js'))
+  const js = webview.asWebviewUri(vscode.Uri.joinPath(media, 'chat.js'))
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource} data:; style-src ${webview.cspSource}; script-src 'nonce-${nonce}'; font-src ${webview.cspSource};">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="stylesheet" href="${css}">
+<title>OpenCode</title>
+</head>
+<body>
+<div id="app" class="app" data-state="loading"></div>
+<script nonce="${nonce}" src="${md}"></script>
+<script nonce="${nonce}" src="${js}"></script>
+</body>
+</html>`
+}
+
+/** @param {vscode.ExtensionContext} context */
+async function activate(context) {
+  const config = await loadConfig()
+  const chat = new Chat(context, config)
+  context.subscriptions.push(
+    vscode.window.registerWebviewViewProvider('osbOpencode.chat', chat, { webviewOptions: { retainContextWhenHidden: true } }),
+    vscode.commands.registerCommand('osbOpencode.focusChat', () => vscode.commands.executeCommand('osbOpencode.chat.focus')),
+    vscode.commands.registerCommand('osbOpencode.newSession', async () => {
+      await vscode.commands.executeCommand('osbOpencode.chat.focus')
+      await chat.newSession()
+    }),
+    vscode.commands.registerCommand('osbOpencode.stop', () => chat.stop()),
+    vscode.commands.registerCommand('osbOpencode.askSelection', async () => {
+      const editor = vscode.window.activeTextEditor
+      if (!editor || editor.selection.isEmpty) return
+      const rel = chat.relative(editor.document.uri.fsPath) ?? path.basename(editor.document.uri.fsPath)
+      const sel = editor.selection
+      chat.addContext({
+        id: `sel:${rel}:${sel.start.line}:${sel.end.line}`,
+        path: rel,
+        startLine: sel.start.line + 1,
+        endLine: sel.end.line + 1,
+        code: editor.document.getText(sel),
+        language: editor.document.languageId,
+      })
+      await vscode.commands.executeCommand('osbOpencode.chat.focus')
+      chat.post({ focus: true })
+    }),
+    vscode.commands.registerCommand('osbOpencode.addFile', async (uri, selected) => {
+      const uris = Array.isArray(selected) && selected.length ? selected : uri ? [uri] : []
+      for (const item of uris) {
+        if (!(item instanceof vscode.Uri) || item.scheme !== 'file') continue
+        const rel = chat.relative(item.fsPath)
+        if (rel) chat.addContext({ id: `file:${rel}`, path: rel, file: true })
+      }
+      await vscode.commands.executeCommand('osbOpencode.chat.focus')
+      chat.post({ focus: true })
+    }),
+    vscode.window.onDidChangeActiveTextEditor(() => chat.post()),
+    vscode.window.onDidChangeTextEditorSelection((event) => {
+      if (event.textEditor === vscode.window.activeTextEditor) chat.post()
+    }),
+  )
+  chat.start()
+
+  if (config.manager?.url && config.manager.token) {
+    const sync = new SettingsSync(context, config.manager)
+    context.subscriptions.push(
+      vscode.commands.registerCommand('osbOpencode.syncNow', async () => {
+        await sync.tick()
+        sync.log.show(true)
+      }),
+      vscode.commands.registerCommand('osbOpencode.syncLog', () => sync.log.show(true)),
+    )
+    sync.start()
+  } else {
+    const unavailable = () => vscode.window.showInformationMessage('Settings sync runs only in OSB sandboxes.')
+    context.subscriptions.push(
+      vscode.commands.registerCommand('osbOpencode.syncNow', unavailable),
+      vscode.commands.registerCommand('osbOpencode.syncLog', unavailable),
+    )
+  }
+}
+
+function deactivate() {}
+
+module.exports = { activate, deactivate, loadConfig }

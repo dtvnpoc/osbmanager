@@ -1,0 +1,151 @@
+{
+  "name": "osb-opencode",
+  "displayName": "OpenCode (OSB)",
+  "description": "Chat with this sandbox's OpenCode, and keep VS Code settings and extensions the same in every OSB sandbox.",
+  "version": "0.2.110",
+  "publisher": "osb",
+  "license": "MIT",
+  "private": true,
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "categories": [
+    "AI",
+    "Chat"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "osbOpencode",
+          "title": "OpenCode",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "osbOpencode": [
+        {
+          "id": "osbOpencode.chat",
+          "name": "Chat",
+          "type": "webview"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "osbOpencode.focusChat",
+        "title": "Open Chat",
+        "category": "OpenCode"
+      },
+      {
+        "command": "osbOpencode.newSession",
+        "title": "New Session",
+        "category": "OpenCode",
+        "icon": "$(add)"
+      },
+      {
+        "command": "osbOpencode.stop",
+        "title": "Stop",
+        "category": "OpenCode",
+        "icon": "$(debug-stop)",
+        "enablement": "osbOpencode.busy"
+      },
+      {
+        "command": "osbOpencode.askSelection",
+        "title": "Ask OpenCode About Selection",
+        "category": "OpenCode"
+      },
+      {
+        "command": "osbOpencode.addFile",
+        "title": "Add to OpenCode Context",
+        "category": "OpenCode"
+      },
+      {
+        "command": "osbOpencode.syncNow",
+        "title": "Sync VS Code Settings Now",
+        "category": "OSB"
+      },
+      {
+        "command": "osbOpencode.syncLog",
+        "title": "Show Settings Sync Log",
+        "category": "OSB"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "osbOpencode.focusChat",
+        "key": "ctrl+alt+i",
+        "mac": "cmd+alt+i"
+      },
+      {
+        "command": "osbOpencode.askSelection",
+        "key": "ctrl+alt+l",
+        "mac": "cmd+alt+l",
+        "when": "editorHasSelection"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "osbOpencode.askSelection",
+          "when": "editorHasSelection",
+          "group": "9_opencode@1"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "osbOpencode.addFile",
+          "when": "!explorerResourceIsFolder",
+          "group": "9_opencode@1"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "osbOpencode.newSession",
+          "when": "view == osbOpencode.chat",
+          "group": "navigation@1"
+        },
+        {
+          "command": "osbOpencode.stop",
+          "when": "view == osbOpencode.chat && osbOpencode.busy",
+          "group": "navigation@2"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "OpenCode (OSB)",
+      "properties": {
+        "osbOpencode.url": {
+          "type": "string",
+          "default": "http://127.0.0.1:4096",
+          "description": "OpenCode server address. Inside OSB sandboxes this is set automatically.",
+          "scope": "machine"
+        },
+        "osbOpencode.password": {
+          "type": "string",
+          "default": "",
+          "description": "OpenCode server password. Inside OSB sandboxes this is set automatically.",
+          "scope": "machine"
+        },
+        "osbOpencode.directory": {
+          "type": "string",
+          "default": "",
+          "description": "Workspace folder OpenCode works in. Empty means the open folder.",
+          "scope": "machine"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test test/lib.test.js test/extension.test.js",
+    "live-check": "node test/live-check.mjs"
+  }
+}

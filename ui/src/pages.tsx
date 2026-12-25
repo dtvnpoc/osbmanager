@@ -5,6 +5,7 @@ import { LuArchive, LuCode, LuPlus, LuSearch, LuUpload, LuX } from 'react-icons/
 import { letterOf, projectFor, projectLabel, shortId, syncErrorText, timeAgo, inProject } from './format'
 import { PluginSlot } from './plugins/PluginViews'
 import { SessionBadge } from './LiveBadges'
+import { VscodeProfileCard } from './VscodeProfile'
 import type { Device, ManagerViewProps } from './types'
 import {
   Block,
@@ -23,7 +24,7 @@ import {
 /* ---------- Connect guide ---------- */
 
 /** osbplugin release whose installer the Connect page offers; matches OSBPLUGIN_REF in deploy/Dockerfile. */
-const SETUP_VERSION = '0.2.109'
+const SETUP_VERSION = '0.2.110'
 
 function isLocalUrl(url: string) {
   return /^https?:\/\/(localhost|127\.|\[::1\]|0\.0\.0\.0)/i.test(url)
@@ -32,8 +33,8 @@ function isLocalUrl(url: string) {
 export function ConnectGuide({ publicUrl }: { publicUrl: string }) {
   const [copied, setCopied] = useState(false)
   const url = publicUrl.trim().replace(/\/+$/, '')
-  // The installer from the GitHub release this manager was built for.
-  const command = `npx --yes --package=https://github.com/dtvnpoc/osbplugin/releases/download/v${SETUP_VERSION}/thedtvn-osb-setup-${SETUP_VERSION}.tgz -- osb-setup --host ${url || '<publicUrl>'} --sync`
+  // The npm installer of the release this manager was built for.
+  const command = `npx --yes @thedtvn/osb-setup@${SETUP_VERSION} --host ${url || '<publicUrl>'} --sync`
   const insecure = url !== '' && !url.toLowerCase().startsWith('https://') && !isLocalUrl(url)
   const local = url !== '' && isLocalUrl(url)
 
@@ -126,6 +127,8 @@ export function HomePage({
   onOpenImport,
   onSync,
   onRevoke,
+  sandboxes,
+  onSandboxAction,
   sessionStatus,
 }: ManagerViewProps & {
   query: string
@@ -169,6 +172,10 @@ export function HomePage({
   }
 
   const upToDate = !!client && current !== null && client.applied_revision === current
+  // The sandbox this client runs in, when it has VS Code.
+  const codeSandbox = client
+    ? sandboxes.find((s) => s.client_id === client.id && s.status === 'running' && s.code)
+    : undefined
 
   return (
     <div className="osb-scroll">
@@ -225,6 +232,18 @@ export function HomePage({
               </div>
             </div>
             <div className="osb-client-actions">
+              {codeSandbox ? (
+                <Btn
+                  size="xs"
+                  variant="primary"
+                  icon={<LuCode {...ICON_SMALL} />}
+                  disabled={busy}
+                  title="Open VS Code for this sandbox in a new tab"
+                  onClick={() => onSandboxAction(codeSandbox.id, 'code')}
+                >
+                  VS Code
+                </Btn>
+              ) : null}
               <Btn
                 size="xs"
                 variant="outline"
@@ -461,6 +480,7 @@ export function SandboxesPage({
   sandboxes,
   clients,
   busy,
+  syncApi,
   onCreateSandbox,
   onSandboxAction,
 }: ManagerViewProps) {
@@ -610,6 +630,8 @@ export function SandboxesPage({
           VS Code opens on this site's address. Only open it for sandboxes you trust.
         </p>
       ) : null}
+
+      <VscodeProfileCard api={syncApi} />
     </Page>
   )
 }

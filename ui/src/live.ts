@@ -67,6 +67,7 @@ class LiveManager {
   private storeListeners = new Set<() => void>()
   private clientListeners = new Set<() => void>()
   private catalogListeners = new Set<(client: string) => void>()
+  private vscodeListeners = new Set<(revision: number) => void>()
   private statusListeners = new Set<(client: string, entries: StatusEntry[], removed: string[], full: boolean) => void>()
   private snapshot: LiveSnapshot = { connection: 'off', status: new Map() }
 
@@ -208,6 +209,12 @@ class LiveManager {
         for (const listener of this.catalogListeners) listener(client)
         return
       }
+      case 'vscode.profile': {
+        // The shared VS Code profile (settings, keybindings, extensions) has a new revision.
+        const revision = Number(frame.revision ?? 0)
+        for (const listener of this.vscodeListeners) listener(revision)
+        return
+      }
       case 'events': {
         const client = String(frame.client ?? '')
         const events = Array.isArray(frame.events) ? (frame.events as LiveEvent[]) : []
@@ -302,6 +309,14 @@ class LiveManager {
     this.catalogListeners.add(listener)
     return () => {
       this.catalogListeners.delete(listener)
+    }
+  }
+
+  /** "vscode.profile" frames: the VS Code settings sync profile changed. */
+  onVscodeProfile(listener: (revision: number) => void) {
+    this.vscodeListeners.add(listener)
+    return () => {
+      this.vscodeListeners.delete(listener)
     }
   }
 

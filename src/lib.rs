@@ -15,6 +15,7 @@ pub mod state;
 mod streams;
 mod sync;
 mod vault;
+mod vscode_profile;
 pub mod webhooks;
 
 pub use error::{ApiError, Result};

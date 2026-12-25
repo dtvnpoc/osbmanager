@@ -1,0 +1,359 @@
+{
+ "events": [
+  {
+   "id": "evt_2ad400c98001pwySbj57gHkwlq",
+   "created": 1798202985624,
+   "type": "session.execution.started",
+   "data": {
+    "sessionID": "ses_d52bff85affeESfZrX4e3F5l2h"
+   }
+  },
+  {
+   "id": "evt_2ad400cf00017xGgXkCRePkndI",
+   "created": 1798202985712,
+   "type": "session.step.started",
+   "data": {
+    "sessionID": "ses_d52bff85affeESfZrX4e3F5l2h",
+    "agent": "build",
+    "model": {
+     "id": "m",
+     "providerID": "fake"
+    },
+    "assistantMessageID": "msg_2ad400cd0001zXpQPFh3JfKNJz",
+    "started": 1798202985689
+   }
+  },
+  {
+   "id": "evt_2ad400cf50011q2Rqh1V0aQdBh",
+   "created": 1798202985718,
+   "type": "session.step.first-token",
+   "data": {
+    "sessionID": "ses_d52bff85affeESfZrX4e3F5l2h",
+    "assistantMessageID": "msg_2ad400cd0001zXpQPFh3JfKNJz"
+   }
+  },
+  {
+   "id": "evt_2ad400cf9001PmmAkN9UWnZkFI",
+   "created": 1798202985721,
+   "type": "session.text.started",
+   "data": {
+    "sessionID": "ses_d52bff85affeESfZrX4e3F5l2h",
+    "assistantMessageID": "msg_2ad400cd0001zXpQPFh3JfKNJz",
+    "ordinal": 0
+   }
+  },
+  {
+   "id": "evt_2ad400cfc001hRuSi15zQv6iQO",
+   "created": 1798202985724,
+   "type": "session.text.delta",
+   "data": {
+    "sessionID": "ses_d52bff85affeESfZrX4e3F5l2h",
+    "assistantMessageID": "msg_2ad400cd0001zXpQPFh3JfKNJz",
+    "ordinal": 0,
+    "delta": "Let me look. "
+   }
+  },
+  {
+   "id": "evt_2ad400cfe001z9ueyK7Tzhcq1a",
+   "created": 1798202985726,
+   "type": "session.tool.input.started",
+   "data": {
+    "sessionID": "ses_d52bff85affeESfZrX4e3F5l2h",
+    "assistantMessageID": "msg_2ad400cd0001zXpQPFh3JfKNJz",
+    "id": "call_r",
+    "name": "read"
+   }
+  },
+  {
+   "id": "evt_2ad400d040019w6Z08e2Qf9Nnr",
+   "created": 1798202985732,
+   "type": "session.tool.input.ended",
+   "data": {
+    "sessionID": "ses_d52bff85affeESfZrX4e3F5l2h",
+    "assistantMessageID": "msg_2ad400cd0001zXpQPFh3JfKNJz",
+    "id": "call_r",
+    "text": "{\"filePath\":\"hello.txt\"}"
+   }
+  },
+  {
+   "id": "evt_2ad400d07001jodvF0c0mFQnLn",
+   "created": 1798202985735,
+   "type": "session.tool.called",
+   "data": {
+    "sessionID": "ses_d52bff85affeESfZrX4e3F5l2h",
+    "assistantMessageID": "msg_2ad400cd0001zXpQPFh3JfKNJz",
+    "id": "call_r",
+    "input": {
+     "filePath": "hello.txt"
+    },
+    "executed": false
+   }
+  },
+  {
+   "id": "evt_2ad400d09001P6ARuhfM4PUsCu",
+   "created": 1798202985737,
+   "type": "session.text.ended",
+   "data": {
+    "sessionID": "ses_d52bff85affeESfZrX4e3F5l2h",
+    "assistantMessageID": "msg_2ad400cd0001zXpQPFh3JfKNJz",
+    "ordinal": 0,
+    "text": "Let me look. "
+   }
+  },
+  {
+   "id": "evt_2ad400d0c001QAK920iLOjK8aT",
+   "created": 1798202985740,
+   "type": "session.step.streamed",
+   "data": {
+    "sessionID": "ses_d52bff85affeESfZrX4e3F5l2h",
+    "assistantMessageID": "msg_2ad400cd0001zXpQPFh3JfKNJz"
+   }
+  },
+  {
+   "id": "evt_2ad400d12001ctDsxrzvd9d0l7",
+   "created": 1798202985746,
+   "type": "session.tool.failed",
+   "data": {
+    "sessionID": "ses_d52bff85affeESfZrX4e3F5l2h",
+    "assistantMessageID": "msg_2ad400cd0001zXpQPFh3JfKNJz",
+    "id": "call_r",
+    "error": {
+     "type": "tool.execution",
+     "message": "Invalid arguments for tool \"read\":\n- path: Missing key\n\nArguments provided:\n{\n  \"filePath\": \"hello.txt\"\n}\n\nUpdate the arguments and call the tool again."
+    },
+    "executed": false
+   }
+  },
+  {
+   "id": "evt_2ad400d15001lAGEuqi7SqjlYr",
+   "created": 1798202985749,
+   "type": "session.step.ended",
+   "data": {
+    "sessionID": "ses_d52bff85affeESfZrX4e3F5l2h",
+    "assistantMessageID": "msg_2ad400cd0001zXpQPFh3JfKNJz",
+    "finish": "tool-calls",
+    "rawFinish": "tool_calls",
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "cost": 0
+   }
+  },
+  {
+   "id": "evt_2ad400d330017OuYIsiCa8fYpX",
+   "created": 1798202985779,
+   "type": "session.step.started",
+   "data": {
+    "sessionID": "ses_d52bff85affeESfZrX4e3F5l2h",
+    "agent": "build",
+    "model": {
+     "id": "m",
+     "providerID": "fake"
+    },
+    "assistantMessageID": "msg_2ad400d25001NHF4KY5eXbQyuE",
+    "started": 1798202985770
+   }
+  },
+  {
+   "id": "evt_2ad400d37001jAhF8AkoYeBunR",
+   "created": 1798202985783,
+   "type": "session.step.first-token",
+   "data": {
+    "sessionID": "ses_d52bff85affeESfZrX4e3F5l2h",
+    "assistantMessageID": "msg_2ad400d25001NHF4KY5eXbQyuE"
+   }
+  },
+  {
+   "id": "evt_2ad400d39001GJ9hCn9g6O0mx2",
+   "created": 1798202985785,
+   "type": "session.text.started",
+   "data": {
+    "sessionID": "ses_d52bff85affeESfZrX4e3F5l2h",
+    "assistantMessageID": "msg_2ad400d25001NHF4KY5eXbQyuE",
+    "ordinal": 0
+   }
+  },
+  {
+   "id": "evt_2ad400d3b0013mCBrGWNPiq8JE",
+   "created": 1798202985788,
+   "type": "session.text.delta",
+   "data": {
+    "sessionID": "ses_d52bff85affeESfZrX4e3F5l2h",
+    "assistantMessageID": "msg_2ad400d25001NHF4KY5eXbQyuE",
+    "ordinal": 0,
+    "delta": "It says "
+   }
+  },
+  {
+   "id": "evt_2ad400d9b001zvTxod1mQqe16Z",
+   "created": 1798202985883,
+   "type": "session.text.delta",
+   "data": {
+    "sessionID": "ses_d52bff85affeESfZrX4e3F5l2h",
+    "assistantMessageID": "msg_2ad400d25001NHF4KY5eXbQyuE",
+    "ordinal": 0,
+    "delta": "**hello**."
+   }
+  },
+  {
+   "id": "evt_2ad400d9b002abX21oFs6thqCN",
+   "created": 1798202985883,
+   "type": "session.text.ended",
+   "data": {
+    "sessionID": "ses_d52bff85affeESfZrX4e3F5l2h",
+    "assistantMessageID": "msg_2ad400d25001NHF4KY5eXbQyuE",
+    "ordinal": 0,
+    "text": "It says **hello**."
+   }
+  },
+  {
+   "id": "evt_2ad400d9d001SZO6P6vH18rs8f",
+   "created": 1798202985885,
+   "type": "session.step.streamed",
+   "data": {
+    "sessionID": "ses_d52bff85affeESfZrX4e3F5l2h",
+    "assistantMessageID": "msg_2ad400d25001NHF4KY5eXbQyuE"
+   }
+  },
+  {
+   "id": "evt_2ad400d9f001M5AgmFtJJ6Neur",
+   "created": 1798202985887,
+   "type": "session.step.ended",
+   "data": {
+    "sessionID": "ses_d52bff85affeESfZrX4e3F5l2h",
+    "assistantMessageID": "msg_2ad400d25001NHF4KY5eXbQyuE",
+    "finish": "stop",
+    "rawFinish": "stop",
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "cost": 0
+   }
+  },
+  {
+   "id": "evt_2ad400da7001RUV5ZOPYqxToVV",
+   "created": 1798202985895,
+   "type": "session.execution.succeeded",
+   "data": {
+    "sessionID": "ses_d52bff85affeESfZrX4e3F5l2h"
+   }
+  }
+ ],
+ "messages": [
+  {
+   "id": "msg_2ad400da7001RUV5ZOPYqxToVV",
+   "time": {
+    "created": 1798202985895
+   },
+   "type": "idle",
+   "outcome": "succeeded"
+  },
+  {
+   "id": "msg_2ad400d25001NHF4KY5eXbQyuE",
+   "time": {
+    "created": 1798202985770,
+    "firstToken": 1798202985783,
+    "streamed": 1798202985885,
+    "completed": 1798202985887
+   },
+   "type": "assistant",
+   "agent": "build",
+   "model": {
+    "id": "m",
+    "providerID": "fake"
+   },
+   "content": [
+    {
+     "type": "text",
+     "text": "It says **hello**."
+    }
+   ],
+   "finish": "stop",
+   "rawFinish": "stop",
+   "cost": 0,
+   "tokens": {
+    "input": 0,
+    "output": 0,
+    "reasoning": 0,
+    "cache": {
+     "read": 0,
+     "write": 0
+    }
+   }
+  },
+  {
+   "id": "msg_2ad400cd0001zXpQPFh3JfKNJz",
+   "time": {
+    "created": 1798202985689,
+    "firstToken": 1798202985718,
+    "streamed": 1798202985740,
+    "completed": 1798202985749
+   },
+   "type": "assistant",
+   "agent": "build",
+   "model": {
+    "id": "m",
+    "providerID": "fake"
+   },
+   "content": [
+    {
+     "type": "text",
+     "text": "Let me look. "
+    },
+    {
+     "type": "tool",
+     "id": "call_r",
+     "name": "read",
+     "executed": false,
+     "state": {
+      "status": "error",
+      "input": {
+       "filePath": "hello.txt"
+      },
+      "error": {
+       "type": "tool.execution",
+       "message": "Invalid arguments for tool \"read\":\n- path: Missing key\n\nArguments provided:\n{\n  \"filePath\": \"hello.txt\"\n}\n\nUpdate the arguments and call the tool again."
+      }
+     },
+     "time": {
+      "created": 1798202985726,
+      "ran": 1798202985735,
+      "completed": 1798202985746
+     }
+    }
+   ],
+   "finish": "tool-calls",
+   "rawFinish": "tool_calls",
+   "cost": 0,
+   "tokens": {
+    "input": 0,
+    "output": 0,
+    "reasoning": 0,
+    "cache": {
+     "read": 0,
+     "write": 0
+    }
+   }
+  },
+  {
+   "id": "msg_2ad400b52001wwjKI1r4eBvXa3",
+   "time": {
+    "created": 1798202985654
+   },
+   "text": "read hello.txt",
+   "type": "user"
+  }
+ ]
+}

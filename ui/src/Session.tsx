@@ -339,6 +339,8 @@ export function SessionPage(
   const draft = props.draft ?? null
   const hasSession = !!selectedSession
   const disabled = !client || (!hasSession && !draft) || offline
+  /** A new chat before its session exists. */
+  const drafting = !!draft && !hasSession
 
   const [inboxItems, setInboxItems] = useState<InboxItem[]>([])
   const queued = inboxItems.filter((item) => item.type === 'user' && item.delivery === 'queue')
@@ -578,8 +580,11 @@ export function SessionPage(
 
   const title = session?.title || info?.title || fallbackTitle || 'Session'
   const sessionLike = session ?? info ?? undefined
-  const project = projectFor(sessionLike, projects)
-  const projectName = sessionLike ? projectLabel(sessionLike, projects) : ''
+  // A new chat has no session yet; its project is the one picked in the draft bar.
+  const project = projectFor(sessionLike ?? (draft?.directory ? { directory: draft.directory } : undefined), projects)
+  const projectName = sessionLike
+    ? projectLabel(sessionLike, projects)
+    : project?.name || draft?.directory?.split(/[\\/]/).filter(Boolean).at(-1) || ''
 
   const agents = catalog?.agents ?? []
   const agentId = info?.agent ?? agents[0]?.id ?? ''
@@ -1328,7 +1333,7 @@ export function SessionPage(
 
   return (
     <div className={'osb-session-wrap' + (panelShown && wide ? ' has-panel' : '')}>
-    <div className="osb-session">
+    <div className={'osb-session' + (drafting ? ' is-draft' : '')}>
       <div className="osb-session-head">
         <nav className="osb-crumbs" aria-label="Breadcrumb">
           <span className="osb-crumb osb-crumb-client">
@@ -1463,6 +1468,8 @@ export function SessionPage(
         </div>
       </div>
 
+      {/* New chat: no transcript yet, the composer group sits in the middle (see .osb-draft-center). */}
+      {drafting ? null : (
       <div
         className="osb-messages"
         ref={listRef}
@@ -1472,11 +1479,7 @@ export function SessionPage(
         }}
       >
         <div className="osb-thread">
-          {draft && !hasSession ? (
-            <div className="osb-draft-empty" aria-hidden>
-              <span className="osb-wordmark">opencode</span>
-            </div>
-          ) : !hasSession ? (
+          {!hasSession ? (
             <Empty>Select a session from the sidebar.</Empty>
           ) : messages.length === 0 && steered.length === 0 ? (
             <Empty>No messages yet. Ask anything, or type / for commands.</Empty>
@@ -1510,6 +1513,7 @@ export function SessionPage(
           )}
         </div>
       </div>
+      )}
 
       {browserAvailable && browserOpen && props.terminalToken ? (
         <Suspense fallback={<p className="osb-muted">Loading browser preview</p>}>
@@ -1530,7 +1534,7 @@ export function SessionPage(
             directory={terminalDirectory} persistentSessionID={hasSession && atLeast(clientVersion, '0.2.103') ? selectedSession : undefined} rpc={props.clientRpc} onClose={() => setTerminalOpen(false)} />
         </Suspense>
       ) : null}
-      <div className="osb-dock">
+      <div className={'osb-dock' + (drafting ? ' osb-draft-center' : '')}>
         {staged ? (
           <div className="osb-revert-bar" role="status">
             <LuUndo2 {...ICON_SMALL} />

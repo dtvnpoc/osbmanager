@@ -26,6 +26,22 @@ OPENCODE_PID=$!
 # sandbox's private bridge.
 CODE_PID=
 if [ -n "${TOKEN_FILE}" ] && [ -x /opt/openvscode-server/bin/openvscode-server ]; then
+  # Connection details for the built-in OpenCode extension (chat and settings
+  # sync), readable by root only. VS Code itself starts without the secrets in
+  # its environment, so its terminals don't inherit them.
+  mkdir -p /run/osb
+  chmod 0700 /run/osb
+  node -e '
+    const fs = require("node:fs");
+    const config = {
+      opencode: { url: "http://127.0.0.1:" + process.argv[2], password: process.env.OPENCODE_PASSWORD },
+      workspace: process.argv[1],
+      manager: { url: process.env.OSB_MANAGER_URL, token: process.env.OSB_CLIENT_TOKEN },
+    };
+    fs.writeFileSync("/run/osb/vscode.json", JSON.stringify(config), { mode: 0o600 });
+    fs.chmodSync("/run/osb/vscode.json", 0o600);
+  ' "${WORKSPACE}" "${PORT}"
+
   # First start: skip the Copilot sign-in and the welcome page. Settings the
   # user changes later are kept.
   SETTINGS="${HOME}/.openvscode-server/data/Machine/settings.json"
@@ -40,7 +56,8 @@ if [ -n "${TOKEN_FILE}" ] && [ -x /opt/openvscode-server/bin/openvscode-server ]
   fi
   (
     cd "${WORKSPACE}"
-    exec /opt/openvscode-server/bin/openvscode-server \
+    export OSB_VSCODE_CONFIG="/run/osb/vscode.json"
+    exec env -u OPENCODE_PASSWORD -u OSB_CLIENT_TOKEN /opt/openvscode-server/bin/openvscode-server \
       --host 0.0.0.0 --port "${OSB_CODE_PORT:-3000}" \
       --connection-token-file "${TOKEN_FILE}" \
       --server-base-path "${OSB_CODE_BASE:-/}" \

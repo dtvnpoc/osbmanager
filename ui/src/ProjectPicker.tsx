@@ -4,6 +4,7 @@ import { letterOf } from './format'
 import type { AddProjectResult, Project } from './types'
 import { ICON_SMALL } from './ui'
 import { AddProjectForm } from './views'
+import { OpenProjectDialog } from './OpenProject'
 
 /** What a draft (not yet created) session needs from the page around it. */
 export type DraftInfo = {
@@ -14,6 +15,12 @@ export type DraftInfo = {
   canCreate: boolean
   onDirectory: (directory: string) => void
   onAddProject: (directory: string, create?: boolean) => Promise<AddProjectResult>
+  /** RPC on the client; with `canBrowse` it powers the Open project dialog (fs.dirs, fs.mkdir). */
+  rpc?: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
+  /** Plugin 0.2.110+: folder explorer instead of the typed-path form. */
+  canBrowse?: boolean
+  /** Shown under the dialog title. */
+  clientName?: string
 }
 
 const FIRST = 14
@@ -81,6 +88,23 @@ export function ProjectPicker({
       event.preventDefault()
       if (draft.canAdd) setAdding(true)
     }
+  }
+
+  // Plugin 0.2.110+: OpenCode Desktop's Open project dialog replaces the picker while it is open.
+  if (adding && draft.canBrowse && draft.rpc) {
+    return (
+      <OpenProjectDialog
+        rpc={draft.rpc}
+        clientName={draft.clientName}
+        projects={draft.projects}
+        onAddProject={(directory) => draft.onAddProject(directory)}
+        onPickProject={(project) => {
+          setAdding(false)
+          choose(project)
+        }}
+        onClose={() => setAdding(false)}
+      />
+    )
   }
 
   return (

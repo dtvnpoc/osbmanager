@@ -63,6 +63,14 @@ CREATE TABLE IF NOT EXISTS sandboxes (
     created_at BIGINT NOT NULL
 );
 ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS host_root TEXT;
+
+CREATE TABLE IF NOT EXISTS vscode_profile (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    revision BIGINT NOT NULL,
+    body TEXT NOT NULL,
+    updated_at BIGINT NOT NULL,
+    updated_by TEXT NOT NULL
+);
 "#;
 
 #[derive(Clone)]

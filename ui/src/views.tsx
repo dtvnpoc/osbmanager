@@ -667,7 +667,6 @@ export function ManagerView(props: ManagerViewProps) {
             setProjectId('')
             go('home')
           }}
-          onOpenSession={openSession}
           onNewSession={() => startDraft()}
           onNavigate={go}
         />
@@ -750,6 +749,10 @@ export function ManagerView(props: ManagerViewProps) {
                       canCreate: atLeast(client?.plugin_version, CREATE_VERSION),
                       onDirectory: setDraftDir,
                       onAddProject: props.onAddProject,
+                      rpc: props.clientRpc,
+                      canBrowse:
+                        !!client?.online && !!props.clientRpc && atLeast(client?.plugin_version, BROWSE_VERSION),
+                      clientName: client ? client.name || shortId(client.id) : undefined,
                     }
                   : null
               }
@@ -871,6 +874,8 @@ export function ManagerView(props: ManagerViewProps) {
 /** Opening an existing folder needs plugin 0.2.3; creating a new one needs 0.2.4. */
 const ADD_VERSION = '0.2.3'
 const CREATE_VERSION = '0.2.4'
+/** The Open project dialog (folder explorer, New folder) needs `fs.dirs` / `fs.mkdir` from 0.2.110. */
+const BROWSE_VERSION = '0.2.110'
 
 function atLeast(version: string | null | undefined, min: string) {
   return !!version && version.localeCompare(min, undefined, { numeric: true }) >= 0
@@ -983,7 +988,6 @@ function Sidebar({
   onRefresh,
   onLogout,
   onPickClient,
-  onOpenSession,
   onNewSession,
   onNavigate,
 }: {
@@ -1004,7 +1008,6 @@ function Sidebar({
   onRefresh: () => void
   onLogout: () => void
   onPickClient: (id: string) => void
-  onOpenSession: (id: string) => void
   onNewSession: () => void
   onNavigate: (view: View) => void
 }) {
@@ -1013,15 +1016,8 @@ function Sidebar({
     const owner = clients.find((c) => c.id === id)
     return owner?.name || shortId(id)
   }
-  // Opened sessions stay on top in the order they were opened, like tabs.
-  // The rest follow by latest activity.
-  const recent = useMemo(() => {
-    const pinned = new Set(tabs.filter((tab) => tab.clientId === selectedClient).map((tab) => tab.id))
-    return [...sessions]
-      .filter((session) => !pinned.has(session.id))
-      .sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0))
-      .slice(0, Math.max(5, 15 - tabs.length))
-  }, [sessions, tabs, selectedClient])
+  // Only opened sessions, in the order they were opened, like tabs. Everything else is under
+  // "All sessions".
   const row = (
     key: string,
     item: { id: string; title: string; where: string; owner: string; updated?: number },
@@ -1106,11 +1102,15 @@ function Sidebar({
             <LuSquarePen {...ICON_SMALL} />
           </button>
         </div>
-        {tabs.length === 0 && (!client || recent.length === 0) ? (
-          client ? (
-            <p className="osb-side-empty">{client.online ? 'No sessions yet.' : 'Client is offline.'}</p>
-          ) : null
-        ) : (
+        <button
+          type="button"
+          className={'osb-side-item osb-side-all' + (view === 'home' ? ' is-active' : '')}
+          onClick={() => onNavigate('home')}
+        >
+          <LuMessageSquare {...ICON_SMALL} />
+          <span className="osb-ellipsis">All sessions</span>
+        </button>
+        {tabs.length ? (
           <ul className="osb-recent">
             {tabs.map((tab) => {
               const live =
@@ -1133,35 +1133,8 @@ function Sidebar({
                 live?.directory,
               )
             })}
-            {client
-              ? recent.map((session) =>
-                  row(
-                    session.id,
-                    {
-                      id: session.id,
-                      title: session.title,
-                      where: folderOf(session, projects),
-                      owner: clientName(client.id),
-                      updated: session.updated,
-                    },
-                    view === 'session' && session.id === selectedSession,
-                    statusOf(client.id, session.id),
-                    () => onOpenSession(session.id),
-                    undefined,
-                    session.directory,
-                  ),
-                )
-              : null}
           </ul>
-        )}
-        <button
-          type="button"
-          className={'osb-side-item osb-side-all' + (view === 'home' ? ' is-active' : '')}
-          onClick={() => onNavigate('home')}
-        >
-          <LuMessageSquare {...ICON_SMALL} />
-          <span className="osb-ellipsis">All sessions</span>
-        </button>
+        ) : null}
 
         <div className="osb-side-divider" />
 

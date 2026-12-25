@@ -1,0 +1,246 @@
+// @ts-check
+// Activates the extension against a small VS Code stub and a fake OpenCode server.
+'use strict'
+const assert = require('node:assert/strict')
+const test = require('node:test')
+const http = require('node:http')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const Module = require('node:module')
+
+const commands = new Map()
+const providers = new Map()
+const contexts = new Map()
+
+class Uri {
+  /** @param {string} scheme @param {string} p */
+  constructor(scheme, p) {
+    this.scheme = scheme
+    this.path = p
+    this.fsPath = p
+  }
+  /** @param {string} p */
+  static file(p) {
+    return new Uri('file', p)
+  }
+  /** @param {Uri} base @param {...string} parts */
+  static joinPath(base, ...parts) {
+    return new Uri(base.scheme, path.join(base.path, ...parts))
+  }
+  /** @param {string} s */
+  static parse(s) {
+    return new Uri('https', s)
+  }
+  toString() {
+    return `${this.scheme}://${this.path}`
+  }
+}
+
+const stub = {
+  Uri,
+  StatusBarAlignment: { Left: 1, Right: 2 },
+  window: {
+    createOutputChannel: () => ({ appendLine() {}, show() {}, dispose() {} }),
+    createStatusBarItem: () => ({ show() {}, dispose() {}, text: '', tooltip: '' }),
+    registerWebviewViewProvider: (/** @type {string} */ id, /** @type {any} */ provider) => {
+      providers.set(id, provider)
+      return { dispose() {} }
+    },
+    showWarningMessage: async () => undefined,
+    showInformationMessage: async () => undefined,
+    onDidChangeActiveTextEditor: () => ({ dispose() {} }),
+    onDidChangeTextEditorSelection: () => ({ dispose() {} }),
+    activeTextEditor: undefined,
+  },
+  workspace: {
+    workspaceFolders: undefined,
+    getConfiguration: () => ({ get: (/** @type {string} */ _k, /** @type {any} */ d) => d }),
+    onDidChangeConfiguration: () => ({ dispose() {} }),
+    fs: { readFile: async () => Buffer.from('{}'), writeFile: async () => {}, createDirectory: async () => {} },
+  },
+  extensions: { all: [], onDidChange: () => ({ dispose() {} }) },
+  env: { clipboard: { writeText: async () => {} }, openExternal: async () => true },
+  commands: {
+    registerCommand: (/** @type {string} */ id, /** @type {Function} */ fn) => {
+      commands.set(id, fn)
+      return { dispose() {} }
+    },
+    executeCommand: async (/** @type {string} */ id, /** @type {any[]} */ ...args) => {
+      if (id === 'setContext') contexts.set(args[0], args[1])
+    },
+  },
+}
+
+const originalLoad = /** @type {any} */ (Module)._load
+;/** @type {any} */ (Module)._load = function (/** @type {string} */ request, /** @type {any[]} */ ...rest) {
+  if (request === 'vscode') return stub
+  return originalLoad.call(this, request, ...rest)
+}
+
+const { activate } = require('../extension.js')
+const manifest = require('../package.json')
+
+/** A fake OpenCode that answers the routes the chat uses, and records prompts. */
+function fakeOpenCode() {
+  const prompts = []
+  const requests = []
+  const auth = 'Basic ' + Buffer.from('opencode:pw').toString('base64')
+  const server = http.createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    requests.push(`${req.method} ${req.url}`)
+    if (req.headers.authorization !== auth) {
+      res.writeHead(401).end()
+      return
+    }
+    const url = new URL(req.url || '/', 'http://x')
+    const json = (/** @type {any} */ value) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(value))
+    }
+    if (url.pathname === '/api/event') {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.write('data: {"type":"server.connected","data":{}}\n\n')
+      return
+    }
+    if (url.pathname === '/api/session' && req.method === 'GET') {
+      return json({ data: [{ id: 'ses_1', title: 'First', time: { created: 1, updated: 2 } }] })
+    }
+    if (url.pathname === '/api/session/ses_1/message') {
+      return json({
+        data: [
+          { id: 'msg_2', type: 'assistant', agent: 'build', model: { id: 'm', providerID: 'p' }, time: { created: 2, completed: 3 }, content: [{ type: 'text', text: 'Hi **there**' }] },
+          { id: 'msg_1', type: 'user', time: { created: 1 }, text: 'hello' },
+        ],
+      })
+    }
+    if (url.pathname === '/api/session/ses_1/prompt') {
+      prompts.push(JSON.parse(body))
+      return json({ data: { id: 'msg_3' } })
+    }
+    if (url.pathname === '/api/session/active') return json({ data: {} })
+    if (url.pathname.endsWith('/permission') || url.pathname.endsWith('/form')) return json({ data: [] })
+    if (url.pathname === '/api/agent') return json({ data: [{ id: 'build', name: 'Build', mode: 'primary' }, { id: 'general', name: 'General', mode: 'subagent' }] })
+    if (url.pathname === '/api/model') return json({ data: [{ id: 'm', providerID: 'p', name: 'M', type: 'chat', enabled: true }] })
+    if (url.pathname === '/api/model/default') return json({ data: { id: 'm', providerID: 'p' } })
+    if (url.pathname === '/api/vcs/status') return json({ data: [{ file: 'a.txt', additions: 1, deletions: 0, status: 'modified' }] })
+    res.writeHead(404).end()
+  })
+  return { server, prompts, requests }
+}
+
+test('manifest wires every contributed command and the chat view', () => {
+  const contributed = manifest.contributes.commands.map((/** @type {any} */ c) => c.command)
+  assert.ok(manifest.contributes.views.osbOpencode.some((/** @type {any} */ v) => v.id === 'osbOpencode.chat' && v.type === 'webview'))
+  assert.deepEqual(manifest.extensionKind, ['workspace'])
+  for (const file of ['extension.js', 'lib.js', 'api.js', 'sync.js', 'media/chat.js', 'media/chat.css', 'media/markdown.js', 'media/icon.svg']) {
+    assert.ok(fs.existsSync(path.join(__dirname, '..', file)), `${file} is shipped`)
+  }
+  assert.ok(contributed.length >= 7)
+})
+
+test('activates, renders the chat and sends prompts with file attachments', async () => {
+  const { server, prompts, requests } = fakeOpenCode()
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)))
+  const port = /** @type {import('node:net').AddressInfo} */ (server.address()).port
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'osb-ext-'))
+  const workspace = path.join(dir, 'ws')
+  fs.mkdirSync(path.join(workspace, 'src'), { recursive: true })
+  fs.writeFileSync(path.join(workspace, 'src', 'a.ts'), 'export {}\n')
+  const config = path.join(dir, 'vscode.json')
+  fs.writeFileSync(config, JSON.stringify({ opencode: { url: `http://127.0.0.1:${port}`, password: 'pw' }, workspace }))
+  process.env.OSB_VSCODE_CONFIG = config
+
+  /** @type {any[]} */
+  const subscriptions = []
+  const memento = () => {
+    const values = new Map()
+    return { get: (/** @type {string} */ k, /** @type {any} */ d) => values.get(k) ?? d, update: async (/** @type {string} */ k, /** @type {any} */ v) => void values.set(k, v) }
+  }
+  const context = {
+    subscriptions,
+    extensionUri: Uri.file(path.join(__dirname, '..')),
+    globalStorageUri: Uri.file(path.join(dir, 'User', 'globalStorage', 'osb.osb-opencode')),
+    workspaceState: memento(),
+    globalState: memento(),
+  }
+  try {
+    await activate(context)
+    for (const id of manifest.contributes.commands.map((/** @type {any} */ c) => c.command)) {
+      assert.ok(commands.has(id), `${id} is registered`)
+    }
+
+    // Resolve the webview like VS Code does.
+    /** @type {any[]} */
+    const posted = []
+    /** @type {(message: any) => void} */
+    let receive = () => {}
+    const webview = {
+      options: {},
+      html: '',
+      cspSource: 'vscode-resource:',
+      asWebviewUri: (/** @type {Uri} */ uri) => `vscode-resource:${uri.path.replace(/\\/g, '/')}`,
+      postMessage: async (/** @type {any} */ message) => void posted.push(message),
+      onDidReceiveMessage: (/** @type {any} */ fn) => {
+        receive = fn
+        return { dispose() {} }
+      },
+    }
+    const view = { webview, visible: true, onDidChangeVisibility: () => ({ dispose() {} }), onDidDispose: () => ({ dispose() {} }) }
+    providers.get('osbOpencode.chat').resolveWebviewView(view)
+    assert.match(webview.html, /Content-Security-Policy/)
+    assert.match(webview.html, /script-src 'nonce-/)
+    assert.doesNotMatch(webview.html, /unsafe-inline|unsafe-eval/)
+    const scripts = [...webview.html.matchAll(/<script nonce="[^"]+" src="([^"]+)"/g)].map((m) => path.basename(m[1]))
+    assert.deepEqual(scripts, ['markdown.js', 'chat.js'], 'markdown loads before the chat')
+
+    receive({ type: 'ready' })
+    const until = async (/** @type {(s: any) => boolean} */ ok) => {
+      for (let i = 0; i < 330; i++) {
+        const last = posted.filter((m) => m.type === 'state').at(-1)
+        if (last && ok(last)) return last
+        await new Promise((r) => setTimeout(r, 30))
+      }
+      throw new Error('state never matched: ' + JSON.stringify(posted.at(-1)).slice(0, 400) + ' log=' + JSON.stringify(requests))
+    }
+    const state = await until((s) => s.messages.length === 2 && s.agents.length > 0 && s.connected)
+    assert.equal(state.sessionID, 'ses_1')
+    assert.deepEqual(state.messages.map((/** @type {any} */ m) => [m.role, m.text]), [['user', 'hello'], ['assistant', 'Hi **there**']])
+    assert.deepEqual(state.agents, [{ id: 'build', name: 'Build' }], 'subagents are not offered')
+    assert.deepEqual(state.model, { providerID: 'p', id: 'm' })
+    assert.equal(state.agent, 'build')
+    assert.equal(state.changed, 1)
+
+    // Add a file from the explorer, then send.
+    await commands.get('osbOpencode.addFile')(Uri.file(path.join(workspace, 'src', 'a.ts')))
+    assert.deepEqual(posted.filter((m) => m.type === 'state').at(-1).context.map((/** @type {any} */ c) => c.label), ['src/a.ts'])
+    receive({ type: 'send', text: 'Explain it' })
+    // A refresh replaces the latest state soon after, so look at every message posted.
+    for (let i = 0; i < 330 && !posted.some((m) => m.sent === true); i++) await new Promise((r) => setTimeout(r, 30))
+    assert.ok(posted.some((m) => m.sent === true), 'send acknowledged')
+    assert.equal(prompts.length, 1)
+    const sent = prompts[0]
+    assert.equal(sent.text, '@src/a.ts\n\nExplain it')
+    assert.equal(sent.files.length, 1)
+    assert.equal(sent.files[0].name, 'src/a.ts')
+    assert.match(sent.files[0].uri, /^file:\/\/.*\/src\/a\.ts$/)
+    assert.deepEqual(sent.files[0].mention, { start: 0, end: 9, text: '@src/a.ts' })
+    assert.equal(sent.delivery, undefined, 'idle sessions start a turn normally')
+
+    // An empty send answers with a toast so the webview unlocks.
+    receive({ type: 'send', text: '   ' })
+    await new Promise((r) => setTimeout(r, 50))
+    assert.ok(posted.some((m) => m.toast === 'Type a message first.'))
+    // Unknown or malformed messages are ignored.
+    receive(null)
+    receive({ type: 'openFile', path: '../../etc/passwd' })
+    receive({ type: 'model', providerID: 'x', id: 'nope' })
+  } finally {
+    for (const d of subscriptions) d.dispose?.()
+    server.closeAllConnections()
+    server.close()
+    delete process.env.OSB_VSCODE_CONFIG
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})

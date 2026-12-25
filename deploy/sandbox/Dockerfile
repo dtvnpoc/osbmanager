@@ -40,6 +40,7 @@ RUN case "${TARGETARCH:-amd64}" in \
 LABEL osb.code="openvscode-server"
 
 COPY osbplugin /opt/osbplugin
+COPY vscode-opencode /opt/openvscode-server/extensions/osb-opencode
 
 RUN mkdir -p /root/.config/opencode /root/.local/share/opencode
 

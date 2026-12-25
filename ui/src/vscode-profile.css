@@ -1,0 +1,200 @@
+/* ---------- VS Code settings sync card (Sandboxes page) ---------- */
+
+.osb-vsc-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raise);
+}
+
+.osb-vsc-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.osb-vsc-title {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.osb-vsc-rev {
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+.osb-vsc-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.osb-vsc-copy {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.osb-vsc-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.osb-vsc-who {
+  color: var(--faint);
+}
+
+.osb-vsc-saved {
+  color: var(--ok);
+}
+
+.osb-vsc-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.osb-vsc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.osb-vsc-label {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.osb-vsc-json {
+  width: 100%;
+  min-height: 96px;
+  padding: 8px 10px;
+  resize: vertical;
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  outline: none;
+  background: #0f0f0f;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  tab-size: 2;
+  white-space: pre;
+}
+
+.osb-vsc-json:focus {
+  border-color: #4a4a4a;
+}
+
+.osb-vsc-json.is-invalid {
+  border-color: color-mix(in srgb, var(--bad) 60%, transparent);
+}
+
+.osb-vsc-err {
+  margin: 0;
+  color: var(--bad);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.osb-vsc-err.is-conflict {
+  color: var(--warn);
+}
+
+.osb-vsc-exts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.osb-vsc-ext {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 2px 0 9px;
+  border: 1px solid var(--card-border);
+  border-radius: 7px;
+  background: var(--field);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.osb-vsc-ext button {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--faint);
+  cursor: pointer;
+}
+
+.osb-vsc-ext button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.osb-vsc-none {
+  font-size: 12.5px;
+}
+
+.osb-vsc-addext {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+
+.osb-vsc-addext .osb-input {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--mono);
+}
+
+.osb-vsc-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+@media (max-width: 600px) {
+  .osb-vsc-json,
+  .osb-vsc-addext .osb-input {
+    font-size: 16px;
+  }
+
+  .osb-vsc-ext {
+    height: 32px;
+  }
+
+  .osb-vsc-ext button {
+    width: 30px;
+    height: 30px;
+  }
+}

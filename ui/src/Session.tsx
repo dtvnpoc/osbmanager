@@ -1304,8 +1304,9 @@ export function SessionPage(
       loaded: !!mine,
       loadedAt: mine ? jobsState!.at : 0,
       refresh: refreshJobs,
+      busy: running,
     }
-  }, [jobsLive, clientRpc, jobsState, selectedSession, refreshJobs])
+  }, [jobsLive, clientRpc, jobsState, selectedSession, refreshJobs, running])
 
   // Image thumbnails of user attachments (plugin 0.2.108+).
   const supportsGoal = atLeast(clientVersion, '0.2.108')

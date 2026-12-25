@@ -1,5 +1,12 @@
 import { createContext, useContext, useEffect, useState } from 'react'
-import { LuChevronDown, LuChevronRight, LuCircleCheck, LuMoveRight, LuX } from 'react-icons/lu'
+import {
+  LuArrowDownToLine,
+  LuChevronDown,
+  LuChevronRight,
+  LuCircleCheck,
+  LuMoveRight,
+  LuX,
+} from 'react-icons/lu'
 import { elapsed, ShellView, type Job, type ShellOutput } from './Activity'
 import { ICON_SMALL, Spinner } from './ui'
 import './shell-background.css'
@@ -18,10 +25,54 @@ export type ShellJobs = {
   loadedAt: number
   /** Ask the pill to reload jobs (after a cancel). */
   refresh: () => void
+  /** The session's agent is working, so foreground tools can be moved to the background. */
+  busy: boolean
 }
 
 const ShellJobsContext = createContext<ShellJobs | null>(null)
 export const ShellJobsProvider = ShellJobsContext.Provider
+
+/**
+ * Under a shell tool that is still running in the foreground: "Move to background", like
+ * OpenCode. The route moves every backgroundable tool of the session; the row then turns into
+ * the background line once the tool event with the shell ID arrives.
+ */
+export function ShellMoveToBackground() {
+  const ctx = useContext(ShellJobsContext)
+  const [moving, setMoving] = useState(false)
+  const [error, setError] = useState('')
+  if (!ctx?.busy) return null
+
+  const move = async () => {
+    setMoving(true)
+    setError('')
+    try {
+      await ctx.rpc('sessions.background', { sessionID: ctx.sessionID })
+      ctx.refresh()
+      // The row swaps to the background line when the tool event lands; if this tool could not
+      // be moved, offer the button again.
+      window.setTimeout(() => setMoving(false), 5000)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not move to background')
+      setMoving(false)
+    }
+  }
+
+  return (
+    <div className="osb-tool-move">
+      <button
+        type="button"
+        className="osb-tool-bg-btn osb-tool-move-btn"
+        disabled={moving}
+        onClick={() => void move()}
+      >
+        {moving ? <Spinner /> : <LuArrowDownToLine {...ICON_SMALL} />}
+        {moving ? 'Moving to background' : 'Move to background'}
+      </button>
+      {error ? <div className="osb-msg-error osb-tool-bg-error">{error}</div> : null}
+    </div>
+  )
+}
 
 /**
  * The line under a backgrounded shell tool: "Running in background" with elapsed time,

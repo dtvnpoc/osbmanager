@@ -112,9 +112,26 @@
   font-size: 11.5px;
 }
 
+.osb-tool-move {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  margin: 0 0 2px 20px;
+}
+
+.osb-tool-move-btn {
+  color: var(--muted);
+}
+
 @media (max-width: 768px) {
   .osb-tool-bg {
     margin-left: 22px;
+  }
+
+  .osb-tool-move {
+    margin-left: 14px;
   }
 
   .osb-tool-bg-btn {

@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Markdown } from './Markdown'
 import './message-extras.css'
-import { ShellBackgroundLine } from './ShellBackground'
+import { ShellBackgroundLine, ShellMoveToBackground } from './ShellBackground'
 import { isShellTool, stripBackgroundNotes } from './backgroundShell'
 import {
   LuBrain,
@@ -378,6 +378,9 @@ function ToolRow({ tool, defaultOpen = false }: { tool: ToolCall; defaultOpen?: 
           ) : null}
         </span>
       </button>
+      {tool.status === 'running' && !tool.background && isShellTool(tool.name) ? (
+        <ShellMoveToBackground />
+      ) : null}
       {tool.background && isShellTool(tool.name) ? (
         <ShellBackgroundLine
           shellID={tool.background}

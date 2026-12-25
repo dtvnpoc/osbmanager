@@ -30,6 +30,7 @@ export type Drafts = Draft[]
 const DRAFT_EVENTS = new Set([
   'session.text.delta',
   'session.reasoning.delta',
+  'session.tool.input.started',
   'session.tool.called',
   'session.tool.progress',
   'session.tool.success',
@@ -143,6 +144,15 @@ export function applyDraftEvents(
       case 'session.reasoning.delta': {
         const ordinal = Number(data.ordinal ?? 0)
         draft.reasoning[ordinal] = (draft.reasoning[ordinal] ?? '') + String(data.delta ?? '')
+        break
+      }
+      // OpenCode names the tool only here; `called` carries the input.
+      case 'session.tool.input.started': {
+        const toolId = String(data.id ?? '')
+        if (!toolId || typeof data.name !== 'string') break
+        const existing = draft.tools.find((tool) => tool.id === toolId)
+        if (existing) existing.name = data.name
+        else draft.tools.push({ id: toolId, name: data.name, title: '', status: 'streaming', output: '' })
         break
       }
       case 'session.tool.called': {

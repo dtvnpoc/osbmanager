@@ -2,7 +2,8 @@ import { VoiceConnection } from './VoiceConnection'
 import { GoalPill } from './Goal'
 import { ContextUsage } from './ContextUsage'
 import { useLiveSession } from './useLive'
-import { ActivityStrip } from './Activity'
+import { ActivityStrip, type Job } from './Activity'
+import { ShellJobsProvider, type ShellJobs } from './ShellBackground'
 import { DraftBar, type DraftInfo } from './ProjectPicker'
 import { getPrefs, usePrefs } from './prefs'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -1282,6 +1283,30 @@ export function SessionPage(
 
   const stagedIndex = staged ? messages.findIndex((message) => message.id === staged) : -1
 
+  // Background jobs, loaded by the activity pill and shared with shell tool rows (one source of truth).
+  const [jobsState, setJobsState] = useState<{ sessionID: string; jobs: Job[]; at: number } | null>(null)
+  const [jobsRefresh, setJobsRefresh] = useState(0)
+  const onJobs = useCallback(
+    (jobs: Job[]) => setJobsState({ sessionID: selectedSession, jobs, at: Date.now() }),
+    [selectedSession],
+  )
+  const refreshJobs = useCallback(() => setJobsRefresh((n) => n + 1), [])
+  const jobsLive = supportsActivity && hasSession && !offline && !!clientRpc && !!client?.online
+  const shellJobs = useMemo<ShellJobs | null>(() => {
+    if (!jobsLive || !clientRpc) return null
+    const mine = jobsState?.sessionID === selectedSession ? jobsState.jobs : null
+    const byShell = new Map<string, Job>()
+    for (const job of mine ?? []) if (job.kind === 'shell' && job.shellID) byShell.set(job.shellID, job)
+    return {
+      rpc: clientRpc,
+      sessionID: selectedSession,
+      byShell,
+      loaded: !!mine,
+      loadedAt: mine ? jobsState!.at : 0,
+      refresh: refreshJobs,
+    }
+  }, [jobsLive, clientRpc, jobsState, selectedSession, refreshJobs])
+
   // Image thumbnails of user attachments (plugin 0.2.108+).
   const supportsGoal = atLeast(clientVersion, '0.2.108')
   const attachmentSource = useMemo<AttachmentSource | undefined>(
@@ -1455,7 +1480,8 @@ export function SessionPage(
           ) : messages.length === 0 && steered.length === 0 ? (
             <Empty>No messages yet. Ask anything, or type / for commands.</Empty>
           ) : (
-            [
+            <ShellJobsProvider value={shellJobs}>
+            {[
               ...messages,
               ...steered.map(
                 (item): Message => ({
@@ -1478,7 +1504,8 @@ export function SessionPage(
                     : undefined
                 }
               />
-            ))
+            ))}
+            </ShellJobsProvider>
           )}
         </div>
       </div>
@@ -1538,6 +1565,8 @@ export function SessionPage(
               tick={liveTick}
               running={running}
               onOpenSession={props.onOpenSession}
+              onJobs={onJobs}
+              refreshKey={jobsRefresh}
             />
             {supportsGoal ? (
               <GoalPill

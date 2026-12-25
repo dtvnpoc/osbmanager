@@ -147,6 +147,8 @@ export type ToolCall = {
   input?: Record<string, string | number | boolean>
   diff?: string
   exit?: number
+  /** Shell ID when a shell tool was moved to the background and may still be running. */
+  background?: string
 }
 
 export type MessageRole =

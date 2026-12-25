@@ -11,6 +11,7 @@
  */
 import type { LiveEvent } from './live'
 import type { Message, ToolCall } from './types'
+import { backgroundFromMetadata, backgroundFromOutput } from './backgroundShell'
 
 export type Draft = {
   id: string
@@ -180,6 +181,9 @@ export function applyDraftEvents(
           const text = textOf(data.output ?? data.result ?? data.content)
           if (text) tool.output = text
           tool.status = 'completed'
+          const background =
+            backgroundFromMetadata(tool.name, data.metadata) ?? backgroundFromOutput(tool.name, tool.output)
+          if (background) tool.background = background
         } else {
           tool.error = textOf(data.error ?? data.message) || 'Tool failed'
           tool.status = 'error'

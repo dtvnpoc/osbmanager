@@ -3,6 +3,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Markdown } from './Markdown'
 import './message-extras.css'
+import { ShellBackgroundLine } from './ShellBackground'
+import { isShellTool, stripBackgroundNotes } from './backgroundShell'
 import {
   LuBrain,
   LuImage,
@@ -306,6 +308,8 @@ function ToolDetails({ tool }: { tool: ToolCall }) {
   const name = tool.name.toLowerCase()
   const shell = /^(shell|bash)$/.test(name)
   const command = typeof tool.input?.command === 'string' ? tool.input.command : ''
+  // Backgrounded shells: drop OpenCode's notes meant for the model, keep the rest.
+  const output = shell && tool.background && tool.output ? stripBackgroundNotes(tool.output) : tool.output
   const known = new Set(['description', 'command', 'path', 'filePath', 'pattern', 'timeout'])
   const extra = Object.entries(tool.input ?? {}).filter(
     ([key]) => !(shell || /^(read|write|edit|glob|grep|list)$/.test(name)) || !known.has(key),
@@ -331,8 +335,8 @@ function ToolDetails({ tool }: { tool: ToolCall }) {
       {tool.diff ? <DiffView diff={tool.diff} /> : null}
       {tool.error ? (
         <pre className="osb-tool-out is-error">{tool.error}</pre>
-      ) : tool.output && !(tool.diff && /^(edit|write|patch)$/.test(name)) ? (
-        <pre className="osb-tool-out">{tool.output}</pre>
+      ) : output && !(tool.diff && /^(edit|write|patch)$/.test(name)) ? (
+        <pre className="osb-tool-out">{output}</pre>
       ) : null}
       {shell && typeof tool.exit === 'number' && tool.exit !== 0 ? (
         <div className="osb-tool-exit">Exit code {tool.exit}</div>
@@ -374,6 +378,12 @@ function ToolRow({ tool, defaultOpen = false }: { tool: ToolCall; defaultOpen?: 
           ) : null}
         </span>
       </button>
+      {tool.background && isShellTool(tool.name) ? (
+        <ShellBackgroundLine
+          shellID={tool.background}
+          command={typeof tool.input?.command === 'string' ? tool.input.command : undefined}
+        />
+      ) : null}
       {open && hasBody ? <ToolDetails tool={tool} /> : null}
     </div>
   )

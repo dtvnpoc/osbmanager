@@ -18,7 +18,7 @@ export type Job = {
   completed?: number
 }
 
-type ShellOutput = { status?: string; exit?: number; output: string; clipped?: boolean }
+export type ShellOutput = { status?: string; exit?: number; output: string; clipped?: boolean }
 type Rpc = <T>(method: string, params?: Record<string, unknown>) => Promise<T>
 
 function kindIcon(kind: string) {
@@ -29,7 +29,7 @@ function kindIcon(kind: string) {
 }
 
 /** 43s, 2m 05s, 1h 03m. Accepts seconds or milliseconds since the epoch. */
-function elapsed(started: number, now: number) {
+export function elapsed(started: number, now: number) {
   const ms = started < 1e12 ? started * 1000 : started
   const total = Math.max(0, Math.floor((now - ms) / 1000))
   if (total < 60) return `${total}s`
@@ -42,9 +42,25 @@ function plural(count: number, word: string) {
   return `${count} ${word}${count === 1 ? '' : 's'}`
 }
 
-function ShellView({ rpc, sessionID, job }: { rpc: Rpc; sessionID: string; job: Job }) {
+/** Live output of a background command. Polls every 2 s only while `job.status` is running. */
+export function ShellView({
+  rpc,
+  sessionID,
+  job,
+  hideCommand,
+  onOutput,
+}: {
+  rpc: Rpc
+  sessionID: string
+  job: Job
+  /** The caller already shows the command. */
+  hideCommand?: boolean
+  onOutput?: (out: ShellOutput) => void
+}) {
   const [out, setOut] = useState<ShellOutput | null>(null)
   const [error, setError] = useState('')
+  const outputRef = useRef(onOutput)
+  outputRef.current = onOutput
   useEffect(() => {
     if (!job.shellID) return
     let alive = true
@@ -56,7 +72,7 @@ function ShellView({ rpc, sessionID, job }: { rpc: Rpc; sessionID: string; job: 
         const next = await rpc<ShellOutput>('shell.output', {
           sessionID: job.sessionID ?? sessionID, shellID: job.shellID,
         })
-        if (alive) { setOut(next); setError('') }
+        if (alive) { setOut(next); setError(''); outputRef.current?.(next) }
       } catch (e) {
         if (alive) setError(e instanceof Error ? e.message : 'Could not read output')
       } finally {
@@ -72,7 +88,7 @@ function ShellView({ rpc, sessionID, job }: { rpc: Rpc; sessionID: string; job: 
   }, [rpc, sessionID, job.sessionID, job.shellID, job.status])
   return (
     <div className="osb-act-detail">
-      {job.command ? (
+      {job.command && !hideCommand ? (
         <pre className="osb-tool-cmd">
           <span className="osb-muted">$ </span>
           {job.command}
@@ -106,6 +122,8 @@ export function ActivityStrip({
   tick,
   running,
   onOpenSession,
+  onJobs,
+  refreshKey = 0,
 }: {
   rpc?: Rpc
   sessionID: string
@@ -113,6 +131,10 @@ export function ActivityStrip({
   tick: number
   running: boolean
   onOpenSession?: (id: string) => void
+  /** Every loaded `jobs.list` result, so the transcript can show background shell state. */
+  onJobs?: (jobs: Job[]) => void
+  /** Bumped after a job was cancelled elsewhere (e.g. from a tool row); triggers a refresh. */
+  refreshKey?: number
 }) {
   const [jobs, setJobs] = useState<Job[]>([])
   const [children, setChildren] = useState<Session[]>([])
@@ -121,6 +143,8 @@ export function ActivityStrip({
   const [error, setError] = useState('')
   const [now, setNow] = useState(() => Date.now())
   const generation = useRef(0)
+  const jobsRef = useRef(onJobs)
+  jobsRef.current = onJobs
 
   const load = useCallback(async () => {
     if (!rpc || !sessionID) return
@@ -130,7 +154,11 @@ export function ActivityStrip({
       rpc<Session[]>('sessions.children', { sessionID }),
     ])
     if (id !== generation.current) return
-    if (nextJobs.status === 'fulfilled') setJobs(nextJobs.value)
+    if (nextJobs.status === 'fulfilled') {
+      const list = Array.isArray(nextJobs.value) ? nextJobs.value : []
+      setJobs(list)
+      jobsRef.current?.(list)
+    }
     if (nextChildren.status === 'fulfilled') setChildren(nextChildren.value)
   }, [rpc, sessionID])
 
@@ -145,7 +173,7 @@ export function ActivityStrip({
   // subagent and finish before the next poll, and the subagent keeps running.
   useEffect(() => {
     void load()
-  }, [load, tick, running])
+  }, [load, tick, running, refreshKey])
 
   // While something runs, refresh now and then: job progress has no event of its own.
   const active = running || children.some((child) => child.busy) || jobs.some((job) => job.status === 'running')

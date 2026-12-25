@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { atLeast } from './format'
 import { errorMessage, HttpError, request, type Method } from './api'
 import { longRpc } from './rpc'
+import { backgroundFromOutput, isShellTool } from './backgroundShell'
 import { live, type LiveEvent, type StatusEntry } from './live'
 import { useLive, useLiveSession } from './useLive'
 import {
@@ -56,7 +57,19 @@ function downloadJson(name: string, data: unknown) {
 
 /** Older plugins may leave fields out; make sure the UI always sees a string. */
 function normalizeMessages(messages: Message[]): Message[] {
-  return messages.map((message) => ({ ...message, text: message.text ?? '' }))
+  return messages.map((message) => ({
+    ...message,
+    text: message.text ?? '',
+    // Persisted shell tools carry no metadata: read the background shell ID from the output.
+    ...(message.tools?.some((tool) => isShellTool(tool.name))
+      ? {
+          tools: message.tools.map((tool) => {
+            const background = tool.background ?? backgroundFromOutput(tool.name, tool.output)
+            return background && background !== tool.background ? { ...tool, background } : tool
+          }),
+        }
+      : {}),
+  }))
 }
 
 /** Seconds or milliseconds to milliseconds. */

@@ -30,9 +30,38 @@ pub const LABEL_MANAGED: &str = "osb.managed";
 pub const LABEL_SANDBOX: &str = "osb.sandbox";
 pub const LABEL_CLIENT: &str = "osb.client";
 
+/// Image label: the image has openvscode-server.
+pub const LABEL_CODE: &str = "osb.code";
+/// Container label: the manager started this container with a VS Code token.
+pub const LABEL_CODE_PORT: &str = "osb.code.port";
+/// Port VS Code listens on inside the container, on the sandbox's own bridge.
+pub const CODE_PORT: u16 = 3000;
+/// Environment variable with VS Code's connection token.
+pub const CODE_TOKEN_ENV: &str = "OSB_CODE_TOKEN";
+
 /// Name of the manager on every sandbox bridge. The manager sets it when it
 /// joins, so its container name and hostname can be anything.
 pub const MANAGER_ALIAS: &str = "osb-manager";
+
+/// Where a sandbox's VS Code listens and the token it expects.
+#[derive(Clone, Debug)]
+pub struct CodeTarget {
+    pub address: String,
+    pub token: String,
+}
+
+/// A sandbox container's state as the engine reports it.
+#[derive(Clone, Debug)]
+pub struct RuntimeState {
+    /// `running`, `exited`, ...
+    pub state: String,
+    /// Made from an image with VS Code and started with a token for it.
+    pub code: bool,
+}
+
+fn has_code(labels: &HashMap<String, String>) -> bool {
+    labels.contains_key(LABEL_CODE) && labels.contains_key(LABEL_CODE_PORT)
+}
 
 /// The manager's own container when it can join sandbox bridges, or `None`
 /// when it runs on the host.
@@ -527,9 +556,56 @@ impl Engine {
         }
     }
 
-    /// Maps sandbox id to container state (`running`, `exited`, ...) for
-    /// every container labelled as managed by this manager.
-    pub async fn sandbox_states(&self) -> Result<HashMap<String, String>> {
+    /// Where VS Code listens in a running sandbox container. `network` is the
+    /// sandbox's own bridge when the manager has joined it.
+    pub async fn code_target(&self, container: &str, network: Option<&str>) -> Result<CodeTarget> {
+        let conflict = |message: &str| ApiError::new(StatusCode::CONFLICT, message);
+        let info = self
+            .docker
+            .inspect_container(container, None)
+            .await
+            .map_err(engine_error)?;
+        if info.state.as_ref().and_then(|s| s.running) != Some(true) {
+            return Err(conflict("Sandbox is not running"));
+        }
+        let config = info.config.unwrap_or_default();
+        let token = config
+            .env
+            .unwrap_or_default()
+            .into_iter()
+            .find_map(|entry| {
+                entry
+                    .strip_prefix(&format!("{CODE_TOKEN_ENV}="))
+                    .map(str::to_owned)
+            })
+            .filter(|token| !token.is_empty());
+        let token = match token {
+            Some(token) if config.labels.as_ref().is_some_and(has_code) => token,
+            _ => {
+                return Err(conflict(
+                    "This sandbox has no VS Code. Update it to get the latest image",
+                ))
+            }
+        };
+        let networks = info
+            .network_settings
+            .and_then(|settings| settings.networks)
+            .unwrap_or_default();
+        let ip = match network {
+            Some(name) => networks.get(name).and_then(|e| e.ip_address.clone()),
+            None => networks.values().find_map(|e| e.ip_address.clone()),
+        }
+        .filter(|ip| !ip.is_empty())
+        .ok_or_else(|| conflict("Sandbox has no network address"))?;
+        Ok(CodeTarget {
+            address: format!("{ip}:{CODE_PORT}"),
+            token,
+        })
+    }
+
+    /// Maps sandbox id to container state for every container labelled as
+    /// managed by this manager.
+    pub async fn sandbox_states(&self) -> Result<HashMap<String, RuntimeState>> {
         let filters = HashMap::from([("label".to_owned(), vec![format!("{LABEL_MANAGED}=true")])]);
         let options = ListContainersOptionsBuilder::new()
             .all(true)
@@ -544,12 +620,14 @@ impl Engine {
         Ok(containers
             .into_iter()
             .filter_map(|container| {
-                let id = container.labels?.get(LABEL_SANDBOX)?.clone();
+                let labels = container.labels?;
+                let id = labels.get(LABEL_SANDBOX)?.clone();
                 let state = container
                     .state
                     .map(|state| state.to_string())
                     .unwrap_or_else(|| "unknown".to_owned());
-                Some((id, state))
+                let code = has_code(&labels);
+                Some((id, RuntimeState { state, code }))
             })
             .collect())
     }
@@ -645,7 +723,10 @@ fn sandbox_body(spec: &SandboxSpec) -> ContainerCreateBody {
         &format!("{}/.config/opencode", spec.home),
     );
     shared.read_only = Some(true);
-    let labels = sandbox_labels(&spec.id, &spec.client_id);
+    let mut labels = sandbox_labels(&spec.id, &spec.client_id);
+    // Containers from older images lack the image's LABEL_CODE, so this alone
+    // does not offer VS Code.
+    labels.insert(LABEL_CODE_PORT.into(), CODE_PORT.to_string());
 
     let host_config = HostConfig {
         mounts: Some(vec![
@@ -804,6 +885,23 @@ mod tests {
         assert!(body.exposed_ports.is_none());
         assert_eq!(host.network_mode.as_deref(), Some("osb-sandboxes"));
         assert_eq!(host.extra_hosts, None);
+    }
+
+    #[test]
+    fn vscode_needs_the_image_label_and_a_manager_token() {
+        let labels = sandbox_body(&spec()).labels.unwrap();
+        assert_eq!(
+            labels.get(LABEL_CODE_PORT).map(String::as_str),
+            Some("3000")
+        );
+        // The image label is merged in by the engine.
+        assert!(!has_code(&labels));
+        let mut merged = labels.clone();
+        merged.insert(LABEL_CODE.into(), "openvscode-server".into());
+        assert!(has_code(&merged));
+        // Older containers have the image label but no token.
+        merged.remove(LABEL_CODE_PORT);
+        assert!(!has_code(&merged));
     }
 
     #[test]

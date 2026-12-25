@@ -10,11 +10,50 @@ PORT=4096
 OPENCODE_PASSWORD="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')"
 export OPENCODE_PASSWORD
 
+# VS Code's connection token goes to a file; OpenCode and its tools do not
+# inherit it.
+TOKEN_FILE=
+if [ -n "${OSB_CODE_TOKEN:-}" ]; then
+  TOKEN_FILE="$(mktemp)"
+  printf '%s' "${OSB_CODE_TOKEN}" > "${TOKEN_FILE}"
+fi
+unset OSB_CODE_TOKEN
+
 opencode serve --hostname 127.0.0.1 --port "${PORT}" &
 OPENCODE_PID=$!
 
+# VS Code in the browser, reached only through the manager's proxy on the
+# sandbox's private bridge.
+CODE_PID=
+if [ -n "${TOKEN_FILE}" ] && [ -x /opt/openvscode-server/bin/openvscode-server ]; then
+  # First start: skip the Copilot sign-in and the welcome page. Settings the
+  # user changes later are kept.
+  SETTINGS="${HOME}/.openvscode-server/data/Machine/settings.json"
+  if [ ! -e "${SETTINGS}" ]; then
+    mkdir -p "$(dirname "${SETTINGS}")"
+    printf '%s\n' '{' \
+      '  "chat.disableAIFeatures": true,' \
+      '  "workbench.startupEditor": "none",' \
+      '  "workbench.welcomePage.walkthroughs.openOnInstall": false,' \
+      '  "telemetry.telemetryLevel": "off"' \
+      '}' > "${SETTINGS}"
+  fi
+  (
+    cd "${WORKSPACE}"
+    exec /opt/openvscode-server/bin/openvscode-server \
+      --host 0.0.0.0 --port "${OSB_CODE_PORT:-3000}" \
+      --connection-token-file "${TOKEN_FILE}" \
+      --server-base-path "${OSB_CODE_BASE:-/}" \
+      --disable-telemetry --accept-server-license-terms \
+      --disable-workspace-trust \
+      --default-folder "${WORKSPACE}"
+  ) &
+  CODE_PID=$!
+fi
+
 shutdown() {
   kill -TERM "${KEEPALIVE_PID:-}" 2>/dev/null || true
+  kill -TERM "${CODE_PID:-}" 2>/dev/null || true
   kill -TERM "${OPENCODE_PID}" 2>/dev/null || true
 }
 trap shutdown TERM INT
@@ -50,4 +89,5 @@ KEEPALIVE_PID=$!
 STATUS=0
 wait "${OPENCODE_PID}" || STATUS=$?
 kill -TERM "${KEEPALIVE_PID}" 2>/dev/null || true
+kill -TERM "${CODE_PID:-}" 2>/dev/null || true
 exit "${STATUS}"

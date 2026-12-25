@@ -15,20 +15,26 @@ export const DEFAULT_PREFS: Prefs = {
   reasoning: 'collapsed',
   density: 'compact',
   sidePanel: 'remember',
-  delivery: 'queue',
+  delivery: 'steer',
   sendKey: 'enter',
 }
 
 const KEY = 'osb_prefs_v1'
+/**
+ * Saved with every write. Before version 2 the default delivery was 'queue' and
+ * setPref stored every key, so an unmarked 'queue' is the old default, not a choice.
+ */
+const VERSION = 2
 const listeners = new Set<() => void>()
 
 function read(): Prefs {
   try {
-    const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Prefs>
+    const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Prefs> & { v?: number }
     const out = { ...DEFAULT_PREFS }
     for (const key of Object.keys(DEFAULT_PREFS) as (keyof Prefs)[]) {
       if (typeof raw[key] === 'string') (out as Record<string, string>)[key] = raw[key] as string
     }
+    if ((raw.v ?? 0) < VERSION && out.delivery === 'queue') out.delivery = DEFAULT_PREFS.delivery
     return out
   } catch {
     return { ...DEFAULT_PREFS }
@@ -50,7 +56,7 @@ export function getPrefs(): Prefs {
 export function setPref<K extends keyof Prefs>(key: K, value: Prefs[K]) {
   current = { ...current, [key]: value }
   try {
-    localStorage.setItem(KEY, JSON.stringify(current))
+    localStorage.setItem(KEY, JSON.stringify({ ...current, v: VERSION }))
   } catch {
     // Private mode: keep the value for this tab only.
   }

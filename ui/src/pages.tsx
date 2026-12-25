@@ -1,7 +1,7 @@
 export { SettingsPage } from './sync/SettingsPage'
 import { useMemo, useState, type RefObject } from 'react'
 import { Checkbox } from '@chakra-ui/react'
-import { LuArchive, LuPlus, LuSearch, LuUpload, LuX } from 'react-icons/lu'
+import { LuArchive, LuCode, LuPlus, LuSearch, LuUpload, LuX } from 'react-icons/lu'
 import { letterOf, projectFor, projectLabel, shortId, syncErrorText, timeAgo, inProject } from './format'
 import { PluginSlot } from './plugins/PluginViews'
 import { SessionBadge } from './LiveBadges'
@@ -23,7 +23,7 @@ import {
 /* ---------- Connect guide ---------- */
 
 /** osbplugin release whose installer the Connect page offers; matches OSBPLUGIN_REF in deploy/Dockerfile. */
-const SETUP_VERSION = '0.2.108'
+const SETUP_VERSION = '0.2.109'
 
 function isLocalUrl(url: string) {
   return /^https?:\/\/(localhost|127\.|\[::1\]|0\.0\.0\.0)/i.test(url)
@@ -554,7 +554,29 @@ export function SandboxesPage({
                         : 'not connected'}
                   </div>
                 </div>
-                <div className="osb-item-actions">
+                <div className="osb-item-actions osb-sandbox-actions">
+                  {running && s.code ? (
+                    <Btn
+                      size="xs"
+                      variant="primary"
+                      icon={<LuCode {...ICON_SMALL} />}
+                      disabled={busy}
+                      title="Open VS Code for this sandbox in a new tab"
+                      onClick={() => onSandboxAction(s.id, 'code')}
+                    >
+                      VS Code
+                    </Btn>
+                  ) : null}
+                  {!s.code || s.status === 'missing' || s.status === 'exited' ? (
+                    <span title="Recreates the container from the latest image. The workspace is kept.">
+                      <ConfirmButton
+                        label="Update"
+                        confirmLabel="Recreate container"
+                        disabled={busy}
+                        onConfirm={() => onSandboxAction(s.id, 'recreate')}
+                      />
+                    </span>
+                  ) : null}
                   <Btn
                     size="xs"
                     variant="outline"
@@ -583,6 +605,11 @@ export function SandboxesPage({
           })}
         </ul>
       )}
+      {sandboxes.some((s) => s.code) ? (
+        <p className="osb-muted osb-sandbox-note">
+          VS Code opens on this site's address. Only open it for sandboxes you trust.
+        </p>
+      ) : null}
     </Page>
   )
 }

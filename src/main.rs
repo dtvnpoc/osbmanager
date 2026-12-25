@@ -66,7 +66,11 @@ async fn main() -> Result<(), BoxError> {
         .route("/api/{*path}", get(|| async { StatusCode::NOT_FOUND }))
         .fallback_service(spa)
         .with_state(state)
-        .layer(header("cache-control", "no-store"))
+        // VS Code's assets set their own caching (code.rs); everything else is not cached.
+        .layer(SetResponseHeaderLayer::if_not_present(
+            HeaderName::from_static("cache-control"),
+            HeaderValue::from_static("no-store"),
+        ))
         .layer(header("x-content-type-options", "nosniff"))
         .layer(header("referrer-policy", "no-referrer"));
 

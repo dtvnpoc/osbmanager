@@ -133,6 +133,22 @@ function useWide() {
   return wide
 }
 
+const NARROW_QUERY = '(max-width: 768px)'
+
+/** True on phones: header extras move into the Session menu. */
+function useNarrow() {
+  const [narrow, setNarrow] = useState(() => window.matchMedia?.(NARROW_QUERY).matches ?? false)
+  useEffect(() => {
+    const query = window.matchMedia?.(NARROW_QUERY)
+    if (!query) return
+    const onChange = () => setNarrow(query.matches)
+    onChange()
+    query.addEventListener('change', onChange)
+    return () => query.removeEventListener('change', onChange)
+  }, [])
+  return narrow
+}
+
 /* ---------- permission request ---------- */
 
 function PermissionCard({
@@ -385,6 +401,19 @@ export function SessionPage(
     }
   }, [supportsNew, hasSession, offline, selectedSession, liveCapable, liveTick, inboxCount])
 
+  // Opening the MCP popup (header button or phone menu) always shows fresh servers:
+  // OpenCode can load MCP servers from plugins well after the client connected.
+  useEffect(() => {
+    if (!mcpOpen) return
+    let active = true
+    void mcpRef.current?.().then((next) => {
+      if (active && next) setMcpServers(next)
+    }).catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [mcpOpen])
+
   const [text, setText] = useState('')
   const prefs = usePrefs()
   const [delivery, setDelivery] = useState<Delivery>(() => getPrefs().delivery)
@@ -393,6 +422,12 @@ export function SessionPage(
   const [sending, setSending] = useState(false)
   const [working, setWorking] = useState('')
   const [popup, setPopup] = useState<PopupKind>(null)
+  // Older plugins send no catalog frames: opening the model picker refetches a stale catalog.
+  const refreshCatalogRef = useRef(props.onRefreshCatalog)
+  refreshCatalogRef.current = props.onRefreshCatalog
+  useEffect(() => {
+    if (popup === 'model') refreshCatalogRef.current?.(10_000)
+  }, [popup])
   const [variantFor, setVariantFor] = useState<CatalogModel | null>(null)
   const [cards, setCards] = useState<CardState[]>([])
   const [assetRevision, setAssetRevision] = useState(0)
@@ -517,6 +552,7 @@ export function SessionPage(
   const [staged, setStaged] = useState<string | null>(null)
   const [revertBusy, setRevertBusy] = useState(false)
   const wide = useWide()
+  const narrow = useNarrow()
   const [panelOpen, setPanelOpen] = useState(() => {
     const mode = getPrefs().sidePanel
     return mode === 'remember' ? localStorage.getItem(PANEL_KEY) === '1' : mode === 'open'
@@ -931,7 +967,72 @@ export function SessionPage(
       ]
     : []
 
+  const tokenTotal = info?.tokens ? info.tokens.input + info.tokens.output : null
+  const mcpAvailable = supportsNew && !!props.onMcpList
+  const mcpOn = mcpServers.some((s) => /connected|ready|running|ok/i.test(s.status))
+  const toggleTerminal = () => {
+    setLogOpen(false)
+    setBrowserOpen(false)
+    setTerminalOpen((open) => !open)
+  }
+
+  // On phones the header only keeps the spinner and "…"; the rest lives here.
+  const phoneItems: PickItem[] = narrow
+    ? [
+        ...(tokenTotal !== null
+          ? [{
+              id: 'usage',
+              label: 'Usage',
+              title: (
+                <span className="osb-menu-usage">
+                  <span className="osb-ring" aria-hidden />
+                  {formatTokens(tokenTotal)} tokens · {formatCost(info?.cost ?? 0)}
+                </span>
+              ),
+              disabled: true,
+              onSelect: () => {},
+            }]
+          : []),
+        ...(mcpAvailable && hasSession
+          ? [{
+              id: 'mcp',
+              label: 'MCP servers',
+              icon: <StatusDot on={mcpOn} />,
+              onSelect: () => {
+                closePopup()
+                setMcpOpen(true)
+              },
+            }]
+          : []),
+        ...(terminalAvailable
+          ? [{
+              id: 'terminal',
+              label: terminalOpen ? 'Hide terminal' : 'Terminal',
+              icon: <LuTerminal {...ICON_SMALL} />,
+              active: terminalOpen,
+              onSelect: () => {
+                closePopup()
+                toggleTerminal()
+              },
+            }]
+          : []),
+        ...(panelAvailable
+          ? [{
+              id: 'changes',
+              label: panelShown ? 'Hide changes and files' : 'Changes and files',
+              icon: <LuPanelRight {...ICON_SMALL} />,
+              active: panelShown,
+              onSelect: () => {
+                closePopup()
+                togglePanel(!panelShown)
+              },
+            }]
+          : []),
+      ]
+    : []
+
   const menuItems: PickItem[] = [
+    ...phoneItems,
     ...(hasSession && client?.online && atLeast(clientVersion, '0.2.104') && props.clientRpc ? [{
       id: 'session-assets', label: 'Session assets', icon: <LuImages {...ICON_SMALL} />,
       onSelect: () => {
@@ -1115,8 +1216,6 @@ export function SessionPage(
     </>
   )
 
-  const tokenTotal = info?.tokens ? info.tokens.input + info.tokens.output : null
-
   const stageRevert = async (messageID: string) => {
     if (!props.onRevert) return
     setRevertBusy(true)
@@ -1147,24 +1246,36 @@ export function SessionPage(
     if (id) props.onOpenSession?.(id)
   }
 
-  const canAct = supportsNew && !offline && !running
+  // Why fork/revert can't run right now; shown as the button tooltip instead of hiding the button.
+  const blockedReason = !supportsNew
+    ? 'Needs a newer plugin'
+    : offline
+      ? 'The client is offline'
+      : running
+        ? 'Wait for the reply to finish'
+        : revertBusy
+          ? 'A revert is in progress'
+          : undefined
+  // Order follows OpenCode: Copy (added by the message), Fork, Undo.
   const actionsFor = (messageID: string): MessageAction[] => {
     const list: MessageAction[] = []
-    if (props.onRevert)
-      list.push({
-        id: 'revert',
-        label: 'Revert to here',
-        hint: 'Undo this message, its replies and their file changes',
-        icon: <LuUndo2 {...ICON_SMALL} />,
-        onSelect: () => void stageRevert(messageID),
-      })
     if (props.onFork)
       list.push({
         id: 'fork',
         label: 'Fork from here',
         hint: 'New session with the conversation before this message',
         icon: <LuGitFork {...ICON_SMALL} />,
+        disabledReason: blockedReason,
         onSelect: () => void fork(messageID),
+      })
+    if (props.onRevert)
+      list.push({
+        id: 'revert',
+        label: 'Revert to here',
+        hint: 'Undo this message, its replies and their file changes',
+        icon: <LuUndo2 {...ICON_SMALL} />,
+        disabledReason: blockedReason,
+        onSelect: () => void stageRevert(messageID),
       })
     return list
   }
@@ -1214,19 +1325,21 @@ export function SessionPage(
               <span className="osb-working-label">{working}</span>
             </span>
           ) : null}
-          {supportsNew && props.onMcpList ? (
-            <div className="osb-anchor">
-              <button
-                type="button"
-                className="osb-iconbtn osb-mcp-btn"
-                title="MCP servers"
-                aria-label="MCP servers"
-                disabled={!hasSession}
-                onClick={() => setMcpOpen(!mcpOpen)}
-              >
-                <StatusDot on={mcpServers.some(s => /connected|ready|running|ok/i.test(s.status))} />
-                <span className="osb-mcp-btn-label">MCP</span>
-              </button>
+          {mcpAvailable ? (
+            <div className={'osb-anchor osb-mcp-anchor' + (narrow ? ' is-narrow' : '')}>
+              {!narrow ? (
+                <button
+                  type="button"
+                  className="osb-iconbtn osb-mcp-btn"
+                  title="MCP servers"
+                  aria-label="MCP servers"
+                  disabled={!hasSession}
+                  onClick={() => setMcpOpen(!mcpOpen)}
+                >
+                  <StatusDot on={mcpOn} />
+                  <span className="osb-mcp-btn-label">MCP</span>
+                </button>
+              ) : null}
               {mcpOpen ? (
                 <Popup
                   placement="dropdown"
@@ -1271,7 +1384,7 @@ export function SessionPage(
               ) : null}
             </div>
           ) : null}
-          {tokenTotal !== null ? (
+          {tokenTotal !== null && !narrow ? (
             <span className="osb-stats-inline" title="Input + output tokens · cost">
               <span className="osb-ring" aria-hidden />
               <span>{formatTokens(tokenTotal)}</span>
@@ -1280,13 +1393,13 @@ export function SessionPage(
             </span>
           ) : null}
           <PluginSlot name="session.header" />
-          {terminalAvailable ? (
+          {terminalAvailable && !narrow ? (
             <button type="button" className="osb-iconbtn" title="Terminal" aria-label="Terminal"
-              aria-pressed={terminalOpen} onClick={() => { setLogOpen(false); setBrowserOpen(false); setTerminalOpen((open) => !open) }}>
+              aria-pressed={terminalOpen} onClick={toggleTerminal}>
               <LuTerminal {...ICON} />
             </button>
           ) : null}
-          {panelAvailable ? (
+          {panelAvailable && !narrow ? (
             <button
               type="button"
               className={'osb-iconbtn osb-panel-btn' + (panelShown ? ' is-active' : '')}
@@ -1360,7 +1473,7 @@ export function SessionPage(
                 reverted={stagedIndex >= 0 && index >= stagedIndex}
                 attachments={attachmentSource}
                 actions={
-                  message.role === 'user' && !message.delivery && canAct && !message.id.startsWith('draft')
+                  message.role === 'user' && !message.delivery && !message.id.startsWith('draft')
                     ? actionsFor(message.id)
                     : undefined
                 }

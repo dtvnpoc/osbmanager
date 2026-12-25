@@ -51,6 +51,7 @@ pub fn router() -> Router<AppState> {
         .merge(crate::streams::routes())
         .merge(crate::webhooks::routes())
         .merge(crate::sandbox::routes())
+        .merge(crate::code::routes())
 }
 
 #[derive(Deserialize)]
@@ -719,6 +720,11 @@ fn handle_client_frame(
             {
                 let transitions = state.live.apply_status(client_id, generation, &frame);
                 crate::webhooks::dispatch(state, transitions);
+            }
+        }
+        Some("catalog") => {
+            if state.bridge.current_generation(client_id).as_deref() == Some(generation) {
+                state.live.catalog_changed(client_id);
             }
         }
         Some("settings_applied") => {

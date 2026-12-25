@@ -32,6 +32,15 @@ On (re)connect it sends a full snapshot (`"full": true`) built from
 The manager keeps the latest map per client in memory, pushes changes to
 `/ws/ui` subscribers and fires webhooks on transitions.
 
+Plugin 0.2.109+ also sends `{ "type": "catalog" }`, at most every 1.5 s, after
+OpenCode reports `plugin.updated`, `provider.updated`, `model.updated`,
+`models-dev.refreshed`, `agent.updated`, `command.updated`, `skill.updated`,
+`integration.updated`, `credential.updated`, `credential.switched`,
+`mcp.status.changed` or `config.updated`, and once each time its event stream
+opens. OpenCode rejects the whole subscription if one type is unknown. OpenCode installs npm plugins and loads their providers and MCP servers
+after startup, so a catalog read on connect can be incomplete. The manager
+forwards a bare `catalog` frame to browsers.
+
 ## Watching (control socket, manager → plugin)
 
 ```json
@@ -84,6 +93,7 @@ Manager → browser:
 ```json
 { "type": "status", "client": "<id>", "sessions": [ … ], "removed": [], "full": true }
 { "type": "clients" }                       // client list changed, refetch /api/clients
+{ "type": "catalog", "client": "<id>" }     // agents, models, plugins or MCP changed, refetch catalog.get
 { "type": "events", "client": "<id>", "events": [ … ] }
 { "type": "gap", "client": "<id>", "session": "ses_…" }  // refetch messages once
 ```

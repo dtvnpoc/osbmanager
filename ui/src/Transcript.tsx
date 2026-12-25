@@ -12,8 +12,10 @@ import {
   LuChevronDown,
   LuChevronRight,
   LuCircleAlert,
-  LuEllipsis,
+  LuCopy,
   LuFilePen,
+  LuGitFork,
+  LuUndo2,
   LuFileText,
   LuGlobe,
   LuMinimize2,
@@ -434,71 +436,105 @@ function ShellBlock({ text }: { text: string }) {
 }
 
 export type MessageAction = {
+  /** 'fork' and 'revert' get OpenCode's icons; anything else needs `icon`. */
   id: string
+  /** Tooltip and accessible name, e.g. "Fork from here". */
   label: string
   icon?: React.ReactNode
   hint?: string
+  /** Why the action can't run right now (shown as the tooltip); the button stays focusable. */
+  disabledReason?: string
   onSelect: () => void
 }
 
-/** Hover (desktop) or tap (touch) menu on a user message. */
-function MessageActions({ actions }: { actions: MessageAction[] }) {
-  const [open, setOpen] = useState(false)
-  const ref = useRef<HTMLDivElement>(null)
+/** Copies text; falls back to a hidden textarea where the async clipboard is unavailable (plain http). */
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    /* fall through */
+  }
+  try {
+    const area = document.createElement('textarea')
+    area.value = text
+    area.setAttribute('readonly', '')
+    area.style.position = 'fixed'
+    area.style.opacity = '0'
+    area.style.pointerEvents = 'none'
+    document.body.appendChild(area)
+    area.select()
+    const ok = document.execCommand('copy')
+    area.remove()
+    return ok
+  } catch {
+    return false
+  }
+}
 
-  useEffect(() => {
-    if (!open) return
-    const onDown = (event: MouseEvent | TouchEvent) => {
-      if (!ref.current?.contains(event.target as Node)) setOpen(false)
-    }
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false)
-    }
-    document.addEventListener('mousedown', onDown)
-    document.addEventListener('touchstart', onDown)
-    window.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('touchstart', onDown)
-      window.removeEventListener('keydown', onKey)
-    }
-  }, [open])
-
+function CopyButton({ text, label = 'Copy message' }: { text: string; label?: string }) {
+  const [copied, setCopied] = useState(false)
+  const timer = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(timer.current), [])
   return (
-    <div className={'osb-msg-actions' + (open ? ' is-open' : '')} ref={ref}>
-      <button
-        type="button"
-        className="osb-msg-more"
-        aria-label="Message actions"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        title="Message actions"
-        onClick={() => setOpen((value) => !value)}
-      >
-        <LuEllipsis {...ICON_SMALL} />
-      </button>
-      {open ? (
-        <div className="osb-msg-menu" role="menu">
-          {actions.map((action) => (
-            <button
-              key={action.id}
-              type="button"
-              role="menuitem"
-              className="osb-msg-menu-item"
-              onClick={() => {
-                setOpen(false)
-                action.onSelect()
-              }}
-            >
-              {action.icon}
-              <span className="osb-msg-menu-text">
-                <span>{action.label}</span>
-                {action.hint ? <small>{action.hint}</small> : null}
-              </span>
-            </button>
-          ))}
-        </div>
-      ) : null}
+    <button
+      type="button"
+      className={'osb-msg-tool osb-msg-copy' + (copied ? ' is-done' : '')}
+      aria-label={copied ? 'Copied' : label}
+      title={copied ? 'Copied' : label}
+      onClick={() => {
+        void copyText(text).then((ok) => {
+          if (!ok) return
+          setCopied(true)
+          window.clearTimeout(timer.current)
+          timer.current = window.setTimeout(() => setCopied(false), 1500)
+        })
+      }}
+    >
+      {copied ? <LuCheck {...ICON_SMALL} /> : <LuCopy {...ICON_SMALL} />}
+    </button>
+  )
+}
+
+const ACTION_ICON: Record<string, React.ReactNode> = {
+  fork: <LuGitFork {...ICON_SMALL} />,
+  revert: <LuUndo2 {...ICON_SMALL} />,
+}
+
+/** OpenCode's row under a message: Copy, then Fork and Undo for user messages. */
+function MessageToolbar({
+  text,
+  actions,
+  align,
+}: {
+  text: string
+  actions?: MessageAction[]
+  align: 'end' | 'start'
+}) {
+  return (
+    <div className={'osb-msg-toolbar is-' + align} role="toolbar" aria-label="Message actions">
+      {text ? <CopyButton text={text} /> : null}
+      {actions?.map((action) => {
+        const blocked = !!action.disabledReason
+        const tip = blocked ? `${action.label}: ${action.disabledReason}` : action.hint ? `${action.label}: ${action.hint}` : action.label
+        return (
+          <button
+            key={action.id}
+            type="button"
+            className={`osb-msg-tool osb-msg-${action.id}`}
+            aria-label={action.label}
+            aria-disabled={blocked || undefined}
+            title={tip}
+            onClick={() => {
+              if (!blocked) action.onSelect()
+            }}
+          >
+            {action.icon ?? ACTION_ICON[action.id]}
+          </button>
+        )
+      })}
     </div>
   )
 }
@@ -521,9 +557,16 @@ function UserMessage({
   const thumbs = canThumb ? files.filter((file) => THUMB_MIMES.has(file.mime ?? '') && !failed.has(file.index)) : []
   const chips = files.filter((file) => !thumbs.includes(file))
   const steer = message.delivery === 'steer'
+  // Real, settled messages only: no steering/queued/draft pseudo-messages, nothing inside a staged revert.
+  const pseudo =
+    !!message.delivery ||
+    !!message.pending ||
+    message.id.startsWith('inbox-') ||
+    message.id.startsWith('draft')
+  const showTools = !pseudo && !reverted && (!!text || !!actions?.length)
 
   return (
-    <div className={'osb-msg-user-wrap' + (reverted ? ' is-reverted' : '')}>
+    <div className={'osb-msg-user-wrap' + (reverted ? ' is-reverted' : '') + (showTools ? ' has-tools' : '')}>
       {thumbs.length ? (
         <div className="osb-thumbs" aria-label="Attached images">
           {thumbs.map((file) => (
@@ -557,8 +600,8 @@ function UserMessage({
             </div>
           ) : null}
         </div>
-        {actions?.length ? <MessageActions actions={actions} /> : null}
       </div>
+      {showTools ? <MessageToolbar text={text} actions={actions} align="end" /> : null}
     </div>
   )
 }
@@ -654,6 +697,10 @@ export function MessageView({
 
       {pendingEmpty || (message.pending && hasBody && !(streaming && message.text)) ? (
         <PendingDots />
+      ) : null}
+
+      {role === 'assistant' && message.text && !streaming && !message.pending && !reverted ? (
+        <MessageToolbar text={message.text} align="start" />
       ) : null}
     </div>
   )

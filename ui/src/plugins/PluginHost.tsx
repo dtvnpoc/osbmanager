@@ -123,9 +123,12 @@ export function PluginHost({
   hostState,
   api,
   onToast,
+  refreshKey = 0,
   children,
 }: {
   clientId: string
+  /** Changes when the client's plugin list may have changed (live "catalog" frames); reloads it. */
+  refreshKey?: number
   online: boolean
   /** False while signed out. */
   enabled: boolean
@@ -255,7 +258,7 @@ export function PluginHost({
       window.clearInterval(timer)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [clientId, online, enabled, disabled, reloadTick, bump, stopAll])
+  }, [clientId, online, enabled, disabled, reloadTick, refreshKey, bump, stopAll])
 
   // Stop all workers when the client changes, on sign out and on unmount.
   useEffect(() => stopAll, [clientId, enabled, stopAll])

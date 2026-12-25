@@ -499,19 +499,51 @@ button {
   font-size: 12px;
 }
 
-.osb-mcp-btn {
+.osb-iconbtn.osb-mcp-btn {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: 6px;
-  padding: 0 8px;
+  width: auto;
+  min-width: 0;
+  padding: 0 10px 0 9px;
   height: 28px;
+  white-space: nowrap;
   border-radius: 6px;
   background: var(--pill);
   border: 1px solid var(--card-border);
   font-size: 12px;
 }
-.osb-mcp-btn:hover {
+.osb-iconbtn.osb-mcp-btn:hover {
   background: var(--hover);
+}
+/* Phones: the MCP button lives in the Session menu; the anchor only hosts the sheet. */
+.osb-mcp-anchor.is-narrow {
+  display: contents;
+}
+/* Usage line at the top of the Session menu on phones (not clickable). */
+.osb-opt.is-disabled:has(.osb-menu-usage) {
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+  border-radius: 6px 6px 0 0;
+  background: transparent;
+  cursor: default;
+  opacity: 1;
+}
+.osb-opt:has(.osb-menu-usage) .osb-opt-title {
+  max-width: none;
+}
+.osb-menu-usage {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.osb-menu-usage .osb-ring {
+  flex: none;
 }
 /* MCP servers: the shared popup (dropdown on desktop, bottom sheet on phones) */
 @media (min-width: 769px) {
@@ -1568,6 +1600,20 @@ button {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+}
+
+/* sandboxes: VS Code / Update / Start / Stop / Delete wrap on phones */
+.osb-sandbox-actions {
+  max-width: 100%;
+}
+
+.osb-sandbox-actions > span {
+  display: inline-flex;
+}
+
+.osb-sandbox-note {
+  margin: 10px 2px 0;
+  font-size: 12px;
 }
 
 /* ---------- Connect guide ---------- */

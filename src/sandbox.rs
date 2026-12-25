@@ -1,6 +1,6 @@
 use crate::{
     auth,
-    docker::{Engine, SandboxSpec, StorageAction},
+    docker::{CodeTarget, Engine, RuntimeState, SandboxSpec, StorageAction},
     state::AppState,
     ApiError, Result,
 };
@@ -88,15 +88,17 @@ pub struct SandboxSummary {
     pub status: String,
     pub client_id: Option<String>,
     pub path: String,
-    /// Why creation failed, for `status: "failed"`.
+    /// Why creating or updating failed, for `status: "failed"`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The container has VS Code (see `code.rs`).
+    pub code: bool,
 }
 
-/// A sandbox being created in the background, or one whose creation failed.
-/// Creation can take minutes (the first one downloads the worker image), far
-/// longer than a browser request should wait, so the API answers at once and
-/// the list reports progress.
+/// A sandbox being created or recreated in the background, or one whose
+/// creation or update failed. Either can take minutes (pulling the worker
+/// image), far longer than a browser request should wait, so the API answers
+/// at once and the list reports progress.
 #[derive(Clone)]
 pub(crate) struct Pending {
     id: String,
@@ -128,6 +130,7 @@ fn pending_summaries(state: &AppState, stored: &[StoredSandbox]) -> Result<Vec<S
             }
             .into(),
             error: p.error.clone(),
+            code: false,
         })
         .collect())
 }
@@ -139,7 +142,10 @@ fn finish_pending(state: &AppState, id: &str, error: Option<ApiError>) {
     match error {
         None => pending.retain(|p| p.id != id),
         Some(error) => {
-            eprintln!("Sandbox {id} could not be created: {}", error.message());
+            eprintln!(
+                "Sandbox {id} could not be created or updated: {}",
+                error.message()
+            );
             if let Some(entry) = pending.iter_mut().find(|p| p.id == id) {
                 entry.error = Some(error.message().to_owned());
             }
@@ -174,6 +180,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/sandboxes/{id}", axum::routing::delete(delete_sandbox))
         .route("/api/sandboxes/{id}/start", post(start_sandbox))
         .route("/api/sandboxes/{id}/stop", post(stop_sandbox))
+        .route("/api/sandboxes/{id}/recreate", post(recreate_sandbox))
 }
 
 async fn list_sandboxes(
@@ -189,19 +196,18 @@ async fn list_sandboxes(
     let rows = stored_sandboxes(&state)?;
     let mut sandboxes = pending_summaries(&state, &rows)?;
     // The row is stored just before its container exists; until creation
-    // finishes, report it as creating rather than missing.
-    let in_progress: Vec<String> = pending_list(&state)?
-        .iter()
-        .filter(|p| p.error.is_none())
-        .map(|p| p.id.clone())
-        .collect();
+    // finishes, report it as creating rather than missing. A failed update
+    // keeps its row and reports the error.
+    let pending = pending_list(&state)?.clone();
     sandboxes.extend(rows.into_iter().map(|row| {
-        let status = match &runtime {
-            _ if in_progress.contains(&row.id) => "creating".to_owned(),
-            None => "unavailable".to_owned(),
-            Some(states) => states
-                .get(&row.id)
-                .cloned()
+        let job = pending.iter().find(|p| p.id == row.id);
+        let current = runtime.as_ref().and_then(|states| states.get(&row.id));
+        let status = match (job, &runtime) {
+            (Some(Pending { error: None, .. }), _) => "creating".to_owned(),
+            (Some(Pending { error: Some(_), .. }), _) => "failed".to_owned(),
+            (None, None) => "unavailable".to_owned(),
+            (None, Some(_)) => current
+                .map(|s| s.state.clone())
                 .unwrap_or_else(|| "missing".to_owned()),
         };
         SandboxSummary {
@@ -210,7 +216,8 @@ async fn list_sandboxes(
             name: row.name,
             client_id: row.client_id,
             status,
-            error: None,
+            error: job.and_then(|p| p.error.clone()),
+            code: current.is_some_and(|s| s.code),
         }
     }));
     Ok(Json(sandboxes))
@@ -258,8 +265,114 @@ async fn create_sandbox(
             client_id: None,
             status: "creating".into(),
             error: None,
+            code: false,
         }),
     ))
+}
+
+/// Answers `202 Accepted` and replaces the container in the background with
+/// one from the newest worker image. The workspace, OpenCode data and client
+/// stay; only the container and its client token are new. Older sandboxes get
+/// VS Code and newer plugins this way.
+async fn recreate_sandbox(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<SandboxSummary>)> {
+    state.authorize_admin(&headers)?;
+    let engine = engine().await?;
+    let row = find_sandbox(&state, &id)?;
+    row.check_root(&state)?;
+    row.client()?;
+    {
+        let mut pending = pending_list(&state)?;
+        if pending.iter().any(|p| p.id == row.id && p.error.is_none()) {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "Sandbox is already being updated",
+            ));
+        }
+        pending.retain(|p| p.id != row.id);
+        pending.push(Pending {
+            id: row.id.clone(),
+            name: row.name.clone(),
+            error: None,
+        });
+    }
+    let summary = SandboxSummary {
+        path: row.path(),
+        id: row.id.clone(),
+        name: row.name.clone(),
+        client_id: row.client_id.clone(),
+        status: "creating".into(),
+        error: None,
+        code: false,
+    };
+    tokio::spawn({
+        let state = state.clone();
+        async move {
+            let id = row.id.clone();
+            let work = tokio::spawn({
+                let state = state.clone();
+                async move { replace_container(&state, &engine, &row).await }
+            });
+            let error = match work.await {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some(error),
+                Err(_) => Some(ApiError::internal("Sandbox update stopped unexpectedly")),
+            };
+            crate::code::forget(&id);
+            finish_pending(&state, &id, error);
+        }
+    });
+    Ok((StatusCode::ACCEPTED, Json(summary)))
+}
+
+async fn replace_container(state: &AppState, engine: &Engine, row: &StoredSandbox) -> Result<()> {
+    let _guard = state.sandbox_lock.lock().await;
+    let image = &state.config.sandbox_image;
+    // A locally built image or an unreachable registry keeps the local copy.
+    if let Err(error) = engine.pull_image(image).await {
+        if !engine.image_exists(image).await? {
+            return Err(error);
+        }
+        eprintln!(
+            "Could not update sandbox image {image}: {}; using the local copy",
+            error.message()
+        );
+    }
+    row.check_root(state)?;
+    publish(state).await?;
+    let client = row.client()?;
+    attach(state, engine, &row.id, client).await?;
+    if let Some(old) = engine
+        .managed_id(&row.container_name, &row.id, client)
+        .await?
+    {
+        // Let OpenCode stop cleanly; removal kills it otherwise.
+        let _ = engine.stop(&old).await;
+        engine.remove(&old).await?;
+    }
+    // The old container's token goes with it.
+    let token = state.rotate_client_token(client)?;
+    let spec = sandbox_spec(state, &row.id, &row.container_name, client, &token);
+    engine.create_sandbox(&spec).await
+}
+
+/// Where VS Code listens in a sandbox, for the proxy in `code.rs`.
+pub(crate) async fn code_target(state: &AppState, engine: &Engine, id: &str) -> Result<CodeTarget> {
+    let row = find_sandbox(state, id)?;
+    let client = row.client()?;
+    let container = engine
+        .managed_id(&row.container_name, &row.id, client)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Sandbox container missing"))?;
+    let network = state
+        .config
+        .manager_container
+        .as_ref()
+        .map(|_| network_name(state, &row.id));
+    engine.code_target(&container, network.as_deref()).await
 }
 
 async fn provision(state: &AppState, engine: &Engine, id: &str, name: &str) -> Result<()> {
@@ -356,12 +469,17 @@ async fn change_state(
         }
         Action::Stop => engine.stop(&container).await?,
     }
-    let status = engine
+    let RuntimeState {
+        state: status,
+        code,
+    } = engine
         .sandbox_states()
         .await?
-        .get(&row.id)
-        .cloned()
-        .unwrap_or_else(|| "missing".into());
+        .remove(&row.id)
+        .unwrap_or_else(|| RuntimeState {
+            state: "missing".into(),
+            code: false,
+        });
     Ok(Json(SandboxSummary {
         path: row.path(),
         id: row.id,
@@ -369,6 +487,7 @@ async fn change_state(
         client_id: row.client_id,
         status,
         error: None,
+        code,
     }))
 }
 
@@ -578,6 +697,12 @@ fn sandbox_spec(
     if manager_url.starts_with("http://") {
         env.push("OSB_TRUST_INTERNAL_HTTP=1".to_owned());
     }
+    // VS Code listens on the sandbox's bridge; only the manager knows the token.
+    env.extend([
+        format!("{}={}", crate::docker::CODE_TOKEN_ENV, auth::random_token()),
+        format!("OSB_CODE_PORT={}", crate::docker::CODE_PORT),
+        format!("OSB_CODE_BASE={}", crate::code::base_path(id)),
+    ]);
 
     SandboxSpec {
         id: id.to_owned(),
@@ -623,6 +748,16 @@ mod tests {
             .iter()
             .any(|s| s == "OSB_MANAGER_URL=http://osb-manager:8080"));
         assert!(a.env.iter().any(|s| s == "OSB_TRUST_INTERNAL_HTTP=1"));
+        assert!(a.env.iter().any(|s| s == "OSB_CODE_BASE=/sandbox/a/code"));
+        let token = |spec: &SandboxSpec| {
+            spec.env
+                .iter()
+                .find_map(|s| s.strip_prefix("OSB_CODE_TOKEN="))
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(token(&a).len(), 64);
+        assert_ne!(token(&a), token(&b));
         assert!(!a
             .env
             .iter()

@@ -198,18 +198,40 @@ available through the generic client RPC route.
 
 ### Sandboxes
 
-| Method | Path                        | Body       | Response                                    |
-| ------ | --------------------------- | ---------- | ------------------------------------------- |
-| GET    | `/api/sandboxes`            |            | `[{ id, name, status, client_id, error? }]` |
-| POST   | `/api/sandboxes`            | `{ name }` | 202, sandbox with `status: "creating"`      |
-| POST   | `/api/sandboxes/{id}/start` |            | sandbox                                     |
-| POST   | `/api/sandboxes/{id}/stop`  |            | sandbox                                     |
-| DELETE | `/api/sandboxes/{id}`       |            | 204                                         |
+| Method | Path                           | Body       | Response                                          |
+| ------ | ------------------------------ | ---------- | ------------------------------------------------- |
+| GET    | `/api/sandboxes`               |            | `[{ id, name, status, client_id, code, error? }]` |
+| POST   | `/api/sandboxes`               | `{ name }` | 202, sandbox with `status: "creating"`            |
+| POST   | `/api/sandboxes/{id}/start`    |            | sandbox                                           |
+| POST   | `/api/sandboxes/{id}/stop`     |            | sandbox                                           |
+| POST   | `/api/sandboxes/{id}/recreate` |            | 202, sandbox with `status: "creating"`            |
+| POST   | `/api/sandboxes/{id}/code`     |            | `{ url }` and an access cookie for VS Code        |
+| DELETE | `/api/sandboxes/{id}`          |            | 204                                               |
 
 Creating a sandbox can take minutes: the first one downloads the worker image.
 `POST` returns at once and the manager finishes in the background. The list
 shows `creating`, then the container state (`running`) or `failed` with an
 `error`. `DELETE` on a failed entry dismisses it.
+
+`recreate` replaces the container with one from the newest worker image and
+keeps the workspace, OpenCode data and client; a sandbox made before VS Code
+existed gets it this way. A failed update shows as `failed` with an `error`
+until dismissed with `DELETE`, which then only clears the error.
+
+#### VS Code
+
+`code: true` means the container runs openvscode-server. It listens on the
+sandbox's own bridge, behind a connection token only the manager knows. The
+manager serves it at `/sandbox/{id}/code/`, HTTP and WebSocket, to browsers
+holding the access cookie from `POST /api/sandboxes/{id}/code` (admin auth,
+HttpOnly, `SameSite=Strict`, limited to that path, 8 hours, invalid after a
+manager restart). The manager strips its own cookies and credentials before
+forwarding, rejects cross-site WebSocket and state-changing requests, and
+answers `409` when the sandbox is stopped or has no VS Code.
+
+VS Code runs on the manager's origin. A page served from inside the sandbox
+there could act as the signed-in admin, so only open VS Code for sandboxes you
+trust. Files that VS Code shows as web pages get `Content-Security-Policy: sandbox`.
 
 ## Client WebSocket
 

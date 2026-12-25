@@ -75,9 +75,13 @@ export type Sandbox = {
   /** `creating` and `failed` come from the manager; the rest are Docker container states. */
   status: string
   client_id: string | null
-  /** Why creation failed. */
+  /** Why creation, or an update of an existing sandbox, failed. */
   error?: string
+  /** The container has VS Code (openvscode-server), reachable at /sandbox/<id>/code/. */
+  code?: boolean
 }
+
+export type SandboxAction = 'start' | 'stop' | 'delete' | 'recreate' | 'code'
 export type Project = { id: string; name: string; directory: string }
 export type AddProjectResult = { project: Project } | { error: string }
 export type Permission = { id: string; action: string; resources: string[] }
@@ -313,7 +317,7 @@ export type ManagerViewProps = {
   onApprove: (code: string) => void
   onDeny: (code: string) => void
   onCreateSandbox: (name: string) => void
-  onSandboxAction: (id: string, action: 'start' | 'stop' | 'delete') => void
+  onSandboxAction: (id: string, action: SandboxAction) => void
   /** Runs a server command (init, review, goal, automation, custom). */
   onCommand: (name: string, text: string) => Promise<boolean>
   /** One-shot answer that never enters the transcript. Rejects on failure. */
@@ -352,6 +356,8 @@ export type ManagerViewProps = {
   liveCapable?: boolean
   /** Changes when inbox or MCP state changed on the open session. */
   liveTick?: number
+  /** Refetches the selected client's catalog when the last fetch is older than `maxAgeMs` (default 10 s). */
+  onRefreshCatalog?: (maxAgeMs?: number) => void
   /** RPC on the selected client (used by the changes/files panel). */
   clientRpc?: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
   onShell?: (command: string) => Promise<boolean>

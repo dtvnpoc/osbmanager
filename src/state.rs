@@ -267,6 +267,22 @@ impl AppState {
         insert_client(&conn, name, location)
     }
 
+    /// Gives an existing client a new token and drops its current connection.
+    pub fn rotate_client_token(&self, client_id: &str) -> Result<String> {
+        let token = auth::random_token();
+        let conn = self.db.lock()?;
+        let changed = conn.execute(
+            "UPDATE clients SET token_hash = ?2 WHERE id = ?1",
+            params![client_id, auth::token_hash(&token)],
+        )?;
+        drop(conn);
+        if changed == 0 {
+            return Err(ApiError::unavailable("Sandbox has no associated client"));
+        }
+        self.bridge.disconnect(client_id);
+        Ok(token)
+    }
+
     pub fn revoke_client(&self, client_id: &str) -> Result<()> {
         let conn = self.db.lock()?;
         conn.execute("DELETE FROM clients WHERE id = ?1", [client_id])?;

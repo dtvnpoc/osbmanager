@@ -125,6 +125,18 @@ impl LiveHub {
         transitions
     }
 
+    /// A client's agents, models, plugins or MCP servers changed; viewers refetch them.
+    pub fn catalog_changed(&self, client: &str) {
+        let mut inner = self.lock();
+        if inner.controls.contains_key(client) {
+            broadcast(
+                &mut inner,
+                |_| true,
+                &json!({ "type": "catalog", "client": client }),
+            );
+        }
+    }
+
     pub fn client_online(&self, state: &AppState, client: &str, generation: &str) {
         {
             let mut inner = self.lock();

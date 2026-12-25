@@ -37,7 +37,7 @@ import {
 } from './views'
 
 type Decision = 'once' | 'always' | 'reject'
-type SandboxAction = 'start' | 'stop' | 'delete'
+type SandboxAction = 'start' | 'stop' | 'delete' | 'recreate' | 'code'
 
 const TOKEN_KEY = 'osb_session'
 
@@ -695,13 +695,44 @@ export default function App() {
     return map
   }, [clientStatus, liveCapable])
 
-  // The catalog (agents, models, commands, MCP) is read once per client and again after /reload.
+  // "catalog" frames: the selected client's agents, models, plugins or MCP servers changed
+  // (OpenCode finishes installing plugins well after the client connects). Bursts are debounced.
+  const [pluginRefresh, setPluginRefresh] = useState(0)
+  useEffect(() => {
+    if (!token) return
+    let debounce: number | undefined
+    const off = live.onCatalog((client) => {
+      if (client !== clientRef.current) return
+      window.clearTimeout(debounce)
+      debounce = window.setTimeout(() => {
+        if (clientRef.current !== client) return
+        setCatalogTick((tick) => tick + 1)
+        setLiveTick((tick) => tick + 1)
+        setPluginRefresh((tick) => tick + 1)
+      }, 1_000)
+    })
+    return () => {
+      window.clearTimeout(debounce)
+      off()
+    }
+  }, [token])
+
+  /** When the catalog was last requested; older plugins send no catalog frames. */
+  const catalogFetchedAt = useRef(0)
+  const refreshCatalog = useCallback((maxAgeMs = 10_000) => {
+    if (Date.now() - catalogFetchedAt.current < maxAgeMs) return
+    setCatalogTick((tick) => tick + 1)
+  }, [])
+
+  // The catalog (agents, models, commands, MCP) is read once per client, after /reload,
+  // on live catalog frames and, for older plugins, when the model picker opens.
   useEffect(() => {
     if (!token || !selectedClient || !selectedOnline) {
       return
     }
 
     let active = true
+    catalogFetchedAt.current = Date.now()
     rpc<Catalog>(selectedClient, 'catalog.get')
       .then((next) => {
         if (active && clientRef.current === selectedClient && tokenRef.current === token) {
@@ -1018,6 +1049,7 @@ export default function App() {
       hostState={pluginState}
       api={pluginApi}
       onToast={(text, tone) => (tone === 'error' ? setError(text) : setNotice(text))}
+      refreshKey={pluginRefresh}
     >
       <ManagerView
         terminalToken={token}
@@ -1040,6 +1072,7 @@ export default function App() {
         liveConnection={liveSnap.connection}
         liveCapable={liveCapable}
         liveTick={liveTick}
+        onRefreshCatalog={refreshCatalog}
         clientRpc={clientRpc}
         onShell={async (command: string) => {
           const ok = await sessionCall('sessions.shell', { command }, { long: true })
@@ -1472,17 +1505,39 @@ export default function App() {
             await refresh(token)
           }, 'Creating sandbox. The first one downloads the worker image and can take a few minutes.')
         }
-        onSandboxAction={(id, action: SandboxAction) =>
+        onSandboxAction={(id, action: SandboxAction) => {
+          const path = `/api/sandboxes/${encodeURIComponent(id)}`
+          if (action === 'code') {
+            if (actionRef.current) return
+            // Open the tab inside the click so the popup blocker allows it, then point it at VS Code.
+            const tab = window.open('', '_blank')
+            void perform(async () => {
+              try {
+                const { url } = await api<{ url: string }>(`${path}/code`, 'POST')
+                if (!tab || tab.closed) {
+                  window.open(url, '_blank', 'noopener')
+                  return
+                }
+                tab.opener = null
+                tab.location.href = url
+              } catch (caught) {
+                tab?.close()
+                throw caught
+              }
+            }, 'Opening VS Code in a new tab')
+            return
+          }
           void perform(async () => {
-            const path = `/api/sandboxes/${encodeURIComponent(id)}`
             if (action === 'delete') {
               await api(path, 'DELETE')
             } else {
               await api(`${path}/${action}`, 'POST')
             }
             await refresh(token)
-          }, `Sandbox ${action} requested`)
-        }
+          }, action === 'recreate'
+            ? 'Recreating the container from the latest image. The workspace is kept.'
+            : `Sandbox ${action} requested`)
+        }}
       />
     </PluginHost>
   )

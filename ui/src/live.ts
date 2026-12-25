@@ -66,6 +66,7 @@ class LiveManager {
   private subs = new Set<Sub>()
   private storeListeners = new Set<() => void>()
   private clientListeners = new Set<() => void>()
+  private catalogListeners = new Set<(client: string) => void>()
   private statusListeners = new Set<(client: string, entries: StatusEntry[], removed: string[], full: boolean) => void>()
   private snapshot: LiveSnapshot = { connection: 'off', status: new Map() }
 
@@ -200,6 +201,13 @@ class LiveManager {
         for (const listener of this.clientListeners) listener()
         return
       }
+      case 'catalog': {
+        // Agents, models, providers, logins, plugins or MCP servers of one client changed.
+        const client = String(frame.client ?? '')
+        if (!client) return
+        for (const listener of this.catalogListeners) listener(client)
+        return
+      }
       case 'events': {
         const client = String(frame.client ?? '')
         const events = Array.isArray(frame.events) ? (frame.events as LiveEvent[]) : []
@@ -286,6 +294,14 @@ class LiveManager {
     this.clientListeners.add(listener)
     return () => {
       this.clientListeners.delete(listener)
+    }
+  }
+
+  /** "catalog" frames: that client's agents, models, providers, plugins or MCP servers changed. */
+  onCatalog(listener: (client: string) => void) {
+    this.catalogListeners.add(listener)
+    return () => {
+      this.catalogListeners.delete(listener)
     }
   }
 

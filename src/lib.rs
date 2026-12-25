@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod bridge;
+mod code;
 pub mod compression;
 pub mod db;
 pub mod docker;

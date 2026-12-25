@@ -672,107 +672,87 @@
   overflow-wrap: anywhere;
 }
 
-.osb-msg-actions {
-  position: relative;
-  flex: none;
-  margin: -4px -6px -4px 0;
+/* message toolbar: Copy, Fork, Undo under the message (OpenCode style) */
+
+.osb-msg-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+  margin-top: -2px;
+  opacity: 0.45;
+  transition: opacity 0.12s ease;
 }
 
-.osb-msg-more {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
+.osb-msg-toolbar.is-end {
+  justify-content: flex-end;
+  margin-right: -4px;
+}
+
+.osb-msg-toolbar.is-start {
+  justify-content: flex-start;
+  margin-left: -6px;
+}
+
+.osb-msg-user-wrap:hover .osb-msg-toolbar,
+.osb-msg-bot:hover .osb-msg-toolbar,
+.osb-msg-toolbar:focus-within {
+  opacity: 1;
+}
+
+.osb-msg-tool {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: var(--faint);
-  opacity: 0;
   cursor: pointer;
-  transition: opacity 0.12s ease;
+  transition:
+    color 0.12s ease,
+    background 0.12s ease;
 }
 
-.osb-msg-user:hover .osb-msg-more,
-.osb-msg-actions.is-open .osb-msg-more,
-.osb-msg-more:focus-visible {
-  opacity: 1;
-}
-
-.osb-msg-more:hover,
-.osb-msg-actions.is-open .osb-msg-more {
-  background: #2e2e2e;
+.osb-msg-tool:hover {
+  background: var(--hover);
   color: var(--text);
 }
 
+.osb-msg-tool:focus-visible {
+  outline: 2px solid #5a5a5a;
+  outline-offset: 0;
+  color: var(--text);
+}
+
+.osb-msg-tool[aria-disabled='true'] {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.osb-msg-tool[aria-disabled='true']:hover {
+  background: transparent;
+  color: var(--faint);
+}
+
+.osb-msg-tool.is-done {
+  color: var(--ok);
+}
+
 @media (hover: none) {
-  .osb-msg-more {
-    opacity: 0.7;
+  .osb-msg-toolbar {
+    opacity: 0.85;
+  }
+
+  .osb-msg-tool {
     width: 32px;
     height: 32px;
   }
 }
-
-.osb-msg-menu {
-  position: absolute;
-  top: calc(100% + 4px);
-  right: 0;
-  z-index: 20;
-  display: flex;
-  flex-direction: column;
-  width: min(280px, calc(100vw - 32px));
-  padding: 4px;
-  border: 1px solid #333;
-  border-radius: 10px;
-  background: #1b1b1b;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
-  white-space: normal;
-  animation: osb-menu-in 0.12s ease-out;
-}
-
-@keyframes osb-menu-in {
-  from {
-    opacity: 0;
-    transform: translateY(-4px);
-  }
-}
-
-.osb-msg-menu-item {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 8px 10px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text);
-  text-align: left;
-  cursor: pointer;
-}
-
-.osb-msg-menu-item .osb-ico {
-  margin-top: 2px;
-  color: var(--muted);
-}
-
-.osb-msg-menu-item:hover {
-  background: var(--hover);
-}
-
-.osb-msg-menu-text {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  font-size: 12.5px;
-}
-
-.osb-msg-menu-text small {
-  color: var(--faint);
-  font-size: 11.5px;
-  line-height: 1.35;
-}
-
 /* revert banner */
 
 .osb-revert-bar {

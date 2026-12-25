@@ -142,6 +142,12 @@ WebSockets work through Cloudflare Tunnel without extra settings. For a quick
 test, `cloudflared tunnel --url http://127.0.0.1:8080` gives a temporary
 `trycloudflare.com` origin; set `OSB_PUBLIC_URL` to it and restart.
 
+Sandbox VS Code (`/sandbox/<id>/code/`) goes through the same hostname; the
+manager forwards it to the container itself, so no extra tunnel route or
+published port is needed. If browsers often see 502 errors while the manager
+is healthy, the tunnel is losing its QUIC connections; run cloudflared with
+`--protocol http2`.
+
 ### Caddy (automatic Let's Encrypt)
 
 ```
@@ -162,7 +168,7 @@ example to `1h`).
    page:
 
    ```sh
-   npx --yes --package=https://github.com/dtvnpoc/osbplugin/releases/download/v0.2.108/thedtvn-osb-setup-0.2.108.tgz -- osb-setup --host https://osb.example.com --sync
+   npx --yes --package=https://github.com/dtvnpoc/osbplugin/releases/download/v0.2.109/thedtvn-osb-setup-0.2.109.tgz -- osb-setup --host https://osb.example.com --sync
    ```
 
    Keep `--sync` for settings, skills and logins on trusted
@@ -249,7 +255,7 @@ git clone https://github.com/dtvnpoc/osbmanager && cd osbmanager
 docker build -f deploy/Dockerfile -t osbmanager .
 ```
 
-osbplugin is fetched from GitHub at `v0.2.108` (`--build-arg OSBPLUGIN_REF=<branch or tag>`).
+osbplugin is fetched from GitHub at `v0.2.109` (`--build-arg OSBPLUGIN_REF=<branch or tag>`).
 To bundle a local checkout instead:
 
 ```sh

@@ -209,6 +209,60 @@ async fn browser_socket_requires_an_admin_token_frame() {
 }
 
 #[tokio::test]
+async fn vscode_needs_the_admin_and_a_cookie_for_that_sandbox() {
+    let harness = Harness::start().await;
+    let id = "2f1d1e0a-7c9b-4a43-a7f4-0e8b8c6d5a10";
+    let no_redirect = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    let open = no_redirect
+        .post(harness.url(&format!("/api/sandboxes/{id}/code")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(open.status(), 401);
+
+    for path in ["/", "/static/x.js"] {
+        let page = no_redirect
+            .get(harness.url(&format!("/sandbox/{id}/code{path}")))
+            .header("cookie", "osb_code=9999999999.00; vscode-tkn=guess")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(page.status(), 403, "{path}");
+    }
+    let bare = no_redirect
+        .get(harness.url(&format!("/sandbox/{id}/code")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bare.status(), 307);
+    assert_eq!(
+        bare.headers()["location"],
+        format!("/sandbox/{id}/code/").as_str()
+    );
+    let unknown = no_redirect
+        .get(harness.url("/sandbox/not-a-uuid/code/"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unknown.status(), 404);
+
+    // Admins get a cookie only for sandboxes that exist.
+    let admin = harness.login().await;
+    let missing = no_redirect
+        .post(harness.url(&format!("/api/sandboxes/{id}/code")))
+        .bearer_auth(&admin)
+        .send()
+        .await
+        .unwrap();
+    assert!(missing.headers().get("set-cookie").is_none());
+    assert_ne!(missing.status(), 200);
+}
+
+#[tokio::test]
 async fn status_feed_watch_tickets_and_filtered_events() {
     let harness = Harness::start().await;
     let admin = harness.login().await;
@@ -239,6 +293,19 @@ async fn status_feed_watch_tickets_and_filtered_events() {
     assert_eq!(status["client"], client.as_str());
     assert_eq!(status["sessions"][0]["state"], "busy");
     assert!(status["sessions"][0].get("secret").is_none());
+
+    // A catalog change (plugins, models, MCP loaded later) reaches viewers
+    // as a bare hint; anything else in the frame stays behind.
+    send(
+        &mut control,
+        json!({ "type": "catalog", "models": ["leak"] }),
+    )
+    .await;
+    let catalog = next_of(&mut browser, "catalog").await;
+    assert_eq!(
+        catalog,
+        json!({ "type": "catalog", "client": client.as_str() })
+    );
 
     // Watching a session sends the plugin a watch frame with a ticket.
     send(

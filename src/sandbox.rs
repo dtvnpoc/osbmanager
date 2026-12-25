@@ -38,6 +38,16 @@ pub(crate) fn shared_client(state: &AppState, id: &str) -> Result<bool> {
     )?)
 }
 
+/// Whether a client belongs to a sandbox.
+pub(crate) fn owns_client(state: &AppState, id: &str) -> Result<bool> {
+    let conn = state.db.lock()?;
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sandboxes WHERE client_id=?1)",
+        [id],
+        |r| r.get(0),
+    )?)
+}
+
 pub(crate) async fn publish_if_needed(state: &AppState) -> Result<()> {
     if stored_sandboxes(state)?
         .iter()

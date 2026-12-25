@@ -255,7 +255,7 @@ git clone https://github.com/dtvnpoc/osbmanager && cd osbmanager
 docker build -f deploy/Dockerfile -t osbmanager .
 ```
 
-osbplugin is fetched from GitHub at `v0.2.110` (`--build-arg OSBPLUGIN_REF=<branch or tag>`).
+osbplugin is fetched from GitHub at `v0.2.111` (`--build-arg OSBPLUGIN_REF=<branch or tag>`).
 To bundle a local checkout instead:
 
 ```sh

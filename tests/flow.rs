@@ -483,6 +483,39 @@ impl Harness {
 }
 
 #[tokio::test]
+async fn a_plugin_retires_a_client_with_its_own_token() {
+    let harness = Harness::start().await;
+    let admin = harness.login().await;
+    let token = harness.enroll(&admin).await;
+    let retire = |token: Option<&str>| {
+        let request = harness.http.post(harness.url("/api/client/retire"));
+        match token {
+            Some(token) => request.bearer_auth(token),
+            None => request,
+        }
+        .send()
+    };
+
+    // Neither a missing token nor the admin's session retires a client.
+    assert_eq!(retire(None).await.unwrap().status(), 401);
+    assert_eq!(retire(Some(&admin)).await.unwrap().status(), 401);
+
+    assert_eq!(retire(Some(&token)).await.unwrap().status(), 204);
+    let clients: Value = harness
+        .http
+        .get(harness.url("/api/clients"))
+        .bearer_auth(&admin)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(clients, json!([]));
+    assert_eq!(retire(Some(&token)).await.unwrap().status(), 401);
+}
+
+#[tokio::test]
 async fn websocket_negotiates_the_best_compression_stream() {
     let harness = Harness::start().await;
     let admin = harness.login().await;

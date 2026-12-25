@@ -43,6 +43,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/devices/deny", post(deny_device))
         .route("/api/clients", get(clients))
         .route("/api/clients/{id}", delete(revoke_client))
+        .route("/api/client/retire", post(retire_client))
         .merge(crate::sync::routes())
         .route("/api/clients/{id}/rpc", post(client_rpc))
         .route("/ws/client", get(client_socket))
@@ -363,6 +364,21 @@ async fn revoke_client(
 ) -> Result<StatusCode> {
     state.authorize_admin(&headers)?;
     state.revoke_client(&id)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// A plugin removes a client it no longer uses, with that client's own token.
+/// osbplugin 0.2.111 enrolls once per computer and retires the per-folder
+/// clients older versions created. Sandbox clients are managed by their sandbox.
+async fn retire_client(State(state): State<AppState>, headers: HeaderMap) -> Result<StatusCode> {
+    let (client_id, _) = state.client_for(&headers)?;
+    if crate::sandbox::owns_client(&state, &client_id)? {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "Sandbox clients are removed with their sandbox",
+        ));
+    }
+    state.revoke_client(&client_id)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

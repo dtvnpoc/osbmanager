@@ -44,6 +44,14 @@ reverse proxy.
 Device codes expire after 10 minutes. Polling faster than `interval` returns
 `slow_down`.
 
+osbplugin 0.2.111 and later enroll once per computer: every OpenCode location
+and every OpenCode process sharing one data folder (`~/.local/share/opencode`)
+uses the same client, and only one of those processes holds the control
+socket at a time. The reported `location` is the home folder (or
+`OSB_WORKSPACE` in a sandbox). Older plugins enrolled each folder separately;
+on upgrade the plugin keeps one of those clients and retires the others with
+`POST /api/client/retire`.
+
 ## HTTP API
 
 JSON bodies. Errors are `{ "error": "description" }`. Identifiers are UUIDs.
@@ -82,6 +90,7 @@ Token errors: `authorization_pending`, `slow_down`, `access_denied`,
 | DELETE | `/api/clients/{id}`      |                      | 204, revokes the token and closes the socket                     |
 | POST   | `/api/clients/{id}/sync` |                      | 204, resends the current settings                                |
 | POST   | `/api/clients/{id}/rpc`  | `{ method, params }` | `{ result }`                                                     |
+| POST   | `/api/client/retire`     |                      | 204; client token, not admin. Removes that client (not sandboxes) |
 
 ### Remote control RPC
 

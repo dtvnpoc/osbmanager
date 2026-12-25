@@ -24,7 +24,9 @@ import {
 /* ---------- Connect guide ---------- */
 
 /** osbplugin release whose installer the Connect page offers; matches OSBPLUGIN_REF in deploy/Dockerfile. */
-const SETUP_VERSION = '0.2.110'
+// npm dist-tag for the newest published installer. Pin a version again once the
+// npm workflow can publish (it needs a Trusted Publisher on npmjs.com).
+const SETUP_VERSION = 'latest'
 
 function isLocalUrl(url: string) {
   return /^https?:\/\/(localhost|127\.|\[::1\]|0\.0\.0\.0)/i.test(url)

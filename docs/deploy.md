@@ -168,7 +168,7 @@ example to `1h`).
    page:
 
    ```sh
-   npx --yes @thedtvn/osb-setup@0.2.110 --host https://osb.example.com --sync
+   npx --yes @thedtvn/osb-setup@latest --host https://osb.example.com --sync
    ```
 
    Keep `--sync` for settings, skills and logins on trusted

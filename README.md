@@ -89,7 +89,7 @@ from source on the host gives workers `OSB_PUBLIC_URL` as the manager address.
 ## Connect an OpenCode client
 
 ```sh
-npx --yes @thedtvn/osb-setup@0.2.110 --host https://manager.example.com --sync
+npx --yes @thedtvn/osb-setup@latest --host https://manager.example.com --sync
 ```
 
 `--sync` enables files, skills and login transfer; add `--no-sync-auth` to

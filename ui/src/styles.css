@@ -513,53 +513,56 @@ button {
 .osb-mcp-btn:hover {
   background: var(--hover);
 }
-.osb-mcp-popover {
-  position: absolute;
-  top: 36px;
-  right: 0;
-  width: 320px;
-  background: var(--card);
-  border: 1px solid var(--card-border);
-  border-radius: 8px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
-  z-index: 100;
-  padding: 12px;
+/* MCP servers: the shared popup (dropdown on desktop, bottom sheet on phones) */
+@media (min-width: 769px) {
+  .osb-pop.osb-mcp-pop {
+    width: min(340px, calc(100vw - 24px));
+    max-height: min(440px, 70dvh);
+  }
 }
-.osb-mcp-list {
-  list-style: none;
-  margin: 8px 0;
-  padding: 0;
-  max-height: 240px;
-  overflow-y: auto;
+.osb-mcp-pop .osb-opts {
+  flex: 1;
+  min-height: 0;
 }
-.osb-mcp-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 0;
-  border-bottom: 1px solid var(--line);
+.osb-mcp-row {
+  cursor: default;
+}
+.osb-mcp-row:hover {
+  background: #232323;
 }
 .osb-mcp-info {
-  flex: 1;
-  min-width: 0;
   display: flex;
+  flex: 1;
   flex-direction: column;
+  min-width: 0;
+  line-height: 1.3;
 }
-.osb-mcp-name {
-  font-weight: 500;
-  color: var(--text);
+.osb-mcp-pop .osb-mcp-name {
   overflow: hidden;
+  color: var(--text);
+  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.osb-mcp-err {
+.osb-mcp-status {
+  overflow: hidden;
+  color: var(--faint);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.osb-mcp-status.is-error {
   color: var(--bad);
-  font-size: 11px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .osb-mcp-note {
-  margin: 8px 0 0 0;
-  font-size: 11px;
+  flex: none;
+  margin: 0;
+  padding: 6px 12px 10px;
+  border-top: 1px solid #262626;
   color: var(--faint);
+  font-size: 11px;
 }
 
 .osb-inbox-panel {

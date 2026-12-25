@@ -260,6 +260,64 @@
   font-size: inherit;
 }
 
+/* syntax highlighting (highlight.js classes), tuned to the dark palette */
+.osb-md .hljs {
+  color: #d4d4d4;
+}
+
+.osb-md :where(.hljs-comment, .hljs-quote, .hljs-meta) {
+  color: #7a7f87;
+  font-style: italic;
+}
+
+.osb-md :where(.hljs-keyword, .hljs-selector-tag, .hljs-doctag, .hljs-section, .hljs-name) {
+  color: #c792ea;
+}
+
+.osb-md :where(.hljs-string, .hljs-regexp, .hljs-addition, .hljs-template-tag, .hljs-char.escape_) {
+  color: #a5d6a7;
+}
+
+.osb-md :where(.hljs-number, .hljs-literal, .hljs-symbol, .hljs-bullet, .hljs-variable.constant_) {
+  color: #f6b26b;
+}
+
+.osb-md :where(.hljs-title, .hljs-title.function_, .hljs-function .hljs-title) {
+  color: #82aaff;
+}
+
+.osb-md :where(.hljs-title.class_, .hljs-type, .hljs-built_in, .hljs-selector-class) {
+  color: #ffcb6b;
+}
+
+.osb-md :where(.hljs-attr, .hljs-attribute, .hljs-property, .hljs-selector-id, .hljs-variable, .hljs-template-variable) {
+  color: #89ddff;
+}
+
+.osb-md :where(.hljs-params, .hljs-subst, .hljs-punctuation, .hljs-operator) {
+  color: #c8c8c8;
+}
+
+.osb-md .hljs-deletion {
+  color: var(--bad);
+}
+
+.osb-md .hljs-addition {
+  color: var(--ok);
+}
+
+.osb-md .hljs-emphasis {
+  font-style: italic;
+}
+
+.osb-md .hljs-strong {
+  font-weight: 600;
+}
+
+.osb-md.is-muted .hljs {
+  opacity: 0.85;
+}
+
 .osb-md-copy {
   position: absolute;
   top: 5px;

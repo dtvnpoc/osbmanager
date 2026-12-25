@@ -76,6 +76,21 @@ export function isFreeModel(model: { id: string; name?: string }) {
   return /free/i.test(model.id) || /free/i.test(model.name ?? '')
 }
 
+/**
+ * Models grouped by provider: providers in the order they first appear, each
+ * provider's models together in their original order. The catalog can
+ * interleave providers, which would otherwise split one provider into chunks.
+ */
+export function groupByProvider<T extends { providerID: string }>(models: T[]): T[] {
+  const groups = new Map<string, T[]>()
+  for (const model of models) {
+    const group = groups.get(model.providerID)
+    if (group) group.push(model)
+    else groups.set(model.providerID, [model])
+  }
+  return [...groups.values()].flat()
+}
+
 export function findModel(catalog: Catalog | null, ref: ModelRef | null | undefined) {
   if (!catalog || !ref) return undefined
   return catalog.models.find(

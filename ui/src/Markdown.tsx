@@ -125,9 +125,31 @@ function InlineToken({ token }: { token: Token }): ReactNode {
 
 /* ---------- code block ---------- */
 
+// The highlighter (highlight.js grammars) loads on the first code block with a language.
+type Highlighter = typeof import('./highlight')
+let highlighter: Highlighter | null = null
+let loadingHighlighter: Promise<Highlighter> | null = null
+
+function useHighlighter(enabled: boolean): Highlighter | null {
+  const [loaded, setLoaded] = useState(highlighter)
+  useEffect(() => {
+    if (!enabled || loaded) return
+    let live = true
+    loadingHighlighter ??= import('./highlight').then((mod) => (highlighter = mod))
+    loadingHighlighter.then((mod) => live && setLoaded(mod)).catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [enabled, loaded])
+  return loaded
+}
+
 function CodeBlock({ code, lang, caret }: { code: string; lang?: string; caret: Caret }) {
   const [copied, setCopied] = useState(false)
   const timer = useRef<number | undefined>(undefined)
+  const language = lang?.trim().split(/\s+/)[0] || undefined
+  const hl = useHighlighter(!!language)
+  const highlighted = useMemo(() => hl?.highlightCode(code, language) ?? null, [hl, code, language])
 
   useEffect(() => () => window.clearTimeout(timer.current), [])
 
@@ -142,13 +164,11 @@ function CodeBlock({ code, lang, caret }: { code: string; lang?: string; caret: 
     }
   }
 
-  const language = lang?.trim().split(/\s+/)[0] || undefined
-
   return (
     <div className="osb-md-pre">
       <pre className="osb-codeblock" data-lang={language}>
-        <code>
-          {code}
+        <code className={highlighted ? 'hljs' : undefined}>
+          {highlighted ?? code}
           {caret}
         </code>
       </pre>

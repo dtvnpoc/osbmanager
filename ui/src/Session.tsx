@@ -37,6 +37,7 @@ import {
   formatCost,
   formatTokens,
   findModel,
+  groupByProvider,
   displayModelName,
   isFreeModel,
   projectFor,
@@ -63,6 +64,7 @@ import {
   ICON,
   ICON_SMALL,
   Picker,
+  Popup,
   Spinner,
   StatusDot,
   type PickItem,
@@ -332,6 +334,19 @@ export function SessionPage(
   }
   const [mcpServers, setMcpServers] = useState<any[]>([])
   const [mcpOpen, setMcpOpen] = useState(false)
+  const [mcpBusy, setMcpBusy] = useState<string | null>(null)
+  const closeMcp = useCallback(() => setMcpOpen(false), [])
+  const toggleMcp = async (name: string, connected: boolean) => {
+    setMcpBusy(name)
+    try {
+      if (connected) await props.onMcpDisconnect?.(name)
+      else await props.onMcpConnect?.(name)
+      const next = await props.onMcpList?.()
+      if (next) setMcpServers(next)
+    } finally {
+      setMcpBusy(null)
+    }
+  }
   const clientVersion = client?.plugin_version
   const supportsNew = atLeast(clientVersion, '0.2.8')
   const supportsActivity = atLeast(clientVersion, '0.2.100')
@@ -873,7 +888,9 @@ export function SessionPage(
     },
   }))
 
-  const modelItems: PickItem[] = (catalog?.models ?? []).map((model) => ({
+  // One section per provider, in the order providers first appear, so a provider's
+  // models are never split across several headers.
+  const modelItems: PickItem[] = groupByProvider(catalog?.models ?? []).map((model) => ({
     id: `${model.providerID}/${model.id}`,
     label: `${model.name} ${model.providerID} ${model.id}`,
     title: displayModelName(model.name),
@@ -1211,53 +1228,46 @@ export function SessionPage(
                 <span className="osb-mcp-btn-label">MCP</span>
               </button>
               {mcpOpen ? (
-                <div className="osb-popover osb-mcp-popover">
-                  <div className="osb-pop-head">
-                    <span>MCP servers (project)</span>
-                    <button type="button" className="osb-pop-close" onClick={() => setMcpOpen(false)}>
-                      <LuX {...ICON_SMALL} />
-                    </button>
-                  </div>
-                  <div className="osb-pop-body">
-                    {mcpServers.length === 0 ? (
-                      <p className="osb-muted">No MCP servers found.</p>
-                    ) : (
-                      <ul className="osb-mcp-list">
-                        {mcpServers.map((server) => {
-                          const connected = /connected|ready|running|ok/i.test(server.status)
-                          return (
-                            <li key={server.name} className="osb-mcp-item">
-                              <StatusDot on={connected} />
-                              <div className="osb-mcp-info">
-                                <span className="osb-mcp-name">{server.title || server.name}</span>
-                                <span className="osb-muted">{server.status}</span>
-                                {server.error && <span className="osb-mcp-err">{server.error}</span>}
-                              </div>
+                <Popup
+                  placement="dropdown"
+                  title="MCP servers (project)"
+                  className="osb-mcp-pop"
+                  onClose={closeMcp}
+                >
+                  {mcpServers.length === 0 ? (
+                    <div className="osb-opt-empty">No MCP servers found.</div>
+                  ) : (
+                    <div className="osb-opts" role="list">
+                      {mcpServers.map((server) => {
+                        const connected = /connected|ready|running|ok/i.test(server.status)
+                        const busy = mcpBusy === server.name
+                        return (
+                          <div key={server.name} role="listitem" className="osb-opt osb-mcp-row">
+                            <StatusDot on={connected} />
+                            <span className="osb-mcp-info">
+                              <span className="osb-mcp-name">{server.title || server.name}</span>
+                              <span className={'osb-mcp-status' + (server.error ? ' is-error' : '')}>
+                                {server.error || server.status}
+                              </span>
+                            </span>
+                            <span className="osb-opt-right">
                               <Btn
                                 size="xs"
                                 variant={connected ? 'outline' : 'primary'}
-                                onClick={async () => {
-                                  if (connected && props.onMcpDisconnect) {
-                                    await props.onMcpDisconnect(server.name)
-                                  } else if (!connected && props.onMcpConnect) {
-                                    await props.onMcpConnect(server.name)
-                                  }
-                                  if (props.onMcpList) {
-                                    const next = await props.onMcpList()
-                                    setMcpServers(next)
-                                  }
-                                }}
+                                loading={busy}
+                                disabled={mcpBusy !== null}
+                                onClick={() => void toggleMcp(server.name, connected)}
                               >
                                 {connected ? 'Disable' : 'Enable'}
                               </Btn>
-                            </li>
-                          )
-                        })}
-                      </ul>
-                    )}
-                    <p className="osb-mcp-note">Applies to this session's project until OpenCode restarts.</p>
-                  </div>
-                </div>
+                            </span>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+                  <p className="osb-mcp-note">Applies to this session's project until OpenCode restarts.</p>
+                </Popup>
               ) : null}
             </div>
           ) : null}

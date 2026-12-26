@@ -143,21 +143,31 @@ export function Notice({
   tone,
   title,
   fade,
+  onClose,
   children,
 }: {
   tone: 'error' | 'success' | 'warning' | 'info'
   title?: string
   /** Fades out on its own. Only for passing confirmations such as "Prompt sent". */
   fade?: boolean
+  /** Shows a close button. */
+  onClose?: () => void
   children: ReactNode
 }) {
   return (
     <div
-      className={'osb-notice osb-notice-' + tone + (fade ? ' osb-notice-fade' : '')}
+      className={
+        'osb-notice osb-notice-' + tone + (fade ? ' osb-notice-fade' : '') + (onClose ? ' has-close' : '')
+      }
       role={tone === 'error' ? 'alert' : 'status'}
     >
       {title ? <strong>{title}</strong> : null}
       <span>{children}</span>
+      {onClose ? (
+        <button type="button" className="osb-notice-close" aria-label="Dismiss" title="Dismiss" onClick={onClose}>
+          <LuX size={14} aria-hidden />
+        </button>
+      ) : null}
     </div>
   )
 }

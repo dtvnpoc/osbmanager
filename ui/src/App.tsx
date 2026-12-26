@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { atLeast } from './format'
-import { errorMessage, HttpError, request, type Method } from './api'
+import { errorMessage, HttpError, isConnectionError, request, type Method } from './api'
 import { longRpc } from './rpc'
 import { backgroundFromOutput, isShellTool } from './backgroundShell'
 import { live, type LiveEvent, type StatusEntry } from './live'
@@ -172,6 +172,18 @@ export default function App() {
   const liveCapableRef = useRef(liveCapable)
   liveCapableRef.current = liveCapable
   const clientStatus = liveSnap.status.get(selectedClient)
+  // "Client offline" and similar connection errors go away on their own once
+  // the client is back (or the live connection is up again).
+  const wasUp = useRef({ online: selectedOnline, live: liveUp })
+  useEffect(() => {
+    const before = wasUp.current
+    wasUp.current = { online: selectedOnline, live: liveUp }
+    // Only a reconnect clears it: the client coming back online, or the
+    // manager's live connection coming back.
+    if ((selectedOnline && !before.online) || (liveUp && !before.live)) {
+      setError((current) => (isConnectionError(current) ? '' : current))
+    }
+  }, [selectedOnline, liveUp])
   const directory = projects.find((p) => p.id === navigation.projectId)?.directory
   const searchKey = JSON.stringify({
     ...(sessionQuery.trim() ? { query: sessionQuery.trim() } : {}),
@@ -1181,6 +1193,7 @@ export default function App() {
         busy={busy}
         error={error}
         notice={notice}
+        onDismissError={() => setError('')}
         approvalCode={approvalCode}
         onLogout={() =>
           void perform(async () => {

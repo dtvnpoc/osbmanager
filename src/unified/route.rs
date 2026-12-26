@@ -689,7 +689,12 @@ async fn dispatch(state: AppState, device: Device, request: Incoming, body: Body
                 .collect();
             match owner(&state, &all, &others, &id, "session").await {
                 Ok(other) => forward(&state, &other, &request, Body::from(again)).await,
-                Err(_) => response,
+                Err(_) => {
+                    // Not elsewhere either: the 404 was about something in the
+                    // session (a sub-route, a message), not the session.
+                    state.unified.learn(&id, &computer.id);
+                    response
+                }
             }
         }
         Err(response) => response,
@@ -931,6 +936,23 @@ async fn owner(
         Some(computer) => {
             state.unified.learn(id, &computer.id);
             Ok(computer)
+        }
+        // It may be on a computer that is away: say so rather than "not found",
+        // so apps keep it and try again later.
+        None if all.iter().any(|(_, online)| !online) => {
+            let away: Vec<&str> = all
+                .iter()
+                .filter(|(_, online)| !online)
+                .map(|(c, _)| c.seg.as_str())
+                .collect();
+            Err(error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "ServiceUnavailableError",
+                format!(
+                    "Not found on the computers online; offline: {}",
+                    away.join(", ")
+                ),
+            ))
         }
         None if kind == "session" => Err(session_not_found(id)),
         None => Err(not_found()),
@@ -1667,10 +1689,16 @@ fn events(state: AppState, device: Device, query: Vec<(String, String)>) -> Resp
         let mut heartbeat = tokio::time::interval(Duration::from_secs(15));
         heartbeat.tick().await;
         let mut scan = tokio::time::interval(Duration::from_secs(5));
+        // A computer joining or dropping after the start ends the stream: apps
+        // reconnect and, on `server.connected`, load sessions and state again,
+        // so nothing missed while a computer was away stays stale.
+        let (changed_tx, mut changed) = mpsc::channel::<()>(1);
+        let mut first_scan = true;
         loop {
             tokio::select! {
                 _ = revoked.changed() => break,
                 _ = tx.closed() => break,
+                _ = changed.recv() => break,
                 _ = heartbeat.tick() => {
                     if tx.send(Bytes::from_static(b": heartbeat\n\n")).await.is_err() { break; }
                 }
@@ -1680,10 +1708,12 @@ fn events(state: AppState, device: Device, query: Vec<(String, String)>) -> Resp
                     running.retain(|_, task| !task.is_finished());
                     for (computer, online) in all {
                         if online && !running.contains_key(&computer.id) {
-                            let task = tokio::spawn(follow(state.clone(), computer.clone(), types.clone(), tx.clone()));
+                            let watch = Watch { late: !first_scan, changed: changed_tx.clone() };
+                            let task = tokio::spawn(follow(state.clone(), computer.clone(), types.clone(), tx.clone(), watch));
                             running.insert(computer.id, task);
                         }
                     }
+                    first_scan = false;
                 }
             }
         }
@@ -1705,17 +1735,40 @@ fn events(state: AppState, device: Device, query: Vec<(String, String)>) -> Resp
         .unwrap_or_else(|_| not_found())
 }
 
+/// How a computer's part of the merged stream reports joining or dropping.
+struct Watch {
+    /// Started after the merged stream did: its joining is news to apps.
+    late: bool,
+    changed: mpsc::Sender<()>,
+}
+
 /// One computer's event stream into the merged one, until it ends.
 async fn follow(
     state: AppState,
     computer: Computer,
     types: Vec<(String, String)>,
     tx: mpsc::Sender<Bytes>,
+    watch: Watch,
 ) {
+    // Only a computer that was actually streaming counts as dropped, so one
+    // whose stream never starts does not end the merged stream over and over.
+    if follow_events(&state, &computer, &types, &tx, &watch).await {
+        let _ = watch.changed.try_send(());
+    }
+}
+
+/// Copies one computer's events; true when it was connected and then dropped.
+async fn follow_events(
+    state: &AppState,
+    computer: &Computer,
+    types: &[(String, String)],
+    tx: &mpsc::Sender<Bytes>,
+    watch: &Watch,
+) -> bool {
     let path = if types.is_empty() {
         "/api/event".to_owned()
     } else {
-        format!("/api/event?{}", query_string(&types))
+        format!("/api/event?{}", query_string(types))
     };
     let request = TunnelRequest {
         method: Method::GET,
@@ -1723,38 +1776,51 @@ async fn follow(
         headers: vec![("accept".into(), "text/event-stream".into())],
         body: None,
     };
-    let Ok(response) = tunnel::request(&state, &computer.id, request).await else {
-        return;
+    let Ok(response) = tunnel::request(state, &computer.id, request).await else {
+        return false;
     };
     if response.status != StatusCode::OK {
-        return;
+        return false;
     }
     let mut buffer: Vec<u8> = Vec::new();
     let mut body = response.body.into_data_stream();
+    let mut connected = false;
     while let Some(Ok(chunk)) = body.next().await {
         buffer.extend_from_slice(&chunk);
         while let Some(end) = find_frame_end(&buffer) {
             let frame: Vec<u8> = buffer.drain(..end + 2).collect();
+            let mut joined = false;
             let out = rewrite_frame(&frame[..end], &mut |mut event: Value| {
                 if event["type"] == "server.connected" {
+                    joined = true;
                     return None;
                 }
-                learn_owners(&state, &computer.id, &event["data"]);
+                learn_owners(state, &computer.id, &event["data"]);
                 rewrite::to_virtual(&computer.rewrite(), &mut event);
                 Some(event)
             });
+            if joined && !connected {
+                connected = true;
+                if watch.late {
+                    // Back (or new) after apps loaded their state: end the
+                    // merged stream so they load it again, this computer included.
+                    let _ = watch.changed.try_send(());
+                    return false;
+                }
+            }
             // Comments (heartbeats) from computers are dropped; we send our own.
             if out.is_empty() || out.starts_with(b":") {
                 continue;
             }
             if tx.send(Bytes::from(out)).await.is_err() {
-                return;
+                return false;
             }
         }
         if buffer.len() > MAX_JSON {
-            return;
+            return connected;
         }
     }
+    connected
 }
 
 #[cfg(test)]

@@ -299,6 +299,8 @@ export type ManagerViewProps = {
   busy: boolean
   error: string
   notice: string
+  /** Closes the error notice. */
+  onDismissError?: () => void
   approvalCode: string
   publicUrl: string
   onLogout: () => void

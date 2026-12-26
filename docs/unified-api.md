@@ -153,9 +153,18 @@ Details:
 - `/api/event`: our own first frame
   `{"id":"evt_…","type":"server.connected","data":{"stream":<uuid>}}`; the
   computers' `server.connected` frames are dropped; heartbeat every 15 s;
-  computers coming online join within 5 s; a computer's stream that ends is
-  retried with backoff. Owners of sessions and terminals are learned from
-  events. The stream ends when the device is revoked.
+  computers online at the start join within 5 s. Owners of sessions and
+  terminals are learned from events. The stream ends when the device is
+  revoked, and also when a computer drops out (its stream was connected and
+  ended) or joins later (comes back or is new): apps reconnect as they do
+  after any lost stream and, on the new `server.connected`, load sessions,
+  active state and projects again, so nothing from the gap stays stale.
+- A computer going away mid-request: answers still waiting get 503
+  `ServiceUnavailableError` at once (also held ones such as the browser
+  attach); a response or event stream in progress is cut off; WebSockets
+  close with 1011. While it is away, its sessions answer 503 (`<seg> is
+  offline`) instead of "not found", as does an id that no online computer
+  has while some computer is offline; merged lists show the others.
 - `/api/info` (local): `{version:"2.6.7", pid:0, hostname:"OSB Manager",
   urls:[public_url], paths:{tmp:"/.osb-tmp"}, capabilities:{persistentPty}}`;
   `persistentPty` is true when every computer taking part reports it (read
@@ -313,5 +322,5 @@ The plugin enforces, regardless of what the manager asks:
    computers, opens one, sends a prompt and sees it stream.
 2. Structure: PTY and persistent PTY WebSockets, uploads, fs browse of
    virtual folders, permissions/forms, cursors, voice, error mapping.
-3. Detail: offline computers mid-stream, reconnect resync, caching,
-   rate limits, mobile app check, performance.
+3. Detail: offline computers mid-stream and reconnect resync (done),
+   caching, rate limits, mobile app check, performance.

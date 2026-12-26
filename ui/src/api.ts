@@ -49,3 +49,10 @@ export async function request<T>(
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Request failed'
 }
+
+/** Errors that only mean "the client (or the manager link) is away right now". */
+export function isConnectionError(message: string): boolean {
+  return /client (offline|disconnected)|is offline|tunnel (unavailable|closed)|did not answer|timed out|failed to fetch|networkerror|load failed|live connection/i.test(
+    message,
+  )
+}

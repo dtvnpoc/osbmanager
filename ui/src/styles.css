@@ -239,6 +239,36 @@ button {
   font-weight: 600;
 }
 
+.osb-notice.has-close {
+  position: relative;
+  padding-right: 34px;
+}
+
+.osb-notice-close {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin-top: -12px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.75;
+  cursor: pointer;
+}
+
+.osb-notice-close:hover,
+.osb-notice-close:focus-visible {
+  background: rgba(255, 255, 255, 0.08);
+  opacity: 1;
+}
+
 .osb-notice-error {
   border-color: #5a2a2a;
   background: #231414;

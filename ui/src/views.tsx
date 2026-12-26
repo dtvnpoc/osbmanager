@@ -784,7 +784,11 @@ export function ManagerView(props: ManagerViewProps) {
         <main className="osb-main">
           {error || notice ? (
             <div className="osb-notices">
-              {error ? <Notice tone="error">{error}</Notice> : null}
+              {error ? (
+                <Notice tone="error" onClose={props.onDismissError}>
+                  {error}
+                </Notice>
+              ) : null}
               {notice ? (
                 <Notice key={notice} tone="success" fade>
                   {notice}

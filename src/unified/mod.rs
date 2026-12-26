@@ -31,9 +31,80 @@ const MAX_OWNERS: usize = 50_000;
 pub struct Unified {
     owners: Arc<Mutex<HashMap<String, String>>>,
     tmp: Arc<Mutex<HashMap<String, String>>>,
+    /// Socket tickets a computer issued to a device through us (single use).
+    tickets: Arc<Mutex<HashMap<String, Ticket>>>,
+    /// Whether a computer runs persistent terminals (its `/api/info`).
+    persistent_pty: Arc<Mutex<HashMap<String, bool>>>,
+}
+
+const MAX_TICKETS: usize = 10_000;
+/// OpenCode's own ticket lifetime (`core/src/pty/ticket.ts`).
+const TICKET_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A PTY / client-MCP connect ticket the manager passed to a device. Apps
+/// open those sockets with only `?ticket=` (browsers can't set headers), so
+/// the ticket stands in for the device's credentials, once, for that target.
+#[derive(Clone)]
+pub(crate) struct Ticket {
+    pub client: String,
+    /// `pty:<id>`, `persistent-pty:<id>` or `mcp:<name>`.
+    pub scope: String,
+    pub device: crate::apps::Device,
+    expires: std::time::Instant,
 }
 
 impl Unified {
+    pub(crate) fn remember_ticket(
+        &self,
+        ticket: &str,
+        client: &str,
+        scope: String,
+        device: crate::apps::Device,
+    ) {
+        if ticket.is_empty() || ticket.len() > 200 {
+            return;
+        }
+        if let Ok(mut tickets) = self.tickets.lock() {
+            let now = std::time::Instant::now();
+            tickets.retain(|_, t| t.expires > now);
+            if tickets.len() >= MAX_TICKETS {
+                return;
+            }
+            tickets.insert(
+                ticket.to_owned(),
+                Ticket {
+                    client: client.to_owned(),
+                    scope,
+                    device,
+                    expires: now + TICKET_TTL,
+                },
+            );
+        }
+    }
+
+    /// Takes a ticket for `scope` (single use). `None` when unknown, expired,
+    /// for another target, or its device was revoked since.
+    pub(crate) fn take_ticket(&self, ticket: &str, scope: &str) -> Option<Ticket> {
+        let mut tickets = self.tickets.lock().ok()?;
+        let found = tickets.get(ticket)?;
+        if found.scope != scope {
+            return None;
+        }
+        let found = tickets.remove(ticket)?;
+        let revoked = *found.device.revoked.borrow() || found.device.revoked.has_changed().is_err();
+        (found.expires > std::time::Instant::now() && !revoked).then_some(found)
+    }
+
+    pub(crate) fn persistent_pty(&self, client: &str) -> Option<bool> {
+        self.persistent_pty.lock().ok()?.get(client).copied()
+    }
+
+    pub(crate) fn set_persistent_pty(&self, client: &str, available: bool) {
+        if let Ok(mut map) = self.persistent_pty.lock() {
+            map.insert(client.to_owned(), available);
+        }
+    }
+
     pub(crate) fn owner(&self, id: &str) -> Option<String> {
         self.owners.lock().ok()?.get(id).cloned()
     }

@@ -186,7 +186,8 @@ example to `1h`).
    or create a password login and add `OSB_PUBLIC_URL` as a server with user
    `opencode`. The app then sees every computer with osbplugin 0.2.112 or
    later as folders under `/<computer>/…` and projects as
-   `<computer>-<project>`. Revoke a device there to sign it out. Behind
+   `<computer>-<project>`. Terminals and client MCP in the apps need
+   osbplugin 0.2.113 on that computer. Revoke a device there to sign it out. Behind
    Cloudflare, set `OSB_TRUST_CF_IP=1` so failed sign-ins are limited per
    visitor instead of only globally. See [Unified API](unified-api.md).
 
@@ -263,7 +264,7 @@ git clone https://github.com/dtvnpoc/osbmanager && cd osbmanager
 docker build -f deploy/Dockerfile -t osbmanager .
 ```
 
-osbplugin is fetched from GitHub at `v0.2.112` (`--build-arg OSBPLUGIN_REF=<branch or tag>`).
+osbplugin is fetched from GitHub at `v0.2.113` (`--build-arg OSBPLUGIN_REF=<branch or tag>`).
 To bundle a local checkout instead:
 
 ```sh

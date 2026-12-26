@@ -8,18 +8,23 @@ use super::{
 };
 use crate::{
     apps::{self, Device},
-    tunnel::{self, TunnelRequest, TunnelResponse},
+    tunnel::{
+        self, SocketAnswer, SocketRequest, TunnelRequest, TunnelResponse, TunnelSocket, WsFrame,
+    },
     AppState,
 };
 use axum::{
     body::{Body, Bytes},
-    extract::{ConnectInfo, Request, State},
+    extract::{
+        ws::{CloseFrame, Message as WsMessage, WebSocket, WebSocketUpgrade},
+        ConnectInfo, FromRequestParts, Request, State,
+    },
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     Extension, Json,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use futures_util::{future::join_all, stream, StreamExt};
+use futures_util::{future::join_all, stream, SinkExt, StreamExt};
 use serde_json::{json, Map, Value};
 use std::{convert::Infallible, net::SocketAddr, time::Duration};
 use tokio::sync::{mpsc, watch};
@@ -148,6 +153,7 @@ fn query_get<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
 
 #[derive(Clone)]
 struct Incoming {
+    device: Device,
     method: Method,
     /// Decoded path segments after `/api`.
     segments: Vec<String>,
@@ -184,9 +190,10 @@ pub(super) async fn handle(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     request: Request,
 ) -> Response {
-    let (parts, body) = request.into_parts();
-    let path = parts.uri.path();
-    let query = parts.uri.query();
+    let (mut parts, body) = request.into_parts();
+    let path = parts.uri.path().to_owned();
+    let query = parts.uri.query().map(str::to_owned);
+    let query = query.as_deref();
     // Unknown paths under OSB's own namespaces stay OSB's plain 404, so a
     // typo in the manager UI never turns into an app sign-in prompt.
     let first = path.trim_start_matches('/').split('/').nth(1).unwrap_or("");
@@ -194,34 +201,264 @@ pub(super) async fn handle(
         return StatusCode::NOT_FOUND.into_response();
     }
     if let Some(rejected) = apps::reject_cross_site(&state, &parts.headers) {
-        if !is_artifact_view(path) {
+        if !is_artifact_view(&path) {
             return rejected;
         }
     }
-    let peer = peer.map(|Extension(ConnectInfo(addr))| addr);
-    let device = match apps::authenticate(&state, &parts.headers, query, peer) {
-        Ok(device) => device,
-        Err(response) => return response,
-    };
     let raw_path = path.strip_prefix("/api").unwrap_or_default().to_owned();
-    let Some(segments) = decode_segments(&raw_path) else {
+    let segments = decode_segments(&raw_path);
+    let pairs: Vec<(String, String)> = query_pairs(query)
+        .into_iter()
+        .filter(|(k, _)| k != "auth_token")
+        .collect();
+
+    // WebSockets (terminals, client MCP). Apps open them with a ticket from
+    // the matching `connect-token` call and no credentials, as with OpenCode.
+    let wants_socket = parts.method == Method::GET
+        && parts
+            .headers
+            .get(header::UPGRADE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
+    let scope = segments
+        .as_deref()
+        .filter(|_| wants_socket)
+        .and_then(|s| socket_scope(s, &pairs));
+    let ticket = scope.as_deref().and_then(|scope| {
+        let ticket = query_get(&pairs, "ticket")?;
+        state.unified.take_ticket(ticket, scope)
+    });
+    let (device, ticket_client) = match ticket {
+        Some(ticket) => (ticket.device, Some(ticket.client)),
+        None => {
+            let peer = peer.map(|Extension(ConnectInfo(addr))| addr);
+            match apps::authenticate(&state, &parts.headers, query, peer) {
+                Ok(device) => (device, None),
+                Err(response) => return response,
+            }
+        }
+    };
+    let Some(segments) = segments else {
         return not_found();
     };
     if blocked(&segments) {
         return not_found();
     }
+    let upgrade = if wants_socket {
+        if scope.is_none() {
+            return not_found();
+        }
+        match WebSocketUpgrade::from_request_parts(&mut parts, &state).await {
+            Ok(upgrade) => Some(upgrade),
+            Err(rejection) => return rejection.into_response(),
+        }
+    } else {
+        None
+    };
     let incoming = Incoming {
+        device: device.clone(),
         method: parts.method,
         segments,
         raw_path,
-        query: query_pairs(query)
-            .into_iter()
-            .filter(|(k, _)| k != "auth_token")
-            .collect(),
+        query: pairs,
         headers: parts.headers,
     };
+    if let Some(upgrade) = upgrade {
+        return socket(state, device, incoming, ticket_client, upgrade).await;
+    }
     let revoked = device.revoked.clone();
     end_on_revoke(dispatch(state, device, incoming, body).await, revoked)
+}
+
+/// The WebSocket routes apps may open, as the ticket scope they need:
+/// `pty:<id>`, `persistent-pty:<id>` or `mcp:<name>`.
+fn socket_scope(segments: &[String], query: &[(String, String)]) -> Option<String> {
+    let s: Vec<&str> = segments.iter().map(String::as_str).collect();
+    match s.as_slice() {
+        ["pty", id, "connect"] if id.starts_with("pty") => Some(format!("pty:{id}")),
+        ["experimental", "persistent-pty", id, "connect"] if id.starts_with("pty") => {
+            Some(format!("persistent-pty:{id}"))
+        }
+        ["experimental", "client-mcp"] => Some(format!(
+            "mcp:{}",
+            query_get(query, "name").unwrap_or_default()
+        )),
+        _ => None,
+    }
+}
+
+/// `POST` routes that mint a socket ticket, as the scope it is for.
+fn ticket_scope(segments: &[String], query: &[(String, String)]) -> Option<String> {
+    let s: Vec<&str> = segments.iter().map(String::as_str).collect();
+    match s.as_slice() {
+        ["pty", id, "connect-token"] if id.starts_with("pty") => Some(format!("pty:{id}")),
+        ["experimental", "persistent-pty", id, "connect-token"] if id.starts_with("pty") => {
+            Some(format!("persistent-pty:{id}"))
+        }
+        ["experimental", "client-mcp", "token"] => Some(format!(
+            "mcp:{}",
+            query_get(query, "name").unwrap_or_default()
+        )),
+        _ => None,
+    }
+}
+
+/// Opens the socket on the computer first, so a refusal (403 for a used
+/// ticket, 404 for a gone terminal) reaches the app as that HTTP answer.
+async fn socket(
+    state: AppState,
+    device: Device,
+    request: Incoming,
+    ticket_client: Option<String>,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let all = match computers(&state) {
+        Ok(all) => all,
+        Err(e) => return upstream_error(e),
+    };
+    let online: Vec<Computer> = all
+        .iter()
+        .filter(|(_, online)| *online)
+        .map(|(c, _)| c.clone())
+        .collect();
+    let computer = match ticket_client {
+        // The ticket came from this computer: the socket can only work there.
+        Some(id) => match all.iter().find(|(c, _)| c.id == id) {
+            Some((c, _)) => c.clone(),
+            None => return not_found(),
+        },
+        None => {
+            let directory = request.directory();
+            match target(
+                &state,
+                &all,
+                &online,
+                &request,
+                directory.as_deref(),
+                &BodyHints::default(),
+            )
+            .await
+            {
+                Ok(c) => c,
+                Err(response) => return response,
+            }
+        }
+    };
+    if !online.iter().any(|c| c.id == computer.id) {
+        return offline(&computer.seg);
+    }
+    let (path, mut headers, _) = match outgoing(&state, &computer, &request).await {
+        Ok(parts) => parts,
+        Err(response) => return response,
+    };
+    if let Some(protocols) = request
+        .headers
+        .get(header::SEC_WEBSOCKET_PROTOCOL)
+        .and_then(|v| v.to_str().ok())
+    {
+        headers.push(("sec-websocket-protocol".into(), protocols.to_owned()));
+    }
+    match tunnel::socket(&state, &computer.id, SocketRequest { path, headers }).await {
+        Err(e) => upstream_error(e),
+        Ok(SocketAnswer::Refused(response)) => answer(&state, &computer, response, false).await,
+        Ok(SocketAnswer::Open(remote)) => {
+            let mut upgrade = upgrade
+                .max_message_size(tunnel::MAX_WS_MESSAGE)
+                .max_frame_size(tunnel::MAX_WS_MESSAGE);
+            if let Some(protocol) = remote.protocol.clone() {
+                upgrade = upgrade.protocols([protocol]);
+            }
+            let revoked = device.revoked.clone();
+            upgrade.on_upgrade(move |socket| relay(socket, remote, revoked))
+        }
+    }
+}
+
+/// Codes an endpoint may put in a close frame; others become 1000.
+fn sendable_close(code: u16) -> u16 {
+    match code {
+        1000..=1003 | 1007..=1014 | 3000..=4999 => code,
+        _ => 1000,
+    }
+}
+
+/// Copies messages both ways until either side closes, the device is
+/// revoked, or the computer goes away.
+async fn relay(socket: WebSocket, mut remote: TunnelSocket, mut revoked: watch::Receiver<bool>) {
+    let (mut app_tx, mut app_rx) = socket.split();
+    let to_computer = remote.sender();
+    let mut app_closed = false;
+    // After the app closes, the computer gets a moment to answer with its own close.
+    let deadline = tokio::time::sleep(Duration::from_secs(365 * 24 * 3600));
+    tokio::pin!(deadline);
+    // Also ends when the sender is gone: a revoked device's is dropped.
+    let revoked_now = async move {
+        let _ = revoked.wait_for(|revoked| *revoked).await;
+    };
+    tokio::pin!(revoked_now);
+    loop {
+        tokio::select! {
+            _ = &mut revoked_now => {
+                let _ = app_tx
+                    .send(WsMessage::Close(Some(CloseFrame { code: 4401, reason: "Device revoked".into() })))
+                    .await;
+                let _ = to_computer.send(WsFrame::Close(1000, String::new())).await;
+                break;
+            }
+            _ = &mut deadline, if app_closed => break,
+            message = app_rx.next(), if !app_closed => match message {
+                Some(Ok(WsMessage::Text(text))) => {
+                    if !to_computer.send(WsFrame::Text(text.as_str().to_owned())).await {
+                        break;
+                    }
+                }
+                Some(Ok(WsMessage::Binary(bytes))) => {
+                    if !to_computer.send(WsFrame::Binary(bytes)).await {
+                        break;
+                    }
+                }
+                Some(Ok(WsMessage::Close(frame))) => {
+                    app_closed = true;
+                    let (code, reason) = frame
+                        .map(|f| (f.code, f.reason.as_str().to_owned()))
+                        .unwrap_or((1005, String::new()));
+                    if !to_computer.send(WsFrame::Close(code, reason)).await {
+                        break;
+                    }
+                    deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(5));
+                }
+                Some(Ok(_)) => {} // Pings are answered by axum.
+                _ => break,
+            },
+            frame = remote.recv() => match frame {
+                Some(WsFrame::Text(text)) => {
+                    if !app_closed && app_tx.send(WsMessage::Text(text.into())).await.is_err() {
+                        break;
+                    }
+                }
+                Some(WsFrame::Binary(bytes)) => {
+                    if !app_closed && app_tx.send(WsMessage::Binary(bytes)).await.is_err() {
+                        break;
+                    }
+                }
+                Some(WsFrame::Close(code, reason)) => {
+                    if !app_closed {
+                        let frame = CloseFrame { code: sendable_close(code), reason: reason.into() };
+                        let _ = app_tx.send(WsMessage::Close(Some(frame))).await;
+                    }
+                    break;
+                }
+                None => {
+                    if !app_closed {
+                        let frame = CloseFrame { code: 1011, reason: "Computer went away".into() };
+                        let _ = app_tx.send(WsMessage::Close(Some(frame))).await;
+                    }
+                    break;
+                }
+            },
+        }
+    }
+    let _ = app_tx.close().await;
 }
 
 /// Revoking a device ends its long-lived answers (forwarded event streams
@@ -299,7 +536,7 @@ async fn dispatch(state: AppState, device: Device, request: Incoming, body: Body
         .collect();
 
     if request.is(Method::GET, &["info"]) {
-        return info(&state);
+        return info(&state, &online).await;
     }
     if request.is(Method::GET, &["event"]) {
         return events(state, device, request.query);
@@ -463,16 +700,45 @@ fn body_hints(value: &Value) -> BodyHints {
 
 /* ---------- local answers ---------- */
 
-fn info(state: &AppState) -> Response {
+async fn info(state: &AppState, online: &[Computer]) -> Response {
     Json(json!({
         "version": VERSION,
         "pid": 0,
         "hostname": "OSB Manager",
         "urls": [state.config.public_url.trim_end_matches('/')],
         "paths": { "tmp": VIRTUAL_TMP },
-        "capabilities": { "persistentPty": false },
+        "capabilities": { "persistentPty": persistent_pty(state, online).await },
     }))
     .into_response()
+}
+
+/// Persistent terminals only when every computer taking part runs them, so an
+/// app never asks one that can't.
+async fn persistent_pty(state: &AppState, online: &[Computer]) -> bool {
+    if online.is_empty() {
+        return false;
+    }
+    let checks = online.iter().map(|computer| async move {
+        if let Some(known) = state.unified.persistent_pty(&computer.id) {
+            return known;
+        }
+        let Ok(response) = tunnel::request(state, &computer.id, get("/api/info")).await else {
+            return false;
+        };
+        let Ok(bytes) = axum::body::to_bytes(response.body, 1 << 20).await else {
+            return false;
+        };
+        let value: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        let available = value["capabilities"]["persistentPty"] == true;
+        state.unified.set_persistent_pty(&computer.id, available);
+        if let Some(tmp) = value["paths"]["tmp"].as_str() {
+            if paths::is_absolute(computer.platform, tmp) {
+                state.unified.set_temp_dir(&computer.id, tmp.to_owned());
+            }
+        }
+        available
+    });
+    join_all(checks).await.into_iter().all(|ok| ok)
 }
 
 /// `/`: one folder per computer the apps can reach (online, with a plugin
@@ -529,13 +795,15 @@ fn session_id_in(request: &Incoming) -> Option<String> {
     })
 }
 
-fn pty_id_in(request: &Incoming) -> Option<String> {
+/// A terminal id in the path, with the kind of lookup that finds its computer.
+fn pty_id_in(request: &Incoming) -> Option<(String, &'static str)> {
     let s = &request.segments;
     match (s.first().map(String::as_str), s.get(1).map(String::as_str)) {
-        (Some("pty"), Some(id)) if id.starts_with("pty") => Some(id.to_owned()),
-        (Some("experimental"), Some("persistent-pty")) => {
-            s.get(2).filter(|id| id.starts_with("pty")).cloned()
-        }
+        (Some("pty"), Some(id)) if id.starts_with("pty") => Some((id.to_owned(), "pty")),
+        (Some("experimental"), Some("persistent-pty")) => s
+            .get(2)
+            .filter(|id| id.starts_with("pty"))
+            .map(|id| (id.clone(), "persistent-pty")),
         _ => None,
     }
 }
@@ -570,8 +838,8 @@ async fn target(
     if let Some(id) = session_id_in_path(request) {
         return owner(state, all, online, &id, "session").await;
     }
-    if let Some(id) = pty_id_in(request) {
-        return owner(state, all, online, &id, "pty").await;
+    if let Some((id, kind)) = pty_id_in(request) {
+        return owner(state, all, online, &id, kind).await;
     }
     if let Some(directory) = directory {
         let (seg, _) = paths::split_virtual(directory).ok_or_else(|| invalid("Invalid path"))?;
@@ -608,6 +876,7 @@ async fn owner(
     }
     let path = match kind {
         "session" => format!("/api/session/{}", encode(id)),
+        "persistent-pty" => format!("/api/experimental/persistent-pty/{}", encode(id)),
         _ => format!("/api/pty/{}", encode(id)),
     };
     let lookups = online.iter().map(|computer| {
@@ -655,89 +924,10 @@ async fn forward(
     body: Body,
 ) -> Response {
     let c = computer.rewrite();
-    let tmp = if is_fs_write(request) {
-        temp_dir(state, computer).await
-    } else {
-        None
+    let (path, headers, segments) = match outgoing(state, computer, request).await {
+        Ok(parts) => parts,
+        Err(response) => return response,
     };
-
-    // Path: project ids in `/project/{id}` lose their prefix.
-    let mut segments = request.segments.clone();
-    if segments.first().map(String::as_str) == Some("project") {
-        if let Some(id) = segments.get_mut(1) {
-            match rewrite::split_project_id(id) {
-                Some((seg, real)) if seg == computer.seg => *id = real.to_owned(),
-                Some(_) => return invalid("Project is on another computer"),
-                None => {}
-            }
-        }
-    }
-    let mut path = String::from("/api");
-    for segment in &segments {
-        path.push('/');
-        path.push_str(&encode_segment(segment));
-    }
-    if request.raw_path.ends_with('/') && !segments.is_empty() {
-        path.push('/');
-    }
-
-    // Query: paths and project ids back to the computer's own.
-    let mut query = Vec::with_capacity(request.query.len());
-    for (key, value) in &request.query {
-        let value = if key == "path" {
-            match (&tmp, value.strip_prefix(VIRTUAL_TMP)) {
-                (Some(tmp), Some(rest)) if rest.is_empty() || rest.starts_with('/') => {
-                    join_real(computer.platform, tmp, rest)
-                }
-                _ => match rewrite::query_value_to_real(&c, key, value) {
-                    Ok(v) => v,
-                    Err(e) => return rewrite_error(e),
-                },
-            }
-        } else if key == "cursor" && segments == ["session"] {
-            match unwrap_single_cursor(value, &computer.id) {
-                Some(v) => v,
-                None => return invalid_cursor(),
-            }
-        } else {
-            match rewrite::query_value_to_real(&c, key, value) {
-                Ok(v) => v,
-                Err(e) => return rewrite_error(e),
-            }
-        };
-        query.push((key.clone(), value));
-    }
-    if !query.is_empty() {
-        path.push('?');
-        path.push_str(&query_string(&query));
-    }
-
-    // Headers.
-    let mut headers = Vec::new();
-    for name in FORWARD_HEADERS {
-        if let Some(value) = request.headers.get(*name).and_then(|v| v.to_str().ok()) {
-            headers.push((name.to_string(), value.to_owned()));
-        }
-    }
-    if let Some(raw) = request
-        .headers
-        .get("x-opencode-directory")
-        .and_then(|v| v.to_str().ok())
-    {
-        let Some(decoded) = rewrite::decode(raw) else {
-            return invalid("Invalid directory header");
-        };
-        let real = match rewrite::query_value_to_real(&c, "directory", &decoded) {
-            Ok(real) => real,
-            Err(e) => return rewrite_error(e),
-        };
-        headers.push((
-            "x-opencode-directory".into(),
-            url::form_urlencoded::byte_serialize(real.as_bytes())
-                .collect::<String>()
-                .replace('+', "%20"),
-        ));
-    }
 
     // Body: JSON is rewritten; anything else streams through.
     let json_body = is_json(&request.headers);
@@ -769,6 +959,9 @@ async fn forward(
         .then(|| segments.clone())
         .filter(|s| s[0] == "session" || s[0] == "pty")
         .map(|s| s[1].clone());
+    let issues_ticket = (request.method == Method::POST)
+        .then(|| ticket_scope(&segments, &request.query))
+        .flatten();
     let response = match tunnel::request(
         state,
         &computer.id,
@@ -787,7 +980,126 @@ async fn forward(
     if let Some(id) = deleted_session.filter(|_| response.status.is_success()) {
         state.unified.forget(&id);
     }
+    if let Some(scope) = issues_ticket.filter(|_| response.status.is_success()) {
+        return remember_ticket(state, computer, response, scope, &request.device).await;
+    }
     answer(state, computer, response, is_session_list).await
+}
+
+/// A computer issued a socket ticket to this device: remember it, so the
+/// socket the app opens with only that ticket is let in (once).
+async fn remember_ticket(
+    state: &AppState,
+    computer: &Computer,
+    response: TunnelResponse,
+    scope: String,
+    device: &Device,
+) -> Response {
+    let Ok(bytes) = axum::body::to_bytes(response.body, 1 << 20).await else {
+        return error(
+            StatusCode::BAD_GATEWAY,
+            "ServiceUnavailableError",
+            "Answer too large",
+        );
+    };
+    if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
+        let ticket = value
+            .pointer("/data/ticket")
+            .or_else(|| value.get("ticket"))
+            .and_then(Value::as_str);
+        if let Some(ticket) = ticket {
+            state
+                .unified
+                .remember_ticket(ticket, &computer.id, scope, device.clone());
+        }
+    }
+    let response = TunnelResponse {
+        status: response.status,
+        headers: response.headers,
+        body: Body::from(bytes),
+    };
+    answer(state, computer, response, false).await
+}
+
+/// The request in the computer's own terms: path with query, and headers.
+async fn outgoing(
+    state: &AppState,
+    computer: &Computer,
+    request: &Incoming,
+) -> Result<(String, Vec<(String, String)>, Vec<String>), Response> {
+    let c = computer.rewrite();
+    let tmp = if is_fs_write(request) {
+        temp_dir(state, computer).await
+    } else {
+        None
+    };
+
+    // Path: project ids in `/project/{id}` lose their prefix.
+    let mut segments = request.segments.clone();
+    if segments.first().map(String::as_str) == Some("project") {
+        if let Some(id) = segments.get_mut(1) {
+            match rewrite::split_project_id(id) {
+                Some((seg, real)) if seg == computer.seg => *id = real.to_owned(),
+                Some(_) => return Err(invalid("Project is on another computer")),
+                None => {}
+            }
+        }
+    }
+    let mut path = String::from("/api");
+    for segment in &segments {
+        path.push('/');
+        path.push_str(&encode_segment(segment));
+    }
+    if request.raw_path.ends_with('/') && !segments.is_empty() {
+        path.push('/');
+    }
+
+    // Query: paths and project ids back to the computer's own.
+    let mut query = Vec::with_capacity(request.query.len());
+    for (key, value) in &request.query {
+        let value = if key == "path" {
+            match (&tmp, value.strip_prefix(VIRTUAL_TMP)) {
+                (Some(tmp), Some(rest)) if rest.is_empty() || rest.starts_with('/') => {
+                    join_real(computer.platform, tmp, rest)
+                }
+                _ => rewrite::query_value_to_real(&c, key, value).map_err(rewrite_error)?,
+            }
+        } else if key == "cursor" && segments == ["session"] {
+            unwrap_single_cursor(value, &computer.id).ok_or_else(invalid_cursor)?
+        } else {
+            rewrite::query_value_to_real(&c, key, value).map_err(rewrite_error)?
+        };
+        query.push((key.clone(), value));
+    }
+    if !query.is_empty() {
+        path.push('?');
+        path.push_str(&query_string(&query));
+    }
+
+    // Headers.
+    let mut headers = Vec::new();
+    for name in FORWARD_HEADERS {
+        if let Some(value) = request.headers.get(*name).and_then(|v| v.to_str().ok()) {
+            headers.push((name.to_string(), value.to_owned()));
+        }
+    }
+    if let Some(raw) = request
+        .headers
+        .get("x-opencode-directory")
+        .and_then(|v| v.to_str().ok())
+    {
+        let decoded = rewrite::decode(raw).ok_or_else(|| invalid("Invalid directory header"))?;
+        let real =
+            rewrite::query_value_to_real(&c, "directory", &decoded).map_err(rewrite_error)?;
+        headers.push((
+            "x-opencode-directory".into(),
+            url::form_urlencoded::byte_serialize(real.as_bytes())
+                .collect::<String>()
+                .replace('+', "%20"),
+        ));
+    }
+
+    Ok((path, headers, segments))
 }
 
 fn encode_segment(segment: &str) -> String {
@@ -1381,6 +1693,88 @@ mod tests {
 
     fn segments(raw: &str) -> Option<Vec<String>> {
         decode_segments(raw)
+    }
+
+    fn device(revoked: bool) -> (Device, watch::Sender<bool>) {
+        let (tx, rx) = watch::channel(revoked);
+        let device = Device {
+            id: "d1".into(),
+            name: "app".into(),
+            revoked: rx,
+        };
+        (device, tx)
+    }
+
+    #[test]
+    fn socket_routes_and_ticket_routes_share_scopes() {
+        let q = |name: &str| vec![("name".to_owned(), name.to_owned())];
+        let s = |raw: &str| segments(raw).unwrap();
+        assert_eq!(
+            socket_scope(&s("/pty/pty_1/connect"), &[]).as_deref(),
+            Some("pty:pty_1")
+        );
+        assert_eq!(
+            ticket_scope(&s("/pty/pty_1/connect-token"), &[]).as_deref(),
+            Some("pty:pty_1")
+        );
+        assert_eq!(
+            socket_scope(&s("/experimental/persistent-pty/pty_9/connect"), &[]),
+            ticket_scope(&s("/experimental/persistent-pty/pty_9/connect-token"), &[]),
+        );
+        assert_eq!(
+            socket_scope(&s("/experimental/client-mcp"), &q("x")).as_deref(),
+            Some("mcp:x")
+        );
+        assert_eq!(
+            ticket_scope(&s("/experimental/client-mcp/token"), &q("x")).as_deref(),
+            Some("mcp:x")
+        );
+        // Anything else is not a socket an app may open here.
+        for other in [
+            "/event",
+            "/pty/pty_1",
+            "/pty/x/connect",
+            "/experimental/machine/link",
+        ] {
+            assert_eq!(socket_scope(&s(other), &[]), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn tickets_are_single_use_scoped_and_end_with_the_device() {
+        let unified = super::super::Unified::default();
+        let (app, _keep) = device(false);
+        unified.remember_ticket("t1", "c1", "pty:pty_1".into(), app.clone());
+        // Another target: refused, and the ticket stays for its own.
+        assert!(unified.take_ticket("t1", "pty:pty_2").is_none());
+        let found = unified.take_ticket("t1", "pty:pty_1").expect("ticket");
+        assert_eq!(found.client, "c1");
+        assert!(
+            unified.take_ticket("t1", "pty:pty_1").is_none(),
+            "single use"
+        );
+        assert!(unified.take_ticket("unknown", "pty:pty_1").is_none());
+
+        let (revoked, tx) = device(false);
+        unified.remember_ticket("t2", "c1", "mcp:x".into(), revoked);
+        tx.send_replace(true);
+        assert!(
+            unified.take_ticket("t2", "mcp:x").is_none(),
+            "revoked device"
+        );
+        let (dropped, tx) = device(false);
+        unified.remember_ticket("t3", "c1", "mcp:x".into(), dropped);
+        drop(tx);
+        assert!(unified.take_ticket("t3", "mcp:x").is_none(), "device gone");
+    }
+
+    #[test]
+    fn close_codes_apps_may_receive() {
+        assert_eq!(sendable_close(1000), 1000);
+        assert_eq!(sendable_close(4404), 4404);
+        assert_eq!(sendable_close(1005), 1000);
+        assert_eq!(sendable_close(1006), 1000);
+        assert_eq!(sendable_close(1015), 1000);
     }
 
     #[test]

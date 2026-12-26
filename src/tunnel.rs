@@ -53,6 +53,12 @@ const DATA: u8 = 3;
 const END: u8 = 4;
 const RESET: u8 = 5;
 const CREDIT: u8 = 6;
+const WS_TEXT: u8 = 7;
+const WS_BINARY: u8 = 8;
+const WS_CLOSE: u8 = 9;
+/// Largest WebSocket message carried in one frame.
+pub const MAX_WS_MESSAGE: usize = MAX_MESSAGE - 5;
+const UPGRADE_TIMEOUT: Duration = Duration::from_secs(15);
 
 type Head = (StatusCode, Vec<(String, String)>);
 type Chunk = std::result::Result<Bytes, io::Error>;
@@ -86,6 +92,72 @@ struct Entry {
     /// Request bytes the plugin still accepts.
     window: Arc<Semaphore>,
     upload_done: bool,
+    /// Socket streams (after a 101): messages from the computer.
+    ws: Option<mpsc::UnboundedSender<WsFrame>>,
+    /// Socket streams: message bytes the plugin still accepts.
+    ws_window: Option<Arc<Window>>,
+}
+
+/// One WebSocket message on a socket stream.
+#[derive(Debug)]
+pub enum WsFrame {
+    Text(String),
+    Binary(Bytes),
+    Close(u16, String),
+}
+
+/// Message bytes a peer may still receive on a socket stream. Messages can be
+/// larger than the window (up to 1 MiB), so one may go when nothing else is
+/// outstanding; the receiver applies the same rule.
+struct Window {
+    state: Mutex<(usize, bool)>,
+    notify: tokio::sync::Notify,
+}
+
+impl Window {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new((0, false)),
+            notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    /// Waits until a message may go: anything while less than the window is
+    /// outstanding (so at most the window plus one message is in flight).
+    async fn take(&self, n: usize) -> bool {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let mut state = self.state.lock().expect("window lock");
+                if state.1 {
+                    return false;
+                }
+                if state.0 < WINDOW {
+                    state.0 += n;
+                    return true;
+                }
+            }
+            notified.await;
+        }
+    }
+
+    fn credit(&self, n: usize) -> bool {
+        let mut state = self.state.lock().expect("window lock");
+        if n > state.0 {
+            return false;
+        }
+        state.0 -= n;
+        drop(state);
+        self.notify.notify_waiters();
+        true
+    }
+
+    fn close(&self) {
+        self.state.lock().expect("window lock").1 = true;
+        self.notify.notify_waiters();
+    }
 }
 
 struct Tunnel {
@@ -121,6 +193,11 @@ impl Entry {
             let _ = body.send(Err(closed_error()));
         }
         self.window.close();
+        // Dropping the sender tells the relay the socket is gone.
+        self.ws.take();
+        if let Some(window) = &self.ws_window {
+            window.close();
+        }
     }
 }
 
@@ -419,18 +496,68 @@ fn handle(tunnel: &Tunnel, data: &[u8]) {
     let Some(entry) = streams.get_mut(&id) else {
         return; // A stream that already ended.
     };
+    let socket_open = entry.head.is_none() && entry.ws.is_some();
     let violation = match kind {
         RESPONSE if entry.head.is_some() => {
             match serde_json::from_slice::<ResponseHead>(payload)
                 .ok()
                 .and_then(|h| Some((StatusCode::from_u16(h.status).ok()?, h.headers)))
             {
+                // A 101 only answers a socket request.
+                Some((StatusCode::SWITCHING_PROTOCOLS, _)) if entry.ws.is_none() => {
+                    Some("protocol")
+                }
                 Some(head) => {
+                    if entry.ws.is_some() {
+                        if head.0 == StatusCode::SWITCHING_PROTOCOLS {
+                            // Connected: only socket frames from now on.
+                            entry.body.take();
+                        } else {
+                            // Refused: the answer is an ordinary HTTP body.
+                            entry.ws.take();
+                            entry.ws_window.take();
+                        }
+                    }
                     let _ = entry.head.take().expect("head").send(Ok(head));
                     None
                 }
                 None => Some("protocol"),
             }
+        }
+        WS_TEXT | WS_BINARY if socket_open && payload.len() <= MAX_WS_MESSAGE => {
+            let message = if kind == WS_TEXT {
+                std::str::from_utf8(payload)
+                    .ok()
+                    .map(|s| WsFrame::Text(s.to_owned()))
+            } else {
+                Some(WsFrame::Binary(Bytes::copy_from_slice(payload)))
+            };
+            let before = entry.buffered.fetch_add(payload.len(), Ordering::SeqCst);
+            match message {
+                None => Some("protocol"),
+                // The sender may only start a message while under the window.
+                Some(_) if before >= WINDOW => Some("flow_control"),
+                Some(message) => {
+                    let _ = entry.ws.as_ref().expect("socket").send(message);
+                    None
+                }
+            }
+        }
+        WS_CLOSE if socket_open => {
+            let (code, reason) = close_payload(payload);
+            let mut entry = streams.remove(&id).expect("entry");
+            if let Some(ws) = entry.ws.take() {
+                let _ = ws.send(WsFrame::Close(code, reason));
+            }
+            if let Some(window) = &entry.ws_window {
+                window.close();
+            }
+            None
+        }
+        CREDIT if payload.len() == 4 && socket_open => {
+            let n = u32::from_be_bytes(payload.try_into().expect("credit")) as usize;
+            let window = entry.ws_window.as_ref().expect("socket window");
+            (!window.credit(n)).then_some("flow_control")
         }
         DATA if entry.head.is_none() && entry.body.is_some() && payload.len() <= CHUNK => {
             let before = entry.buffered.fetch_add(payload.len(), Ordering::SeqCst);
@@ -563,6 +690,8 @@ pub async fn request(
                 buffered: buffered.clone(),
                 window: window.clone(),
                 upload_done: request.body.is_none(),
+                ws: None,
+                ws_window: None,
             },
         );
     }
@@ -609,6 +738,15 @@ pub async fn request(
             ))
         }
     };
+    Ok(TunnelResponse {
+        status,
+        headers,
+        body: body_of(reader),
+    })
+}
+
+/// The response body: chunks as they arrive, crediting the plugin as they are read.
+fn body_of(reader: Reader) -> Body {
     let stream = futures_util::stream::unfold(reader, |mut reader| async move {
         match reader.rx.recv().await {
             Some(Ok(bytes)) => {
@@ -628,11 +766,239 @@ pub async fn request(
             None => None,
         }
     });
-    Ok(TunnelResponse {
-        status,
-        headers,
-        body: Body::from_stream(stream),
+    Body::from_stream(stream)
+}
+
+/* ---------- WebSockets through the tunnel ---------- */
+
+pub struct SocketRequest {
+    /// Path and query in the computer's own terms, starting with `/api/`.
+    pub path: String,
+    pub headers: Vec<(String, String)>,
+}
+
+/// What the computer said to a socket request.
+pub enum SocketAnswer {
+    /// `101`: messages flow through [`TunnelSocket`].
+    Open(TunnelSocket),
+    /// Anything else: an HTTP answer to pass back as is.
+    Refused(TunnelResponse),
+}
+
+/// A WebSocket on a computer, carried as one tunnel stream.
+pub struct TunnelSocket {
+    tunnel: Arc<Tunnel>,
+    id: u32,
+    rx: mpsc::UnboundedReceiver<WsFrame>,
+    buffered: Arc<AtomicUsize>,
+    window: Arc<Window>,
+    closed: bool,
+    /// The subprotocol the computer's server chose, if any.
+    pub protocol: Option<String>,
+}
+
+impl TunnelSocket {
+    /// The computer's next message; `None` once the stream is gone (tunnel
+    /// closed or reset) without a close message.
+    pub async fn recv(&mut self) -> Option<WsFrame> {
+        let message = self.rx.recv().await?;
+        let size = match &message {
+            WsFrame::Text(s) => s.len(),
+            WsFrame::Binary(b) => b.len(),
+            WsFrame::Close(..) => {
+                self.closed = true;
+                return Some(message);
+            }
+        };
+        self.buffered.fetch_sub(size, Ordering::SeqCst);
+        // Passed on to the app: the plugin may send more.
+        if size > 0
+            && self
+                .tunnel
+                .out
+                .send(frame(self.id, CREDIT, &(size as u32).to_be_bytes()))
+                .await
+                .is_err()
+        {
+            return None;
+        }
+        Some(message)
+    }
+
+    /// A sender for the app's messages, usable while `recv` runs elsewhere.
+    pub fn sender(&self) -> SocketSender {
+        SocketSender {
+            tunnel: self.tunnel.clone(),
+            id: self.id,
+            window: self.window.clone(),
+        }
+    }
+}
+
+impl Drop for TunnelSocket {
+    fn drop(&mut self) {
+        if !self.closed {
+            self.tunnel.reset(self.id, "closed");
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct SocketSender {
+    tunnel: Arc<Tunnel>,
+    id: u32,
+    window: Arc<Window>,
+}
+
+impl SocketSender {
+    /// Sends one message to the computer, waiting for room in its window.
+    /// `false` once the stream is gone.
+    pub async fn send(&self, message: WsFrame) -> bool {
+        let (kind, payload): (u8, Vec<u8>) = match message {
+            WsFrame::Text(s) => (WS_TEXT, s.into_bytes()),
+            WsFrame::Binary(b) => (WS_BINARY, b.to_vec()),
+            WsFrame::Close(code, reason) => {
+                let mut payload = code.to_be_bytes().to_vec();
+                payload.extend(reason.as_bytes().iter().take(123));
+                return self
+                    .tunnel
+                    .out
+                    .send(frame(self.id, WS_CLOSE, &payload))
+                    .await
+                    .is_ok();
+            }
+        };
+        if payload.len() > MAX_WS_MESSAGE {
+            self.tunnel.reset(self.id, "too_large");
+            return false;
+        }
+        if !payload.is_empty() && !self.window.take(payload.len()).await {
+            return false;
+        }
+        self.tunnel
+            .out
+            .send(frame(self.id, kind, &payload))
+            .await
+            .is_ok()
+    }
+}
+
+/// `u16` code then UTF-8 reason; an empty payload is 1005 (no status).
+fn close_payload(payload: &[u8]) -> (u16, String) {
+    if payload.len() < 2 {
+        return (1005, String::new());
+    }
+    let code = u16::from_be_bytes([payload[0], payload[1]]);
+    let reason = String::from_utf8_lossy(&payload[2..])
+        .chars()
+        .take(123)
+        .collect();
+    (code, reason)
+}
+
+/// Opens a WebSocket on a computer (`upgrade: true`). Fails with 503 like
+/// [`request`] when the tunnel is unavailable.
+pub async fn socket(
+    state: &AppState,
+    client_id: &str,
+    request: SocketRequest,
+) -> Result<SocketAnswer> {
+    let tunnel = tunnel_for(state, client_id).await?;
+    let id = tunnel.next.fetch_add(1, Ordering::SeqCst);
+    if id == 0 {
+        tunnel.shutdown();
+        return Err(unavailable());
+    }
+    let (head_tx, head_rx) = oneshot::channel();
+    let (body_tx, body_rx) = mpsc::unbounded_channel();
+    let (ws_tx, ws_rx) = mpsc::unbounded_channel();
+    let buffered = Arc::new(AtomicUsize::new(0));
+    let window = Arc::new(Window::new());
+    {
+        let mut streams = tunnel.streams.lock().expect("tunnel lock");
+        if tunnel.is_closed() || streams.contains_key(&id) {
+            return Err(unavailable());
+        }
+        if streams.len() >= MAX_STREAMS {
+            return Err(ApiError::unavailable("Computer is busy"));
+        }
+        streams.insert(
+            id,
+            Entry {
+                head: Some(head_tx),
+                body: Some(body_tx),
+                buffered: buffered.clone(),
+                window: Arc::new(Semaphore::new(0)),
+                upload_done: true,
+                ws: Some(ws_tx),
+                ws_window: Some(window.clone()),
+            },
+        );
+    }
+    let mut reader = Reader {
+        rx: body_rx,
+        tunnel: tunnel.clone(),
+        id,
+        buffered: buffered.clone(),
+        done: false,
+    };
+    let head = json!({
+        "method": "GET",
+        "path": request.path,
+        "headers": request.headers,
+        "body": false,
+        "upgrade": true,
     })
+    .to_string();
+    if tunnel
+        .out
+        .send(frame(id, REQUEST, head.as_bytes()))
+        .await
+        .is_err()
+    {
+        return Err(unavailable());
+    }
+    let (status, headers) = match time::timeout(UPGRADE_TIMEOUT, head_rx).await {
+        Ok(Ok(Ok(head))) => head,
+        Ok(Ok(Err(reason))) => {
+            reader.done = true;
+            return Err(refused(&reason));
+        }
+        Ok(Err(_)) => {
+            reader.done = true;
+            return Err(unavailable());
+        }
+        Err(_) => {
+            return Err(ApiError::new(
+                StatusCode::GATEWAY_TIMEOUT,
+                "Computer did not answer",
+            ))
+        }
+    };
+    if status != StatusCode::SWITCHING_PROTOCOLS {
+        return Ok(SocketAnswer::Refused(TunnelResponse {
+            status,
+            headers,
+            body: body_of(reader),
+        }));
+    }
+    // The socket owns the stream now; the HTTP body half is unused.
+    reader.done = true;
+    drop(reader);
+    let protocol = headers
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case("sec-websocket-protocol"))
+        .map(|(_, v)| v.clone())
+        .filter(|v| !v.is_empty() && v.len() <= 256);
+    Ok(SocketAnswer::Open(TunnelSocket {
+        tunnel,
+        id,
+        rx: ws_rx,
+        buffered,
+        window,
+        closed: false,
+        protocol,
+    }))
 }
 
 /// Sends a request body as DATA frames within the plugin's window, then END.

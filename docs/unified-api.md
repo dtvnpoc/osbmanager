@@ -4,8 +4,8 @@ Goal: `https://<manager>/` answers like one OpenCode 2.6.7 server whose
 folders and sessions are those of every connected computer. The official apps
 (Desktop, iOS, Android) connect to it with a device password or a pairing
 code. Status: pass 1 implemented (`src/apps.rs`, `src/tunnel.rs`,
-`src/unified/`, plugin `src/tunnel.ts`); WebSocket routes (PTY, voice,
-browser tunnel) answer through the tunnel only in pass 2.
+`src/unified/`, plugin `src/tunnel.ts`); terminal and client-MCP WebSockets
+go through the tunnel too (plugin 0.2.113+, "WebSockets" below).
 
 Implementation notes (pass 1):
 - Unknown paths under OSB's own `/api` namespaces (`apps`, `clients`, `sync`,
@@ -157,7 +157,9 @@ Details:
   retried with backoff. Owners of sessions and terminals are learned from
   events. The stream ends when the device is revoked.
 - `/api/info` (local): `{version:"2.6.7", pid:0, hostname:"OSB Manager",
-  urls:[public_url], paths:{tmp:"/.osb-tmp"}, capabilities:{persistentPty:false}}`.
+  urls:[public_url], paths:{tmp:"/.osb-tmp"}, capabilities:{persistentPty}}`;
+  `persistentPty` is true when every computer taking part reports it (read
+  once from each computer's `/api/info` and cached).
 - `fs/list` with directory `/`: one directory entry per computer segment.
 - Responses: JSON is buffered (at most 64 MiB) and rewritten; event streams
   are rewritten frame by frame; everything else streams through unchanged.
@@ -167,7 +169,36 @@ Details:
 Blocked (manager and, independently, plugin): `/api/pair`, `/auth/*`,
 `/api/debug/*`, `/api/rpc/osbplugin*`, `/api/experimental/machine/*`. Other
 routes are allowed: a paired device has full control, as with OpenCode's own
-pairing. Voice, browser tunnel and PTY sockets come in pass 2.
+pairing.
+
+### WebSockets (plugin 0.2.113+)
+
+Apps open these sockets on the manager exactly as on OpenCode; each one is
+carried to its computer as one tunnel stream (`upgrade: true`):
+
+| Socket | Ticket from | Computer chosen by |
+| --- | --- | --- |
+| `GET /api/pty/{id}/connect` | `POST /api/pty/{id}/connect-token` | the terminal's owner |
+| `GET /api/experimental/persistent-pty/{id}/connect` | `POST …/persistent-pty/{id}/connect-token` | the terminal's owner |
+| `GET /api/experimental/client-mcp?name=` | `POST /api/experimental/client-mcp/token?name=` | the directory |
+
+- Credentials: Basic `opencode:<token>` (native apps), or only `?ticket=`
+  (browsers cannot set headers on a socket). The manager remembers each
+  ticket a computer issued through it: which computer, which target
+  (`pty:<id>`, `persistent-pty:<id>`, `mcp:<name>`) and which device. A
+  ticket opens only that target, only once, within OpenCode's 60 s, and not
+  after its device was revoked; anything else gets the usual 401. The
+  computer then checks and consumes the same ticket itself.
+- The computer answers first: a refusal (403 for a used ticket, 404 for a
+  gone terminal) reaches the app as that HTTP answer; `101` upgrades the
+  app's socket, with the subprotocol the computer chose.
+- Messages pass unchanged (no path rewriting inside terminal output or MCP
+  JSON-RPC), at most 1 MiB each, with per-stream flow control both ways.
+  Close codes pass through (reserved ones become 1000); the computer going
+  away closes the app's socket with 1011; revoking the device closes it with
+  4401.
+- Other upgrade requests (`/api/event`, the machine link, the browser tunnel)
+  get 404. Voice uses plain HTTP routes and needs nothing special.
 
 Cross-site browser requests are rejected like OpenCode does
 (`server/src/request-site.ts`): `Sec-Fetch-Site` `cross-site`/`same-site` on
@@ -222,14 +253,20 @@ IDs, starting at 1, never reused on one tunnel. Text messages are ignored.
 
 - REQUEST: `path` is path plus query, starting with `/api/`. `body: false`
   means the request has no body; otherwise DATA frames then END follow.
-  `upgrade: true` asks for a WebSocket instead (no body).
-- RESPONSE: sent once. For an upgrade, `101` means connected; any other status
-  is the HTTP error, followed by DATA/END. After a 101 only WS_* frames,
-  CREDIT and RESET flow.
-- Flow control: each direction of each stream may have 256 KiB of DATA,
-  WS_TEXT and WS_BINARY payload not yet credited. The receiver sends CREDIT
-  once it has passed bytes on (to the HTTP client, the local request, or the
-  local socket). Exceeding the window resets the stream (`flow_control`).
+  `upgrade: true` asks for a WebSocket instead (a GET without a body; the
+  plugin opens a local socket with the local password and the offered
+  `sec-websocket-protocol`). Plugins before 0.2.113 reset it `unsupported`.
+- RESPONSE: sent once. For an upgrade, `101` means connected (headers carry
+  the chosen `sec-websocket-protocol`); any other status is the HTTP error,
+  followed by DATA/END. After a 101 only WS_* frames, CREDIT and RESET flow.
+- Flow control: each direction of each stream may have 256 KiB of DATA
+  payload not yet credited. The receiver sends CREDIT once it has passed
+  bytes on (to the HTTP client, the local request, or the local socket).
+  Exceeding the window resets the stream (`flow_control`). Socket messages
+  can be larger than the window (up to 1 MiB), so a sender may start a
+  WS_TEXT/WS_BINARY message whenever less than 256 KiB is outstanding; a
+  message started at or past that resets the stream. An empty WS_CLOSE means
+  no status code (1005).
 - A stream ends after both sides sent END (or RESPONSE + END for responses),
   after WS_CLOSE from both sides, or after a RESET from either side. Closing
   the tunnel resets every stream.

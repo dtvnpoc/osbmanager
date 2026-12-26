@@ -139,6 +139,13 @@
   background: var(--hover);
 }
 
+/* The folder the session is already in. */
+.osb-op-chip:disabled {
+  opacity: 0.45;
+  cursor: default;
+  background: transparent;
+}
+
 .osb-op-crumbs {
   display: flex;
   flex-wrap: wrap;

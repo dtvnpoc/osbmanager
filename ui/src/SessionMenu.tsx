@@ -2,7 +2,11 @@ import { useState } from 'react'
 import { LuArchive, LuArrowRightLeft, LuExternalLink, LuFolderInput, LuTrash2 } from 'react-icons/lu'
 import { useContextMenu, type MenuItem } from './ContextMenu'
 import { atLeast, inProject, projectFor, shortId } from './format'
+import { OpenProjectDialog } from './OpenProject'
 import type { Client, ManagerViewProps, Project } from './types'
+
+/** `fs.dirs` (folder browser) arrived in plugin 0.2.110. */
+const BROWSE_VERSION = '0.2.110'
 import { Btn, ICON_SMALL, Picker, Popup, Spinner, type PickItem } from './ui'
 
 /** The session a menu was opened on. `directory` may be unknown for tabs of another client. */
@@ -26,6 +30,7 @@ type Props = Pick<
   | 'onSessionMove'
   | 'onSessionTransfer'
   | 'onClientProjects'
+  | 'onClientRpc'
 > & {
   onOpen: (session: MenuSession) => void
   /** The session is gone from its client (deleted, archived or moved away). */
@@ -146,6 +151,12 @@ export function useSessionMenu(props: Props) {
     else setStep({ kind, session })
   }
 
+  /** Plugin 0.2.110+ lists folders (`fs.dirs`): pick any folder, projects become shortcuts. */
+  const browsable = (clientId: string) => {
+    const client = clients.find((c) => c.id === clientId)
+    return !!props.onClientRpc && !!client?.online && atLeast(client.plugin_version, BROWSE_VERSION)
+  }
+
   let dialog = null
   if (step?.kind === 'delete') {
     const { session } = step
@@ -177,6 +188,39 @@ export function useSessionMenu(props: Props) {
           </div>
         </div>
       </Popup>
+    )
+  } else if (step?.kind === 'project' && step.projects && browsable(step.session.clientId)) {
+    const { session } = step
+    const owner = clients.find((c) => c.id === session.clientId)
+    dialog = (
+      <OpenProjectDialog
+        rpc={(method, params) => props.onClientRpc!(session.clientId, method, params)}
+        title={`Move "${titleOf(session)}" to folder`}
+        selectLabel="Move here"
+        clientName={owner?.name}
+        projects={step.projects}
+        startPath={session.directory}
+        currentDirectory={session.directory}
+        onSelectDirectory={(directory) => {
+          close()
+          void props.onSessionMove!(session.clientId, session.id, directory)
+        }}
+        onClose={close}
+      />
+    )
+  } else if (step?.kind === 'target' && step.projects && browsable(step.to.id)) {
+    const { session, to } = step
+    dialog = (
+      <OpenProjectDialog
+        rpc={(method, params) => props.onClientRpc!(to.id, method, params)}
+        title={`Move "${titleOf(session)}" to a folder on ${to.name || shortId(to.id)}`}
+        selectLabel="Move here"
+        clientName={to.name}
+        projects={step.projects}
+        startPath={to.location || undefined}
+        onSelectDirectory={(directory) => void transfer(session, to, directory)}
+        onClose={close}
+      />
     )
   } else if (step?.kind === 'project') {
     const { session } = step

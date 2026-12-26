@@ -1507,6 +1507,7 @@ export default function App() {
           return id
         }}
         onClientProjects={(clientId) => rpc<Project[]>(clientId, 'projects.list')}
+        onClientRpc={rpc}
         onSessionRestored={() => {
           setNotice('Session restored')
           refreshSessionLists((n) => n + 1)

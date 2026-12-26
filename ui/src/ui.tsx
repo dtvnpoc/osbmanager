@@ -1,6 +1,7 @@
 import {
   Fragment,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -229,6 +230,28 @@ export function Block({
 
 /* ---------- popups: popover on desktop, sheet on mobile ---------- */
 
+/** The part of the viewport where `el` can still be seen: clipped by scrolling/clipping ancestors and sticky headers. */
+function visibleBox(el: HTMLElement) {
+  let top = 0
+  let bottom = window.innerHeight
+  for (let node = el.parentElement; node && node !== document.body; node = node.parentElement) {
+    const style = getComputedStyle(node)
+    if (/(auto|scroll|hidden|clip)/.test(style.overflowY)) {
+      const rect = node.getBoundingClientRect()
+      top = Math.max(top, rect.top)
+      bottom = Math.min(bottom, rect.bottom)
+    }
+  }
+  // Fixed/sticky bars at the top (app header, page header) cover whatever is under them.
+  const x = el.getBoundingClientRect().left + 8
+  for (const bar of document.elementsFromPoint(x, top + 1)) {
+    if (!(bar instanceof HTMLElement) || bar.contains(el)) continue
+    const position = getComputedStyle(bar).position
+    if (position === 'fixed' || position === 'sticky') top = Math.max(top, bar.getBoundingClientRect().bottom)
+  }
+  return { top, bottom }
+}
+
 export type PopupPlacement = 'above' | 'center' | 'dropdown'
 
 export function Popup({
@@ -255,11 +278,42 @@ export function Popup({
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
 
+  // A popover anchored to the composer must fit in what's visible: cap it to the room
+  // above, or open downwards when there's more room there (composer high on the page).
+  const ref = useRef<HTMLDivElement>(null)
+  const [fit, setFit] = useState<{ below: boolean; max: number } | null>(null)
+  useLayoutEffect(() => {
+    if (placement !== 'above') return
+    const measure = () => {
+      const el = ref.current
+      const anchor = el?.offsetParent as HTMLElement | null
+      if (!el || !anchor || window.innerWidth <= 768) {
+        setFit(null)
+        return
+      }
+      const { top: limitTop, bottom: limitBottom } = visibleBox(anchor)
+      const box = anchor.getBoundingClientRect()
+      const above = box.top - limitTop - 12
+      const below = limitBottom - box.bottom - 12
+      const wanted = Math.min(420, window.innerHeight * 0.6)
+      const flip = above < Math.min(wanted, 240) && below > above
+      const max = Math.max(120, Math.min(wanted, flip ? below : above))
+      setFit((old) => (old && old.below === flip && old.max === max ? old : { below: flip, max }))
+    }
+    measure()
+    window.addEventListener('resize', measure)
+    return () => window.removeEventListener('resize', measure)
+  }, [placement])
+
   return (
     <>
       <div className={'osb-pop-backdrop osb-pop-backdrop-' + placement} onMouseDown={onClose} />
       <div
-        className={'osb-pop osb-pop-' + placement + (className ? ' ' + className : '')}
+        ref={ref}
+        className={
+          'osb-pop osb-pop-' + placement + (fit?.below ? ' is-below' : '') + (className ? ' ' + className : '')
+        }
+        style={fit ? { maxHeight: fit.max } : undefined}
         role="dialog"
         aria-label={title}
       >

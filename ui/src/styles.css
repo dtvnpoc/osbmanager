@@ -2342,6 +2342,12 @@ button {
   max-height: min(420px, 60dvh);
 }
 
+/* Not enough room above the composer: open downwards (Popup measures). */
+.osb-pop-above.is-below {
+  top: calc(100% + 6px);
+  bottom: auto;
+}
+
 .osb-pop-dropdown {
   top: calc(100% + 6px);
   right: 0;
@@ -2359,6 +2365,7 @@ button {
 
 .osb-pop-head {
   display: flex;
+  flex: none;
   align-items: center;
   justify-content: space-between;
   padding: 8px 8px 0 12px;
@@ -2399,6 +2406,7 @@ button {
 
 .osb-pop-search {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 8px;
   margin: 6px 8px 2px;

@@ -90,14 +90,27 @@ export function OpenProjectDialog({
   projects,
   onAddProject,
   onPickProject,
+  onSelectDirectory,
+  title = 'Open project',
+  selectLabel = 'Select folder',
+  startPath,
+  currentDirectory,
   onClose,
 }: {
   rpc: Rpc
   clientName?: string
   projects: Project[]
-  onAddProject: (directory: string) => Promise<{ project: Project } | { error: string }>
+  onAddProject?: (directory: string) => Promise<{ project: Project } | { error: string }>
   /** A project was chosen (an existing one, or the folder just added). */
-  onPickProject: (project: Project) => void
+  onPickProject?: (project: Project) => void
+  /** Folder mode: any folder (or a recent project's folder) is the answer; nothing is added. */
+  onSelectDirectory?: (directory: string) => void
+  title?: string
+  selectLabel?: string
+  /** Folder shown first (falls back to home when it can't be opened). */
+  startPath?: string
+  /** Marked "current" in the recent list and not selectable. */
+  currentDirectory?: string
   onClose: () => void
 }) {
   const [listing, setListing] = useState<DirListing | null>(null)
@@ -124,7 +137,7 @@ export function OpenProjectDialog({
   )
 
   const load = useCallback(
-    async (path: string | undefined, opts: { quiet?: boolean; keepInput?: boolean } = {}) => {
+    async (path: string | undefined, opts: { quiet?: boolean; keepInput?: boolean; initial?: boolean } = {}) => {
       const id = ++generation.current
       if (!opts.quiet) {
         setLoading(true)
@@ -135,7 +148,8 @@ export function OpenProjectDialog({
         if (id !== generation.current) return null
         setListing(next)
         setError('')
-        if (!opts.keepInput) {
+        // The first listing never replaces a path the user typed while it loaded.
+        if (!opts.keepInput && !(opts.initial && typed.current)) {
           typed.current = false
           setInput(next.path)
         }
@@ -154,7 +168,15 @@ export function OpenProjectDialog({
   )
 
   useEffect(() => {
-    void load(undefined)
+    void (async () => {
+      if (startPath) {
+        const first = generation.current + 1
+        if (await load(startPath, { quiet: true, initial: true })) return
+        // Superseded by the user's own navigation: don't jump home over it.
+        if (generation.current !== first) return
+      }
+      await load(undefined, { initial: true })
+    })()
     window.setTimeout(() => inputRef.current?.focus(), 0)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -172,18 +194,30 @@ export function OpenProjectDialog({
 
   const select = async (path: string) => {
     if (!path || busy) return
+    if (onSelectDirectory) {
+      if (currentDirectory && samePath(path, currentDirectory)) {
+        setError('The session is already in this folder.')
+        return
+      }
+      onSelectDirectory(path)
+      return
+    }
     setBusy('select')
     setError('')
     const existing = projects.find((p) => p.directory.toLowerCase() === path.toLowerCase())
     if (existing) {
       setBusy('')
-      onPickProject(existing)
+      onPickProject?.(existing)
+      return
+    }
+    if (!onAddProject) {
+      setBusy('')
       return
     }
     const result = await onAddProject(path)
     setBusy('')
     if ('error' in result) setError(result.error)
-    else onPickProject(result.project)
+    else onPickProject?.(result.project)
   }
 
   /** Enter in the path box: open what was typed, then select it. */
@@ -240,7 +274,18 @@ export function OpenProjectDialog({
     return list
   }, [listing])
   const crumbs = useMemo(() => (listing ? crumbsFor(listing) : []), [listing])
-  const recent = projects.slice(0, 8)
+  // Same folder can be listed twice (worktrees, case): show it once.
+  const recent = useMemo(() => {
+    const seen = new Set<string>()
+    return projects
+      .filter((p) => {
+        const key = p.directory.replace(/[\\/]+$/, '').toLowerCase()
+        if (seen.has(key)) return false
+        seen.add(key)
+        return true
+      })
+      .slice(0, 8)
+  }, [projects])
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key === 'Escape') {
@@ -270,7 +315,9 @@ export function OpenProjectDialog({
       <div className="osb-op" role="dialog" aria-modal="true" aria-labelledby="osb-op-title" onKeyDown={onKeyDown}>
         <header className="osb-op-head">
           <div className="osb-op-heading">
-            <h2 id="osb-op-title">Open project</h2>
+            <h2 id="osb-op-title" className="osb-ellipsis" title={title}>
+              {title}
+            </h2>
             {clientName ? <span className="osb-op-host osb-ellipsis">{clientName}</span> : null}
           </div>
           <button type="button" className="osb-op-x" aria-label="Close" onClick={onClose}>
@@ -319,13 +366,15 @@ export function OpenProjectDialog({
           <div className="osb-op-chips" aria-label="Recent projects">
             {recent.map((project) => {
               const name = project.name || nameOf(project.directory)
+              const isCurrent = !!currentDirectory && samePath(project.directory, currentDirectory)
               return (
                 <button
                   key={project.id}
                   type="button"
                   className="osb-op-chip"
-                  title={project.directory}
-                  onClick={() => onPickProject(project)}
+                  title={isCurrent ? `${project.directory} (current)` : project.directory}
+                  disabled={isCurrent}
+                  onClick={() => (onSelectDirectory ? onSelectDirectory(project.directory) : onPickProject?.(project))}
                 >
                   <span className="osb-pp-tile is-small">{letterOf(name)}</span>
                   <span className="osb-ellipsis">{name}</span>
@@ -467,7 +516,7 @@ export function OpenProjectDialog({
                 else if (listing) void select(listing.path)
               }}
             >
-              Select folder
+              {selectLabel}
             </Btn>
           </div>
         </footer>

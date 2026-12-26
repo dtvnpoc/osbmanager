@@ -362,6 +362,8 @@ export type ManagerViewProps = {
   onSessionTransfer?: (from: string, sessionID: string, to: string, directory: string) => Promise<string>
   /** A client's projects, for picking where a moved session goes. */
   onClientProjects?: (clientId: string) => Promise<Project[]>
+  /** RPC on any client (folder browser when moving a session, `fs.dirs`). */
+  onClientRpc?: <T>(clientId: string, method: string, params?: Record<string, unknown>) => Promise<T>
   onFormReply: (formID: string, answer: FormAnswer) => Promise<boolean>
   onFormCancel: (formID: string) => Promise<boolean>
   onReload: () => Promise<boolean>

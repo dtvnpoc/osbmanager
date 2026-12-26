@@ -514,6 +514,7 @@ export function ManagerView(props: ManagerViewProps) {
     onSessionMove: props.onSessionMove,
     onSessionTransfer: props.onSessionTransfer,
     onClientProjects: props.onClientProjects,
+    onClientRpc: props.onClientRpc,
     onOpen: (session) => {
       openTab({ id: session.id, clientId: session.clientId, title: session.title, where: '' })
       setNavOpen(false)

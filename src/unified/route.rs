@@ -365,7 +365,9 @@ async fn dispatch(state: AppState, device: Device, request: Incoming, body: Body
 
     // A JSON body may name the computer (`location.directory`, `directory`,
     // `sessionID`, `projectID`), so read it before choosing.
-    let (body, hints) =
+    // `replay` is the body again for a second try on another computer (below);
+    // only bodies already read (JSON) or absent can be sent twice.
+    let (body, hints, replay) =
         if is_json(&request.headers) && !matches!(request.method, Method::GET | Method::HEAD) {
             let bytes = match axum::body::to_bytes(body, MAX_JSON).await {
                 Ok(bytes) => bytes,
@@ -374,9 +376,11 @@ async fn dispatch(state: AppState, device: Device, request: Incoming, body: Body
             let hints = serde_json::from_slice::<Value>(&bytes)
                 .map(|v| body_hints(&v))
                 .unwrap_or_default();
-            (Body::from(bytes), hints)
+            (Body::from(bytes.clone()), hints, Some(bytes))
+        } else if matches!(request.method, Method::GET | Method::HEAD | Method::DELETE) {
+            (body, BodyHints::default(), Some(axum::body::Bytes::new()))
         } else {
-            (body, BodyHints::default())
+            (body, BodyHints::default(), None)
         };
     let directory = directory.or_else(|| hints.directory.clone());
     match target(
@@ -393,7 +397,27 @@ async fn dispatch(state: AppState, device: Device, request: Incoming, body: Body
             if !online.iter().any(|c| c.id == computer.id) {
                 return offline(&computer.seg);
             }
-            forward(&state, &computer, &request, body).await
+            // The owner came from the cache: a session moved to another computer
+            // (export, import, delete) is "not found" on the old one. Ask again.
+            let cached = session_id_in_path(&request)
+                .filter(|id| state.unified.owner(id).as_deref() == Some(computer.id.as_str()));
+            let response = forward(&state, &computer, &request, body).await;
+            if response.status() != StatusCode::NOT_FOUND {
+                return response;
+            }
+            let (Some(id), Some(again)) = (cached, replay) else {
+                return response;
+            };
+            state.unified.forget(&id);
+            let others: Vec<Computer> = online
+                .iter()
+                .filter(|c| c.id != computer.id)
+                .cloned()
+                .collect();
+            match owner(&state, &all, &others, &id, "session").await {
+                Ok(other) => forward(&state, &other, &request, Body::from(again)).await,
+                Err(_) => response,
+            }
         }
         Err(response) => response,
     }
@@ -841,7 +865,10 @@ async fn answer(
                 .body(Body::from(bytes))
                 .unwrap_or_else(|_| not_found());
         };
-        learn_owners(state, &computer.id, &value);
+        // Only real answers say who owns what: a 404 names the session it did *not* find.
+        if response.status.is_success() {
+            learn_owners(state, &computer.id, &value);
+        }
         rewrite::to_virtual(&computer.rewrite(), &mut value);
         if session_list {
             wrap_single_cursors(&mut value, &computer.id);

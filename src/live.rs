@@ -27,6 +27,8 @@ const BROWSER_QUEUE: usize = 256;
 const TICKET_TTL: Duration = Duration::from_secs(60);
 const UNWATCH_GRACE: Duration = Duration::from_secs(30);
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(200);
+/// RPCs one browser socket may have running at once.
+const MAX_RPC_IN_FLIGHT: usize = 32;
 
 /// What a status transition means for webhooks.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -578,9 +580,13 @@ pub async fn run_browser(state: AppState, mut socket: WebSocket) {
     };
     let hub = state.live.clone();
     let (id, snapshots, mut rx, mut overflow) = hub.add_browser();
+    // RPC answers come back from their own tasks, so a slow call never holds up others.
+    let (reply_tx, mut replies) = mpsc::channel::<Value>(MAX_RPC_IN_FLIGHT);
+    let rpc_slots = Arc::new(tokio::sync::Semaphore::new(MAX_RPC_IN_FLIGHT));
     let mut ping = time::interval(Duration::from_secs(20));
     ping.tick().await;
-    let mut initial = std::iter::once(json!({ "type": "ready" })).chain(snapshots);
+    // `rpc`: this socket also runs client RPCs (`start_rpc`).
+    let mut initial = std::iter::once(json!({ "type": "ready", "rpc": true })).chain(snapshots);
     let mut close = None;
     loop {
         tokio::select! {
@@ -605,6 +611,9 @@ pub async fn run_browser(state: AppState, mut socket: WebSocket) {
                 let Some(frame) = outbound else { break };
                 if !send_browser(&mut socket, Message::Text(frame.to_string().into())).await { break }
             }
+            Some(reply) = replies.recv() => {
+                if !send_browser(&mut socket, Message::Text(reply.to_string().into())).await { break }
+            }
             inbound = socket.recv() => {
                 let Some(Ok(message)) = inbound else { break };
                 let Message::Text(text) = message else {
@@ -612,6 +621,10 @@ pub async fn run_browser(state: AppState, mut socket: WebSocket) {
                     continue;
                 };
                 let Ok(frame) = serde_json::from_str::<Value>(&text) else { continue };
+                if frame["type"] == "rpc" {
+                    start_rpc(&state, &token, frame, &rpc_slots, &reply_tx);
+                    continue;
+                }
                 if frame["type"] != "watch" { continue }
                 let Some(client) = frame["client"].as_str().filter(|c| c.len() <= 64) else { continue };
                 let sessions: HashSet<String> = frame["sessions"]
@@ -642,6 +655,60 @@ pub async fn run_browser(state: AppState, mut socket: WebSocket) {
         )
         .await;
     }
+}
+
+/// One `{type:"rpc", id, client, method, params}` frame: the same call as
+/// `POST /api/clients/{client}/rpc` (admin token re-checked, allowlist,
+/// bridge timeouts), answered with `{type:"rpc", id, result}` or
+/// `{type:"rpc", id, status, error}`.
+fn start_rpc(
+    state: &AppState,
+    token: &str,
+    frame: Value,
+    slots: &Arc<tokio::sync::Semaphore>,
+    replies: &mpsc::Sender<Value>,
+) {
+    let id = match &frame["id"] {
+        Value::String(s) if s.len() <= 64 => Value::String(s.clone()),
+        Value::Number(n) => Value::Number(n.clone()),
+        _ => return,
+    };
+    let fail = |status: u16, error: &str| json!({ "type": "rpc", "id": id, "status": status, "error": error });
+    let Ok(permit) = slots.clone().try_acquire_owned() else {
+        let _ = replies.try_send(fail(429, "Too many requests in flight"));
+        return;
+    };
+    let client = frame["client"].as_str().unwrap_or_default().to_owned();
+    let method = frame["method"].as_str().unwrap_or_default().to_owned();
+    let params = match frame.get("params") {
+        None | Some(Value::Null) => json!({}),
+        Some(params) => params.clone(),
+    };
+    if client.is_empty() || client.len() > 64 || method.is_empty() || method.len() > 64 {
+        let _ = replies.try_send(fail(400, "Invalid RPC frame"));
+        return;
+    }
+    let state = state.clone();
+    let token = token.to_owned();
+    let replies = replies.clone();
+    tokio::spawn(async move {
+        let _permit = permit;
+        let result = async {
+            if !state.admin_token_valid(&token).unwrap_or(false) {
+                return Err(crate::ApiError::unauthorized());
+            }
+            crate::bridge::validate_rpc(&method, &params)?;
+            state.bridge.call(&client, method, params).await
+        }
+        .await;
+        let reply = match result {
+            Ok(result) => json!({ "type": "rpc", "id": id, "result": result }),
+            Err(e) => {
+                json!({ "type": "rpc", "id": id, "status": e.status().as_u16(), "error": e.message() })
+            }
+        };
+        let _ = replies.send(reply).await;
+    });
 }
 
 async fn send_browser(socket: &mut WebSocket, message: Message) -> bool {

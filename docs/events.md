@@ -98,6 +98,23 @@ Manager → browser:
 { "type": "gap", "client": "<id>", "session": "ses_…" }  // refetch messages once
 ```
 
+### Client RPCs on the socket
+
+`ready` carries `"rpc": true` when the manager runs client RPCs on this socket.
+The UI then sends every call there instead of one `POST /api/clients/{id}/rpc`
+each, and falls back to HTTP while the socket is down:
+
+```json
+{ "type": "rpc", "id": "17", "client": "<client id>", "method": "sessions.list", "params": {} }
+{ "type": "rpc", "id": "17", "result": … }                        // manager → browser
+{ "type": "rpc", "id": "17", "status": 404, "error": "Not found" } // or a failure
+```
+
+Same rules as the HTTP route: the admin token is checked again for each call,
+the same method/params allowlist and bridge timeouts apply, and frames can be
+up to 2 MiB (attachments). At most 32 calls run at once per socket; more are
+answered with status 429. Answers can arrive in any order; match them by `id`.
+
 On `gap`, on socket reopen, or when a watched session first appears, the UI
 refetches `sessions.messages` and then applies deltas. If the browser falls
 too far behind, its socket closes with 1013 and reconnects to get fresh snapshots.

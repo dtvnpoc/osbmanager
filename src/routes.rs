@@ -731,8 +731,9 @@ async fn events_socket(
 
 /// Browser live updates; authenticated by the first frame, never the URL.
 async fn ui_socket(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
+    // RPC frames carry prompts with attachments, so the same limit as the RPC route.
     upgrade
-        .max_message_size(64 * 1024)
+        .max_message_size(compression::MAX_MESSAGE_BYTES)
         .on_upgrade(move |socket| crate::live::run_browser(state, socket))
         .into_response()
 }

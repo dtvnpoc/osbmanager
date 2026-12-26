@@ -209,6 +209,59 @@ async fn browser_socket_requires_an_admin_token_frame() {
 }
 
 #[tokio::test]
+async fn browser_socket_runs_rpcs_with_the_same_checks_as_http() {
+    let harness = Harness::start().await;
+    let admin = harness.login().await;
+    let (mut socket, _) = tokio_tungstenite::connect_async(harness.ws("/ws/ui"))
+        .await
+        .unwrap();
+    send(&mut socket, json!({ "type": "auth", "token": admin })).await;
+    let ready = next_of(&mut socket, "ready").await;
+    assert_eq!(ready["rpc"], true);
+
+    // Not on the allowlist: rejected before anything is sent to a client.
+    send(
+        &mut socket,
+        json!({ "type": "rpc", "id": "a", "client": "c1", "method": "shell.exec", "params": {} }),
+    )
+    .await;
+    let reply = next_of(&mut socket, "rpc").await;
+    assert_eq!(reply["id"], "a");
+    assert_eq!(reply["status"], 400);
+
+    // Allowed method, unknown client: the bridge's own answer, matched by id.
+    send(
+        &mut socket,
+        json!({ "type": "rpc", "id": 7, "client": "nope", "method": "sessions.list" }),
+    )
+    .await;
+    let reply = next_of(&mut socket, "rpc").await;
+    assert_eq!(reply["id"], 7);
+    assert!(
+        reply["status"].as_u64().is_some_and(|s| s >= 400),
+        "{reply}"
+    );
+    assert!(reply.get("result").is_none());
+
+    // No id: ignored (no answer can be matched); the socket stays usable.
+    send(
+        &mut socket,
+        json!({ "type": "rpc", "client": "nope", "method": "sessions.list" }),
+    )
+    .await;
+    send(
+        &mut socket,
+        json!({ "type": "rpc", "id": "b", "client": "", "method": "sessions.list" }),
+    )
+    .await;
+    let reply = next_of(&mut socket, "rpc").await;
+    assert_eq!(
+        (reply["id"].as_str(), reply["status"].as_u64()),
+        (Some("b"), Some(400))
+    );
+}
+
+#[tokio::test]
 async fn vscode_needs_the_admin_and_a_cookie_for_that_sandbox() {
     let harness = Harness::start().await;
     let id = "2f1d1e0a-7c9b-4a43-a7f4-0e8b8c6d5a10";

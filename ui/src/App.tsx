@@ -218,6 +218,9 @@ export default function App() {
 
   const rpc = useCallback(
     async <T,>(clientId: string, method: string, params: Record<string, unknown> = {}) => {
+      // Over the live socket when it's up: one connection instead of a POST per call.
+      const viaSocket = live.rpc<T>(clientId, method, params, 35_000)
+      if (viaSocket) return viaSocket
       const response = await api<{ result: T }>(
         `/api/clients/${encodeURIComponent(clientId)}/rpc`,
         'POST',

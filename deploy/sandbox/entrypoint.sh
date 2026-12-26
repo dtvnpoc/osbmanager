@@ -7,8 +7,27 @@ set -eu
 
 WORKSPACE="${OSB_WORKSPACE:-/root}"
 PORT=4096
-OPENCODE_PASSWORD="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')"
-export OPENCODE_PASSWORD
+# The manager mounts this sandbox's own OpenCode service config (fixed port,
+# private password) read-only. OpenCode then runs as the managed background
+# service: it registers itself, and CLI commands in a terminal (`opencode
+# run`, `opencode session import`, ...) find it instead of trying to start a
+# service of their own, which would write a password into the read-only
+# config. Older managers mount no such file; a random password is used then.
+SERVICE_CONFIG="${HOME}/.config/opencode/service.json"
+OPENCODE_PASSWORD="$(node -e '
+  try {
+    const c = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))
+    if (typeof c.password === "string" && c.password && c.port === Number(process.argv[2])) {
+      process.stdout.write(c.password)
+      process.exit(0)
+    }
+  } catch {}
+  process.exit(1)
+' "${SERVICE_CONFIG}" "${PORT}")" && SERVICE_MODE=1 || SERVICE_MODE=
+if [ -z "${SERVICE_MODE}" ]; then
+  OPENCODE_PASSWORD="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')"
+fi
+export OPENCODE_PASSWORD SERVICE_MODE
 
 # VS Code's connection token goes to a file; OpenCode and its tools do not
 # inherit it.
@@ -37,7 +56,13 @@ if [ -x /usr/local/bin/git-credential-osb ]; then
   GIT_SYNC_PID=$!
 fi
 
-opencode serve --hostname 127.0.0.1 --port "${PORT}" &
+if [ -n "${SERVICE_MODE}" ]; then
+  # Port, hostname and password come from the service config. The service
+  # must not inherit the password from the environment either.
+  env -u OPENCODE_PASSWORD -u OPENCODE_SERVER_PASSWORD opencode serve --service &
+else
+  opencode serve --hostname 127.0.0.1 --port "${PORT}" &
+fi
 OPENCODE_PID=$!
 
 # VS Code in the browser, reached only through the manager's proxy on the
@@ -95,10 +120,44 @@ trap shutdown TERM INT
 
 # OpenCode loads plugins per location on first use. Touch the workspace
 # location now and every minute so osbplugin connects and stays connected.
+#
+# Without a service config (older managers), the plain server is registered
+# here once it answers (XDG_STATE_HOME/opencode/service.json, root only), so
+# CLI commands still use it. The managed service registers itself, and a
+# second writer would make it shut down.
 node --input-type=module - "${PORT}" "${WORKSPACE}" <<'EOF' &
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
 const [port, workspace] = process.argv.slice(2)
-const authorization =
-  'Basic ' + Buffer.from(`opencode:${process.env.OPENCODE_PASSWORD}`).toString('base64')
+const password = process.env.OPENCODE_PASSWORD
+const authorization = 'Basic ' + Buffer.from(`opencode:${password}`).toString('base64')
+const url = `http://127.0.0.1:${port}`
+const state = process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state')
+const file = path.join(state, 'opencode', 'service.json')
+const managed = process.env.SERVICE_MODE === '1'
+let registered = managed
+// The last start's registration has an old password and pid.
+if (!managed) fs.rmSync(file, { force: true })
+
+async function register() {
+  try {
+    const response = await fetch(`${url}/api/info`, { headers: { authorization } })
+    if (!response.ok) return false
+    const info = await response.json()
+    if (!Number.isInteger(info?.pid) || typeof info?.version !== 'string') return false
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+    const temp = `${file}.${process.pid}.tmp`
+    fs.writeFileSync(temp, JSON.stringify({ version: info.version, url, pid: info.pid, password }), { mode: 0o600 })
+    fs.chmodSync(temp, 0o600)
+    fs.renameSync(temp, file)
+    return true
+  } catch (error) {
+    console.error(`osb: could not register the OpenCode service: ${error?.message ?? error}`)
+    return false
+  }
+}
 
 async function touch() {
   try {
@@ -116,6 +175,7 @@ async function touch() {
 
 while (true) {
   const ok = await touch()
+  if (ok && !registered) registered = await register()
   await new Promise((resolve) => setTimeout(resolve, ok ? 60_000 : 2_000))
 }
 EOF

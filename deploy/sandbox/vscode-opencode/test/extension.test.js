@@ -110,6 +110,10 @@ function fakeOpenCode() {
   const replies = []
   /** @type {any[]} */
   const created = []
+  /** @type {any[]} slash commands run */
+  const commandsRun = []
+  /** @type {{ value: any }} the goal of ses_1 */
+  const goal = { value: null }
   /** @type {http.ServerResponse[]} open event streams */
   const streams = []
   const emit = (/** @type {any} */ event) => {
@@ -136,7 +140,29 @@ function fakeOpenCode() {
       return
     }
     if (url.pathname === '/api/session' && req.method === 'GET') {
+      if (url.searchParams.get('parentID') === 'ses_1') {
+        return json({ data: [{ id: 'ses_sub', parentID: 'ses_1', title: 'Explore the repo (@explore subagent)', agent: 'explore', time: { created: 3, updated: 4 } }] })
+      }
+      if (url.searchParams.get('parentID')) return json({ data: [] })
       return json({ data: [{ id: 'ses_1', title: 'First', time: { created: 1, updated: 2 } }] })
+    }
+    if (url.pathname === '/api/session/ses_sub' && req.method === 'GET') {
+      return json({ data: { id: 'ses_sub', parentID: 'ses_1', title: 'Explore the repo (@explore subagent)' } })
+    }
+    if (url.pathname === '/api/session/ses_sub/message') {
+      return json({ data: [{ id: 'msg_s1', type: 'assistant', time: { created: 5, completed: 6 }, content: [{ type: 'text', text: 'Found 3 files' }] }] })
+    }
+    if (url.pathname === '/api/command') {
+      return json({ location: {}, data: [{ name: 'goal', description: 'Work toward an objective' }, { name: 'review', description: 'Review changes' }] })
+    }
+    const commandRun = url.pathname.match(/^\/api\/session\/([^/]+)\/command$/)
+    if (commandRun) {
+      commandsRun.push({ session: commandRun[1], ...JSON.parse(body) })
+      return json({ data: { id: 'msg_c' } })
+    }
+    if (url.pathname === '/api/rpc/opencode.goal/get') {
+      const input = JSON.parse(body).input
+      return json({ output: input.sessionID === 'ses_1' ? goal.value : null })
     }
     if (url.pathname === '/api/session/ses_1/message') {
       return json({
@@ -185,7 +211,7 @@ function fakeOpenCode() {
     if (url.pathname === '/api/rpc/wakacode/status') return json({ output: { ok: 1, directory: url.searchParams.get('location[directory]'), input: JSON.parse(body).input } })
     res.writeHead(404).end()
   })
-  return { server, prompts, requests, pending, replies, created, emit }
+  return { server, prompts, requests, pending, replies, created, emit, commandsRun, goal }
 }
 
 test('manifest wires every contributed command and the chat view', () => {
@@ -199,7 +225,7 @@ test('manifest wires every contributed command and the chat view', () => {
 })
 
 test('activates, renders the chat and sends prompts with file attachments', async () => {
-  const { server, prompts, requests, pending: pendingRef, replies: repliesRef, created: createdRef, emit: emitRef } = fakeOpenCode()
+  const { server, prompts, requests, pending: pendingRef, replies: repliesRef, created: createdRef, emit: emitRef, commandsRun, goal } = fakeOpenCode()
   await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)))
   const port = /** @type {import('node:net').AddressInfo} */ (server.address()).port
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'osb-ext-'))
@@ -285,6 +311,58 @@ test('activates, renders the chat and sends prompts with file attachments', asyn
     assert.match(sent.files[0].uri, /^file:\/\/.*\/src\/a\.ts$/)
     assert.deepEqual(sent.files[0].mention, { start: 0, end: 9, text: '@src/a.ts' })
     assert.equal(sent.delivery, undefined, 'idle sessions start a turn normally')
+
+    // Slash commands, agents and subagents reach the webview.
+    const catalog = await until((s) => s.commands.length === 2 && s.subagents.length === 1)
+    assert.deepEqual(catalog.commands.map((/** @type {any} */ c) => c.name), ['goal', 'review'])
+    assert.deepEqual(catalog.mentionAgents.map((/** @type {any} */ a) => [a.id, a.mode]), [['build', 'primary'], ['general', 'subagent']])
+    assert.deepEqual(catalog.subagents.map((/** @type {any} */ s) => [s.id, s.agent]), [['ses_sub', 'explore']])
+    assert.equal(catalog.goal, null)
+
+    // `/goal …` runs the command (not a prompt) with its arguments.
+    const promptsBefore = prompts.length
+    receive({ type: 'send', text: '/goal ship the release' })
+    for (let i = 0; i < 200 && !commandsRun.length; i++) await new Promise((r) => setTimeout(r, 20))
+    const { delivery: _d0, ...first } = commandsRun[0]
+    assert.deepEqual(first, { session: 'ses_1', name: 'goal', text: 'ship the release' })
+    assert.equal(prompts.length, promptsBefore, 'a command is not sent as a prompt')
+    // The goal plugin publishes the change; the header shows it.
+    goal.value = { id: 'g1', objective: 'ship the release', status: 'active', rounds: 1, maxRounds: 50, boot: 'b', updatedAt: 1 }
+    emitRef({ type: 'rpc.opencode.goal.changed', data: { sessionID: 'ses_1', goal: goal.value } })
+    const withGoal = await until((s) => s.goal?.objective === 'ship the release')
+    assert.equal(withGoal.goal.status, 'active')
+    // Pause from the goal bar is `/goal pause`.
+    receive({ type: 'goal', action: 'pause' })
+    for (let i = 0; i < 200 && commandsRun.length < 2; i++) await new Promise((r) => setTimeout(r, 20))
+    const { delivery: _d1, ...second } = commandsRun[1]
+    assert.deepEqual(second, { session: 'ses_1', name: 'goal', text: 'pause' })
+    receive({ type: 'goal', action: 'rm -rf' })
+    // An unknown /word is plain text, sent as a prompt.
+    receive({ type: 'send', text: '/etc/hosts has a typo' })
+    for (let i = 0; i < 200 && prompts.length === promptsBefore; i++) await new Promise((r) => setTimeout(r, 20))
+    assert.equal(prompts.at(-1).text.endsWith('/etc/hosts has a typo'), true)
+    assert.equal(commandsRun.length, 2)
+    // @general becomes an agent attachment pointing at the mention.
+    receive({ type: 'send', text: 'ask @general to look' })
+    for (let i = 0; i < 200 && !prompts.at(-1).agents; i++) await new Promise((r) => setTimeout(r, 20))
+    const withAgent = prompts.at(-1)
+    const at = withAgent.text.indexOf('@general')
+    assert.deepEqual(withAgent.agents, [{ name: 'general', mention: { start: at, end: at + 8, text: '@general' } }])
+
+    // Opening a subagent shows its transcript; Back returns to the chat.
+    receive({ type: 'subagent', sessionID: 'ses_sub' })
+    const inSub = await until((s) => s.sessionID === 'ses_sub' && s.messages.length === 1)
+    assert.equal(inSub.messages[0].text, 'Found 3 files')
+    assert.deepEqual(inSub.trail.map((/** @type {any} */ t) => t.id), ['ses_1'])
+    assert.match(inSub.title, /Explore the repo/)
+    // A sessions refresh keeps the subagent open (it is not a top-level chat).
+    emitRef({ type: 'session.renamed', data: { sessionID: 'ses_1' } })
+    await new Promise((r) => setTimeout(r, 400))
+    assert.equal(posted.filter((m) => m.type === 'state').at(-1).sessionID, 'ses_sub')
+    receive({ type: 'back' })
+    const backAgain = await until((s) => s.sessionID === 'ses_1' && s.trail.length === 0)
+    assert.equal(backAgain.goal?.objective, 'ship the release')
+    receive({ type: 'subagent', sessionID: '../../etc' })
 
     // An empty send answers with a toast so the webview unlocks.
     receive({ type: 'send', text: '   ' })

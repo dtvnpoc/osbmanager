@@ -2,7 +2,7 @@ import { useState, useEffect, type ReactNode } from 'react'
 import { diffLines } from 'diff'
 import { LuDownload, LuRefreshCw } from 'react-icons/lu'
 import { Tabs } from '@chakra-ui/react'
-import { Block, Btn, ConfirmButton, Empty, Notice, Page, Spinner, ICON_SMALL } from '../ui'
+import { Block, Btn, Check, ConfirmButton, Empty, Notice, Page, Spinner, ICON_SMALL } from '../ui'
 import type {
   ManagerViewProps,
   Settings,
@@ -253,24 +253,23 @@ function Overview(props: Controls) {
       >
         <div className="groups">
           {state.groups.map((g) => (
-            <label key={g.id}>
-              <input
-                type="checkbox"
-                checked={profile.defaults.includes(g.id)}
-                onChange={(e) =>
-                  setProfile({
-                    ...profile,
-                    defaults: e.target.checked
-                      ? [...profile.defaults, g.id]
-                      : profile.defaults.filter((id) => id !== g.id),
-                  })
-                }
-              />
+            <Check
+              key={g.id}
+              checked={profile.defaults.includes(g.id)}
+              onChange={(c) =>
+                setProfile({
+                  ...profile,
+                  defaults: c
+                    ? [...profile.defaults, g.id]
+                    : profile.defaults.filter((id) => id !== g.id),
+                })
+              }
+            >
               <span>
                 {g.label}
                 <small>{g.patterns.join(', ')}</small>
               </span>
-            </label>
+            </Check>
           ))}
         </div>
         {profile.custom.map((p) => (
@@ -413,15 +412,13 @@ function Pull({
           {preview.files.map((f) => (
             <div key={f.path}>
               <div className="row">
-                <label>
-                  <input
-                    type="checkbox"
-                    disabled={f.status === 'unchanged'}
-                    checked={selected.includes(f.path)}
-                    onChange={() => toggle(f.path)}
-                  />
+                <Check
+                  disabled={f.status === 'unchanged'}
+                  checked={selected.includes(f.path)}
+                  onChange={() => toggle(f.path)}
+                >
                   {f.path} · {f.status}
-                </label>
+                </Check>
                 {f.status !== 'unchanged' && (
                   <Btn size="xs" onClick={() => setCompare(compare === f.path ? '' : f.path)}>
                     Diff
@@ -439,15 +436,14 @@ function Pull({
             </div>
           ))}
           {preview.logins.map((l) => (
-            <label key={l.id}>
-              <input
-                type="checkbox"
-                checked={selected.includes(l.id)}
-                disabled={l.status === 'unchanged'}
-                onChange={() => toggle(l.id)}
-              />
+            <Check
+              key={l.id}
+              checked={selected.includes(l.id)}
+              disabled={l.status === 'unchanged'}
+              onChange={() => toggle(l.id)}
+            >
               {l.integration_name || l.integration_id} · {l.label} · {l.kind} · {l.status}
-            </label>
+            </Check>
           ))}
           {!preview.files.length && !preview.logins.length && (
             <Empty>No matching items found.</Empty>

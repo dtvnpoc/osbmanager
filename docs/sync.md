@@ -498,7 +498,9 @@ The plugin finds its own OpenCode server, in this order:
    (`$XDG_STATE_HOME/opencode`, default `~/.local/state/opencode`) when its
    `pid` equals `process.pid` (the background service and the desktop app):
    its `url` and `password`.
-2. The `--port` and `--hostname` arguments of `opencode serve` in
+2. Under `opencode serve --service`, the service config
+   `~/.config/opencode/service.json` (`hostname`, `port`, `password`).
+3. The `--port` and `--hostname` arguments of `opencode serve` in
    `process.argv` (`0.0.0.0`, `::` or no hostname mean `127.0.0.1`), with the
    password from `OPENCODE_PASSWORD` or `OPENCODE_SERVER_PASSWORD`.
 

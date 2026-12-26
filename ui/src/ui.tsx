@@ -9,8 +9,45 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react'
+import { Checkbox } from '@chakra-ui/react'
 import { LuSearch, LuX } from 'react-icons/lu'
 import { isTouchDevice } from './format'
+
+/**
+ * A Chakra checkbox with its label; the one checkbox used across the UI.
+ * `children` is the label (any inline content).
+ */
+export function Check({
+  checked,
+  onChange,
+  disabled,
+  title,
+  className,
+  children,
+}: {
+  checked: boolean
+  onChange: (checked: boolean) => void
+  disabled?: boolean
+  title?: string
+  className?: string
+  children?: ReactNode
+}) {
+  return (
+    <Checkbox.Root
+      className={'osb-checkbox' + (className ? ` ${className}` : '')}
+      size="sm"
+      colorPalette="gray"
+      checked={checked}
+      disabled={disabled}
+      title={title}
+      onCheckedChange={(d) => onChange(d.checked === true)}
+    >
+      <Checkbox.HiddenInput />
+      <Checkbox.Control />
+      {children !== undefined ? <Checkbox.Label>{children}</Checkbox.Label> : null}
+    </Checkbox.Root>
+  )
+}
 
 /* ---------- icons (Lucide line icons through react-icons) ---------- */
 
@@ -157,14 +194,23 @@ export function Notice({
   return (
     <div
       className={
-        'osb-notice osb-notice-' + tone + (fade ? ' osb-notice-fade' : '') + (onClose ? ' has-close' : '')
+        'osb-notice osb-notice-' +
+        tone +
+        (fade ? ' osb-notice-fade' : '') +
+        (onClose ? ' has-close' : '')
       }
       role={tone === 'error' ? 'alert' : 'status'}
     >
       {title ? <strong>{title}</strong> : null}
       <span>{children}</span>
       {onClose ? (
-        <button type="button" className="osb-notice-close" aria-label="Dismiss" title="Dismiss" onClick={onClose}>
+        <button
+          type="button"
+          className="osb-notice-close"
+          aria-label="Dismiss"
+          title="Dismiss"
+          onClick={onClose}
+        >
           <LuX size={14} aria-hidden />
         </button>
       ) : null}
@@ -257,7 +303,8 @@ function visibleBox(el: HTMLElement) {
   for (const bar of document.elementsFromPoint(x, top + 1)) {
     if (!(bar instanceof HTMLElement) || bar.contains(el)) continue
     const position = getComputedStyle(bar).position
-    if (position === 'fixed' || position === 'sticky') top = Math.max(top, bar.getBoundingClientRect().bottom)
+    if (position === 'fixed' || position === 'sticky')
+      top = Math.max(top, bar.getBoundingClientRect().bottom)
   }
   return { top, bottom }
 }
@@ -321,7 +368,10 @@ export function Popup({
       <div
         ref={ref}
         className={
-          'osb-pop osb-pop-' + placement + (fit?.below ? ' is-below' : '') + (className ? ' ' + className : '')
+          'osb-pop osb-pop-' +
+          placement +
+          (fit?.below ? ' is-below' : '') +
+          (className ? ' ' + className : '')
         }
         style={fit ? { maxHeight: fit.max } : undefined}
         role="dialog"

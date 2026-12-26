@@ -308,3 +308,66 @@ test('snippets join the content key only when present', () => {
   assert.ok(lib.snippetFileOk('my global.code-snippets'))
   for (const bad of ['../x.json', 'a/b.json', '.x.json', 'x.txt', '', 'x\\y.json']) assert.ok(!lib.snippetFileOk(bad), bad)
 })
+
+test('parseSlashCommand runs known commands only', () => {
+  const commands = [{ name: 'goal' }, { name: 'review' }, { name: 'mcp:prompt' }]
+  assert.deepEqual(lib.parseSlashCommand('/goal ship it\nnow', commands), { name: 'goal', text: 'ship it\nnow' })
+  assert.deepEqual(lib.parseSlashCommand('  /review  ', commands), { name: 'review', text: '' })
+  assert.deepEqual(lib.parseSlashCommand('/mcp:prompt x', commands), { name: 'mcp:prompt', text: 'x' })
+  assert.equal(lib.parseSlashCommand('/etc/hosts is wrong', commands), undefined)
+  assert.equal(lib.parseSlashCommand('/unknown x', commands), undefined)
+  assert.equal(lib.parseSlashCommand('see /goal', commands), undefined)
+})
+
+test('matchCommands: prefix first, then substring', () => {
+  const commands = [{ name: 'review' }, { name: 'goal' }, { name: 'go-fast' }, { name: 'ungo' }]
+  assert.deepEqual(lib.matchCommands('/go', commands).map((c) => c.name), ['goal', 'go-fast', 'ungo'])
+  assert.equal(lib.matchCommands('/', commands).length, 4)
+  assert.deepEqual(lib.matchCommands('hello /go', commands), [])
+})
+
+test('agentMentions: known agents become attachments at their position', () => {
+  const agents = [{ id: 'general', name: 'General' }, { id: 'explore', name: 'Explore' }]
+  const text = 'ask @general and (@Explore), not me@general or @nobody; @general again'
+  const out = lib.agentMentions(text, agents)
+  assert.deepEqual(out.map((a) => a.name), ['general', 'explore'])
+  assert.equal(text.slice(out[0].mention.start, out[0].mention.end), '@general')
+  assert.equal(text.slice(out[1].mention.start, out[1].mention.end), '@Explore')
+})
+
+test('matchAgents completes the @word at the caret, subagents first', () => {
+  const agents = [{ id: 'build', name: 'Build', mode: 'primary' }, { id: 'bug-hunter', name: 'Bug', mode: 'subagent' }]
+  assert.deepEqual(lib.matchAgents('ask @bu', agents).items.map((a) => a.id), ['bug-hunter', 'build'])
+  assert.equal(lib.matchAgents('ask @bu', agents).query, 'bu')
+  assert.deepEqual(lib.matchAgents('mail a@bu', agents).items, [])
+})
+
+test('projectSubagents and projectGoal', () => {
+  const subs = lib.projectSubagents(
+    [
+      { id: 'ses_a', title: 'Old', agent: 'explore', time: { updated: 1 } },
+      { id: 'ses_b', title: 'Busy', agent: { id: 'general' }, time: { updated: 2 } },
+      { nope: true },
+    ],
+    new Set(['ses_b']),
+  )
+  assert.deepEqual(subs.map((s) => [s.id, s.agent, s.running]), [['ses_b', 'general', true], ['ses_a', 'explore', false]])
+  assert.equal(lib.projectGoal(null), null)
+  assert.deepEqual(lib.projectGoal({ objective: 'x', status: 'weird', rounds: 2 }), { objective: 'x', status: 'active', reason: '', rounds: 2 })
+})
+
+test('subagent tool rows carry the child session', () => {
+  const row = lib.projectTool({
+    id: 't1',
+    name: 'subagent',
+    state: {
+      status: 'completed',
+      input: { agent: 'explore', description: 'Look around', prompt: 'p' },
+      content: [{ type: 'text', text: 'The subagent is working in the background (sessionID: ses_child1). You will receive…' }],
+    },
+  })
+  assert.equal(row.child, 'ses_child1')
+  assert.equal(row.agent, 'explore')
+  assert.equal(row.subject, 'Look around')
+  assert.equal(lib.projectTool({ id: 't2', name: 'read', state: { content: 'sessionID: ses_x' } }).child, undefined)
+})

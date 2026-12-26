@@ -261,7 +261,16 @@ replaces the old one.
 | manager → client | `{ type: "request", id, method, params }`                                                       |
 | client → manager | `{ type: "response", id, result }` or `{ type: "response", id, error }`                         |
 
-The plugin reconnects with exponential backoff (1 s up to 60 s).
+The plugin reconnects with exponential backoff (1 s up to 15 s, plus jitter).
+A socket that stays silent for 50 s (no message and no pong) is treated as
+dead and replaced, so a half-open connection behind a proxy recovers on its
+own.
+
+The manager works on up to 64 requests per client at once. Further requests
+wait their turn for up to 30 s instead of failing; only then do they return
+`503 Client is busy`. A request the client fails returns `502` with the
+client's reason, for example
+`The client could not complete the request: Session not found: ses_…`.
 
 Messages are JSON, at most 2 MB before compression. The plugin offers
 `x-osb-compression: zstd-stream, zlib-stream` (zlib only on older Node). The

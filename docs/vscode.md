@@ -44,6 +44,21 @@ against the same OpenCode server and sessions:
   as an excerpt). **Ask OpenCode About Selection** (Ctrl+Alt+L) and the
   Explorer's **Add to OpenCode Context** add more. Files go to OpenCode as
   attachments (`files` with `file:` URIs), so it reads them itself.
+- Slash commands: typing `/` lists OpenCode's commands (`/goal`, `/review`,
+  `/init`, skills, MCP prompts); ↑/↓ and Enter or Tab pick one. A known
+  `/name …` is run with `POST /api/session/{id}/command`, so it behaves as
+  in the TUI; an unknown `/word` (such as a path) is sent as text. The ⋯
+  menu's **Run a command…** starts one.
+- `@agent` mentions: typing `@` lists agents, subagents first. A mentioned
+  agent goes with the prompt as an `agents` attachment, so the model can hand
+  the work to that subagent.
+- Subagents: a list above the transcript shows the session's subagents
+  (`@agent`, title, a spinner while one runs). Clicking one, or **Open
+  @agent** on its tool row, shows its transcript; **Back** returns to the
+  chat that started it.
+- Goals: a bar shows the session's goal (`/goal <objective>`), its status
+  and round, with **Pause**, **Resume** and **Clear** (`/goal pause|resume|clear`).
+  It follows the `rpc.opencode.goal.changed` event.
 - A "files changed" button that opens Source Control, and a status bar item
   that spins while the agent runs.
 

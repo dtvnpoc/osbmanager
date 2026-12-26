@@ -130,8 +130,69 @@
       tool.background
         ? h('div', { class: 'tool-bg' }, [h('span', { class: 'spinner', 'aria-hidden': 'true' }), 'Running in the background'])
         : null,
+      tool.child
+        ? h('button', {
+            type: 'button',
+            class: 'tool-open link',
+            text: `Open ${tool.agent ? '@' + tool.agent : 'subagent'}`,
+            title: 'Show what the subagent is doing',
+            onclick: () => post({ type: 'subagent', sessionID: tool.child }),
+          })
+        : null,
       open && hasBody ? h('pre', { class: 'tool-out' + (tool.error ? ' is-error' : ''), text: tool.error || tool.output }) : null,
     ])
+  }
+
+  /* ---------- goal, subagents ---------- */
+
+  const GOAL_LABEL = /** @type {Record<string, string>} */ ({ active: 'Goal', paused: 'Goal paused', complete: 'Goal met' })
+
+  function renderGoal() {
+    const goal = state.goal
+    if (!goal) return ui.goal.replaceChildren('')
+    const action = (/** @type {string} */ a, /** @type {string} */ label) =>
+      h('button', { type: 'button', class: 'link', text: label, onclick: () => post({ type: 'goal', action: a }) })
+    ui.goal.replaceChildren(
+      h('div', { class: `goal is-${goal.status}`, role: 'status' }, [
+        h('div', { class: 'goal-head' }, [
+          icon('target'),
+          h('strong', { text: GOAL_LABEL[goal.status] || 'Goal' }),
+          goal.rounds ? h('span', { class: 'muted small', text: `round ${goal.rounds}` }) : '',
+          h('span', { class: 'grow' }),
+          goal.status === 'active' ? action('pause', 'Pause') : '',
+          goal.status === 'paused' ? action('resume', 'Resume') : '',
+          action('clear', 'Clear'),
+        ]),
+        h('div', { class: 'goal-text', text: goal.objective, title: goal.objective }),
+        goal.reason ? h('div', { class: 'goal-reason muted small', text: goal.reason }) : '',
+      ]),
+    )
+  }
+
+  function renderSubagents() {
+    const list = state.subagents || []
+    const running = list.filter((/** @type {any} */ s) => s.running)
+    if (!list.length) return ui.subagents.replaceChildren('')
+    ui.subagents.replaceChildren(
+      h('details', { class: 'subagents', open: running.length ? true : undefined }, [
+        h('summary', {}, [
+          icon('bot'),
+          h('span', { text: `${list.length} subagent${list.length === 1 ? '' : 's'}` }),
+          running.length ? h('span', { class: 'pill', text: `${running.length} running` }) : '',
+        ]),
+        h(
+          'div',
+          { class: 'subagent-list' },
+          list.map((/** @type {any} */ s) =>
+            h('button', { type: 'button', class: 'subagent', title: s.title, onclick: () => post({ type: 'subagent', sessionID: s.id }) }, [
+              s.running ? h('span', { class: 'spinner', 'aria-label': 'Running' }) : icon('check'),
+              s.agent ? h('span', { class: 'subagent-agent', text: '@' + s.agent }) : '',
+              h('span', { class: 'ellipsis', text: s.title }),
+            ]),
+          ),
+        ),
+      ]),
+    )
   }
 
   /** @param {any} m */
@@ -547,11 +608,132 @@
     })
   )
   prompt.value = draftText
+
+  /* ---------- `/command` and `@agent` suggestions (same rules as lib.js) ---------- */
+
+  /** @type {{ kind: 'command' | 'agent', items: any[], index: number, start: number } | null} */
+  let suggest = null
+
+  function suggestions() {
+    if (!state) return null
+    const caret = prompt.selectionStart ?? prompt.value.length
+    const before = prompt.value.slice(0, caret)
+    const cmd = /^\/([\w.:-]*)$/.exec(before)
+    if (cmd) {
+      const q = cmd[1].toLowerCase()
+      const all = state.commands || []
+      const prefix = all.filter((/** @type {any} */ c) => c.name.toLowerCase().startsWith(q))
+      const rest = q ? all.filter((/** @type {any} */ c) => !c.name.toLowerCase().startsWith(q) && c.name.toLowerCase().includes(q)) : []
+      const items = [...prefix, ...rest].slice(0, 12)
+      return items.length ? { kind: /** @type {const} */ ('command'), items, start: 0 } : null
+    }
+    const at = /(^|[\s(])@([\w.-]*)$/.exec(before)
+    if (at) {
+      const q = at[2].toLowerCase()
+      const items = (state.mentionAgents || [])
+        .filter((/** @type {any} */ a) => a.id.toLowerCase().startsWith(q) || (a.name || '').toLowerCase().startsWith(q))
+        .sort((/** @type {any} */ a, /** @type {any} */ b) => Number(b.mode === 'subagent') - Number(a.mode === 'subagent'))
+        .slice(0, 10)
+      return items.length ? { kind: /** @type {const} */ ('agent'), items, start: caret - at[2].length - 1 } : null
+    }
+    return null
+  }
+
+  function updateSuggest() {
+    const found = suggestions()
+    if (!found) {
+      suggest = null
+      ui.suggest.hidden = true
+      ui.suggest.replaceChildren()
+      return
+    }
+    const index = suggest && suggest.kind === found.kind ? Math.min(suggest.index, found.items.length - 1) : 0
+    suggest = { ...found, index }
+    ui.suggest.hidden = false
+    ui.suggest.replaceChildren(
+      ...found.items.map((/** @type {any} */ item, i) =>
+        h(
+          'button',
+          {
+            type: 'button',
+            role: 'option',
+            class: 'suggest-item' + (i === index ? ' is-current' : ''),
+            'aria-selected': String(i === index),
+            onmousedown: (/** @type {Event} */ e) => e.preventDefault(),
+            onclick: () => pickSuggest(i),
+          },
+          found.kind === 'command'
+            ? [h('span', { class: 'suggest-name', text: '/' + item.name }), h('span', { class: 'menu-hint ellipsis', text: item.description || '' })]
+            : [
+                h('span', { class: 'suggest-name', text: '@' + item.id }),
+                h('span', { class: 'menu-hint ellipsis', text: (item.mode === 'subagent' ? 'subagent' : item.mode) + (item.description ? ' · ' + item.description : '') }),
+              ],
+        ),
+      ),
+    )
+  }
+
+  /** @param {number} i */
+  function pickSuggest(i) {
+    if (!suggest) return
+    const item = suggest.items[i]
+    const caret = prompt.selectionStart ?? prompt.value.length
+    const insert = suggest.kind === 'command' ? `/${item.name} ` : `@${item.id} `
+    prompt.value = prompt.value.slice(0, suggest.start) + insert + prompt.value.slice(caret)
+    const pos = suggest.start + insert.length
+    prompt.setSelectionRange(pos, pos)
+    draftText = prompt.value
+    vscode.setState({ draft: draftText })
+    prompt.focus()
+    updateSuggest()
+    renderSend()
+  }
+
+  prompt.addEventListener('input', updateSuggest)
+  prompt.addEventListener('click', updateSuggest)
+  prompt.addEventListener('blur', () => setTimeout(() => {
+    if (document.activeElement !== prompt) {
+      suggest = null
+      ui.suggest.hidden = true
+    }
+  }, 150))
+  // Runs before the Enter-to-send handler (capture), so Enter picks a suggestion.
+  prompt.addEventListener(
+    'keydown',
+    (e) => {
+      if (!suggest || ui.suggest.hidden) return
+      const n = suggest.items.length
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        suggest.index = (suggest.index + (e.key === 'ArrowDown' ? 1 : n - 1)) % n
+        updateSuggest()
+      } else if ((e.key === 'Enter' && !e.shiftKey && !e.isComposing) || e.key === 'Tab') {
+        // A complete `/command` with Enter sends instead of re-picking it.
+        const typed = prompt.value.slice(0, prompt.selectionStart ?? 0)
+        const exact = suggest.kind === 'command' && suggest.items.some((c) => '/' + c.name === typed) && e.key === 'Enter'
+        if (exact) return
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        pickSuggest(suggest.index)
+      } else if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        suggest = null
+        ui.suggest.hidden = true
+      }
+    },
+    true,
+  )
+
   const sendButton = h('button', { type: 'button', class: 'send primary', onclick: () => send() }, [icon('send')])
 
   const ui = {
     header: h('div', { class: 'header' }),
     banner: h('div', { class: 'banner-slot' }),
+    goal: h('div', { class: 'goal-slot' }),
+    subagents: h('div', { class: 'subagents-slot' }),
+    suggest: h('div', { class: 'suggest', role: 'listbox', 'aria-label': 'Suggestions', hidden: true }),
     transcript: h('div', { class: 'transcript', role: 'log', 'aria-live': 'polite', 'aria-label': 'Conversation' }),
     requests: h('div', { class: 'requests' }),
     changes: h('div', { class: 'changes-slot' }),
@@ -562,8 +744,8 @@
     const t = ui.transcript
     stick = t.scrollHeight - t.scrollTop - t.clientHeight < 60
   })
-  const composer = h('div', { class: 'composer' }, [ui.chips, prompt, h('div', { class: 'toolbar' }, [ui.pickers, h('span', { class: 'grow' }), sendButton])])
-  app.replaceChildren(ui.header, ui.banner, ui.transcript, ui.requests, ui.changes, composer)
+  const composer = h('div', { class: 'composer' }, [ui.suggest, ui.chips, prompt, h('div', { class: 'toolbar' }, [ui.pickers, h('span', { class: 'grow' }), sendButton])])
+  app.replaceChildren(ui.header, ui.banner, ui.goal, ui.subagents, ui.transcript, ui.requests, ui.changes, composer)
 
   function renderSend() {
     const label = state?.busy ? 'Steer the running agent' : 'Send'
@@ -572,14 +754,15 @@
     sendButton.toggleAttribute('disabled', sending || !draftText.trim())
     prompt.placeholder = state?.busy
       ? 'Steer the running agent… (Enter to send)'
-      : 'Ask OpenCode… (Enter to send, Shift+Enter for a new line)'
+      : 'Ask OpenCode… (/ for commands, @ for agents, Enter to send)'
   }
 
   function render() {
     if (!state) return
     app.dataset.state = state.connected ? 'ready' : 'offline'
 
-    section('header', [state.sessions, state.sessionID, state.busy, state.workspace, state.draft, state.autoApprove], () => {
+    section('header', [state.sessions, state.sessionID, state.busy, state.workspace, state.draft, state.autoApprove, state.trail, state.title], () => {
+      const trail = state.trail || []
       const NEW = '__new__'
       const sessions = [
         { value: NEW, label: '+ New chat', hint: '' },
@@ -597,8 +780,9 @@
         (id) => post(id === NEW ? { type: 'new' } : { type: 'select', sessionID: id }),
         'session-picker',
       )
-      // The picker shows the title; a draft says what it is.
+      // The picker shows the title; a draft says what it is; a subagent its parent chat.
       if (state.draft) /** @type {HTMLElement} */ (chat.querySelector('.ellipsis')).textContent = 'New chat'
+      else if (trail.length) /** @type {HTMLElement} */ (chat.querySelector('.ellipsis')).textContent = trail[0].title || 'Chat'
       const more = h(
         'button',
         { type: 'button', class: 'icon-btn more', title: 'More actions', 'aria-label': 'More actions', 'aria-haspopup': 'menu' },
@@ -615,6 +799,7 @@
                 { value: 'delete', label: 'Delete chat…' },
               ]
             : []),
+          ...(state.sessionID || state.draft ? [{ value: 'slash', label: 'Run a command…', hint: '/' }] : []),
           { value: 'cleanup', label: 'Delete empty chats…' },
           { value: 'auto', label: (state.autoApprove ? '✓ ' : '') + 'Auto-approve permissions', hint: state.autoApprove ? 'on' : 'off' },
           { value: 'workspace', label: 'Switch folder…', hint: state.workspaceName || '' },
@@ -624,6 +809,12 @@
           if (v === 'rename') post({ type: 'rename', sessionID: state.sessionID })
           else if (v === 'delete') post({ type: 'delete', sessionID: state.sessionID })
           else if (v === 'auto') post({ type: 'autoApprove', on: !state.autoApprove })
+          else if (v === 'slash') {
+            prompt.value = draftText = '/'
+            vscode.setState({ draft: draftText })
+            prompt.focus()
+            updateSuggest()
+          }
           else post({ type: v })
         }, 'Action')
       })
@@ -637,6 +828,16 @@
           h('button', { type: 'button', class: 'new-chat', title: 'Start a new chat', onclick: () => post({ type: 'new' }) }, [icon('add'), h('span', { text: 'New' })]),
           more,
         ]),
+        trail.length
+          ? h('div', { class: 'header-row sub subagent-trail' }, [
+              h('button', { type: 'button', class: 'link', title: 'Back to the chat that started this subagent', onclick: () => post({ type: 'back' }) }, [
+                icon('left'),
+                h('span', { text: 'Back' }),
+              ]),
+              icon('bot'),
+              h('span', { class: 'ellipsis', text: state.title || 'Subagent', title: state.title || '' }),
+            ])
+          : '',
         h('div', { class: 'header-row sub' }, [
           h(
             'button',
@@ -668,6 +869,8 @@
       )
     })
 
+    section('goal', state.goal, renderGoal)
+    section('subagents', state.subagents, renderSubagents)
     section('transcript', [state.messages, state.busy, state.sessionID, state.draft, state.workspaceName], renderTranscript)
     section('requests', [state.permissions, state.forms], renderRequests)
 
@@ -769,6 +972,8 @@
       prompt.value = ''
       vscode.setState({ draft: '' })
       stick = true
+      suggest = null
+      ui.suggest.hidden = true
     }
     if (msg.sent || msg.toast) sending = false
     render()

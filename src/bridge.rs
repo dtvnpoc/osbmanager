@@ -10,8 +10,13 @@ use tokio::{
     time,
 };
 
-const MAX_PENDING_TOTAL: usize = 256;
-const MAX_PENDING_PER_CLIENT: usize = 16;
+// A page load, plugin views and a session move together easily have a few
+// dozen calls in flight; 16 refused the rest at once as "Client is busy".
+const MAX_PENDING_TOTAL: usize = 2048;
+/// Calls one client works on at once; more wait in line (see `call`).
+pub const MAX_PENDING_PER_CLIENT: usize = 64;
+/// How long a call waits for its turn and room in a client's send queue.
+const QUEUE_WAIT: Duration = Duration::from_secs(30);
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const LONG_RPC_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -22,6 +27,8 @@ pub struct PeerHandle {
     pub outbound: mpsc::Sender<Value>,
     pub settings: watch::Sender<Settings>,
     pub close: watch::Sender<bool>,
+    /// Turns for RPCs in flight to this client (`MAX_PENDING_PER_CLIENT`).
+    pub slots: Arc<tokio::sync::Semaphore>,
 }
 
 #[derive(Clone, Default)]
@@ -76,6 +83,7 @@ impl ClientBridge {
 
         if let Some(previous) = previous {
             let _ = previous.close.send(true);
+            previous.slots.close();
             self.fail_generation(&previous.generation);
         }
     }
@@ -86,7 +94,9 @@ impl ClientBridge {
             .get(client_id)
             .is_some_and(|peer| peer.generation == generation)
         {
-            peers.remove(client_id);
+            if let Some(peer) = peers.remove(client_id) {
+                peer.slots.close();
+            }
         }
         drop(peers);
         self.fail_generation(generation);
@@ -100,6 +110,7 @@ impl ClientBridge {
             .remove(client_id);
         if let Some(peer) = peer {
             let _ = peer.close.send(true);
+            peer.slots.close();
             self.fail_generation(&peer.generation);
         }
     }
@@ -149,7 +160,21 @@ impl ClientBridge {
         let request_id = uuid::Uuid::new_v4().to_string();
         let (reply, response) = oneshot::channel();
 
-        {
+        // Calls beyond what one client works on at once wait their turn
+        // (bounded by QUEUE_WAIT) instead of failing with "Client is busy".
+        let slots = {
+            let peers = self.peers.lock().expect("peer registry lock poisoned");
+            let peer = peers
+                .get(client_id)
+                .ok_or_else(|| ApiError::unavailable("Client offline"))?;
+            peer.slots.clone()
+        };
+        let _slot = time::timeout(QUEUE_WAIT, slots.acquire_owned())
+            .await
+            .map_err(|_| ApiError::unavailable("Client is busy"))?
+            .map_err(|_| ApiError::unavailable("Client disconnected"))?;
+
+        let (outbound, frame) = {
             let peers = self.peers.lock().expect("peer registry lock poisoned");
             let peer = peers
                 .get(client_id)
@@ -161,13 +186,8 @@ impl ClientBridge {
             {
                 return Err(ApiError::bad_request("Sync is not enabled on this machine"));
             }
-            let client_pending = pending
-                .values()
-                .filter(|request| request.client_id == client_id)
-                .count();
-
-            if pending.len() >= MAX_PENDING_TOTAL || client_pending >= MAX_PENDING_PER_CLIENT {
-                return Err(ApiError::unavailable("Client is busy"));
+            if pending.len() >= MAX_PENDING_TOTAL {
+                return Err(ApiError::unavailable("Manager is busy"));
             }
 
             pending.insert(
@@ -185,16 +205,20 @@ impl ClientBridge {
                 "method": method,
                 "params": params,
             });
-            if peer.outbound.try_send(frame).is_err() {
-                pending.remove(&request_id);
-                return Err(ApiError::unavailable("Client is busy"));
-            }
-        }
+            (peer.outbound.clone(), frame)
+        };
 
         let _cleanup = PendingCleanup {
             pending: self.pending.clone(),
             request_id,
         };
+        // A full queue (a burst of calls, a slow link) waits for room instead
+        // of failing at once; the socket drains it within milliseconds.
+        match time::timeout(QUEUE_WAIT, outbound.send(frame)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => return Err(ApiError::unavailable("Client disconnected")),
+            Err(_) => return Err(ApiError::unavailable("Client is busy")),
+        }
 
         time::timeout(timeout, response)
             .await
@@ -228,7 +252,7 @@ impl ClientBridge {
             let result = if frame.get("error").is_some_and(|error| !error.is_null()) {
                 Err(ApiError::new(
                     axum::http::StatusCode::BAD_GATEWAY,
-                    "Client operation failed",
+                    client_error(frame),
                 ))
             } else {
                 frame
@@ -243,6 +267,39 @@ impl ClientBridge {
     fn fail_generation(&self, generation: &str) {
         if let Ok(mut pending) = self.pending.lock() {
             pending.retain(|_, request| request.generation != generation);
+        }
+    }
+}
+
+/// The plugin's error code, as a message the UI can show. "Client operation
+/// failed" alone said nothing about what to do.
+fn client_error(frame: &Value) -> String {
+    let code = frame
+        .get("error")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    match code {
+        "response_too_large" => "The answer is too large to send through the manager".into(),
+        "sync_disabled" => "Sync is not enabled on this machine".into(),
+        "credentials_unavailable" => "The client could not read its saved logins".into(),
+        "request_failed" | "" => match frame.get("message").and_then(Value::as_str) {
+            Some(message) if !message.trim().is_empty() => {
+                let short: String = message
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(300)
+                    .collect();
+                format!("The client could not complete the request: {short}")
+            }
+            _ => "The client could not complete the request".into(),
+        },
+        other => {
+            let short: String = other
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(200)
+                .collect();
+            format!("Client operation failed: {short}")
         }
     }
 }

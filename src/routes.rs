@@ -538,7 +538,8 @@ async fn run_client_socket(
     }
 
     let generation = uuid::Uuid::new_v4().to_string();
-    let (outbound_tx, mut outbound_rx) = mpsc::channel(32);
+    // Room for bursts of RPCs (bridge.rs waits when it is full).
+    let (outbound_tx, mut outbound_rx) = mpsc::channel(256);
     let (settings_tx, mut settings_rx) = watch::channel(crate::settings::Settings::default());
     let (close_tx, mut close_rx) = watch::channel(false);
     state.bridge.register(
@@ -549,6 +550,9 @@ async fn run_client_socket(
             outbound: outbound_tx,
             settings: settings_tx,
             close: close_tx,
+            slots: std::sync::Arc::new(tokio::sync::Semaphore::new(
+                crate::bridge::MAX_PENDING_PER_CLIENT,
+            )),
         },
     );
 
@@ -577,6 +581,7 @@ async fn run_client_socket(
         ) >= (0, 2, 3)
     });
     let mut main_config_skipped = false;
+    let (published_tx, mut published_rx) = mpsc::channel::<(i64, Value)>(4);
     let mut heartbeat = time::interval(Duration::from_secs(15));
     let mut last_seen = Instant::now();
 
@@ -611,33 +616,50 @@ async fn run_client_socket(
                         }
                     }
                     if shared_config {
-                        match crate::sandbox::publish(&state).await {
-                            Ok(revision) if revision != current_revision => continue,
-                            Ok(_) => {},
-                            Err(error) => {
-                                eprintln!("Could not update sandbox config: {}", error.message());
-                                let _ = state.record_settings_result(
-                                    &client_id, &generation, current_revision,
-                                    Some("Shared config update failed; check the manager log and retry sync"),
-                                    vec![],
-                                );
-                                continue;
+                        // Publishing waits on Docker, which a sandbox being
+                        // created or removed can keep busy for a minute. The
+                        // socket must keep answering pings and RPC replies
+                        // meanwhile, so the frame goes out once it is done.
+                        let (state, done, revision) = (state.clone(), published_tx.clone(), current_revision);
+                        let (client_id, generation) = (client_id.clone(), generation.clone());
+                        tokio::spawn(async move {
+                            match crate::sandbox::publish(&state).await {
+                                Ok(published) if published == revision => {
+                                    let _ = done.send((revision, frame)).await;
+                                }
+                                Ok(_) => {}
+                                Err(error) => {
+                                    eprintln!("Could not update sandbox config: {}", error.message());
+                                    let _ = state.record_settings_result(
+                                        &client_id, &generation, revision,
+                                        Some("Shared config update failed; check the manager log and retry sync"),
+                                        vec![],
+                                    );
+                                }
                             }
-                        }
+                        });
+                        continue;
                     }
                     if socket.send_json(frame).await.is_err() {
                         break;
                     }
-                    if shared_config {
-                        // The socket must keep processing inbound RPC replies.
-                        let bridge = state.bridge.clone();
-                        let id = client_id.clone();
-                        tokio::spawn(async move {
-                            if let Err(e) = bridge.call(&id, "config.reload".into(), json!({})).await {
-                                eprintln!("Sandbox {id} reload: {}", e.message());
-                            }
-                        });
+                }
+                published = published_rx.recv() => {
+                    let Some((revision, frame)) = published else { break };
+                    // A newer revision arrived while this one was published.
+                    if revision != current_revision {
+                        continue;
                     }
+                    if socket.send_json(frame).await.is_err() {
+                        break;
+                    }
+                    let bridge = state.bridge.clone();
+                    let id = client_id.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = bridge.call(&id, "config.reload".into(), json!({})).await {
+                            eprintln!("Sandbox {id} reload: {}", e.message());
+                        }
+                    });
                 }
                 outbound = outbound_rx.recv() => {
                     let Some(frame) = outbound else { break };

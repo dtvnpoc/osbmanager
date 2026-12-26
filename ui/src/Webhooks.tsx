@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { LuPlus, LuSend, LuWebhook } from 'react-icons/lu'
 import type { Client, SyncApi } from './types'
-import { Block, Btn, ConfirmButton, Empty, ICON_SMALL, Notice, Spinner, Tag } from './ui'
+import { Block, Btn, Check, ConfirmButton, Empty, ICON_SMALL, Notice, Spinner, Tag } from './ui'
 
 type Webhook = {
   id: string
@@ -65,7 +65,9 @@ export function WebhooksSettings({ api, clients }: { api: SyncApi; clients: Clie
     void load()
   }, [load])
 
-  const secretOk = draft ? (draft.id && !draft.secret) || (draft.secret.length >= 16 && draft.secret.length <= 256) : false
+  const secretOk = draft
+    ? (draft.id && !draft.secret) || (draft.secret.length >= 16 && draft.secret.length <= 256)
+    : false
   const urlOk = draft ? /^https?:\/\/\S+$/i.test(draft.url.trim()) : false
   const canSave = !!draft && urlOk && secretOk && draft.events.length > 0 && !saving
 
@@ -126,7 +128,10 @@ export function WebhooksSettings({ api, clients }: { api: SyncApi; clients: Clie
         'POST',
       )
       if (result.ok) setNotice(`Test delivered (HTTP ${result.status}).`)
-      else setError(result.error ? `Test failed: ${result.error}` : `Test failed (HTTP ${result.status}).`)
+      else
+        setError(
+          result.error ? `Test failed: ${result.error}` : `Test failed (HTTP ${result.status}).`,
+        )
       await load()
     } catch (caught) {
       setError(errorText(caught))
@@ -166,12 +171,18 @@ export function WebhooksSettings({ api, clients }: { api: SyncApi; clients: Clie
                 className="osb-input osb-mono"
                 autoComplete="off"
                 spellCheck={false}
-                placeholder={draft.id ? 'Leave empty to keep the saved secret' : '16 to 256 characters'}
+                placeholder={
+                  draft.id ? 'Leave empty to keep the saved secret' : '16 to 256 characters'
+                }
                 value={draft.secret}
                 aria-invalid={!!draft.secret && !secretOk}
                 onChange={(e) => setDraft({ ...draft, secret: e.target.value })}
               />
-              <Btn size="xs" variant="outline" onClick={() => setDraft({ ...draft, secret: randomSecret() })}>
+              <Btn
+                size="xs"
+                variant="outline"
+                onClick={() => setDraft({ ...draft, secret: randomSecret() })}
+              >
                 Generate
               </Btn>
             </span>
@@ -186,68 +197,67 @@ export function WebhooksSettings({ api, clients }: { api: SyncApi; clients: Clie
             <legend>Send when</legend>
             <div className="osb-hook-checks">
               {EVENTS.map((event) => (
-                <label key={event.id} className="osb-hook-check">
-                  <input
-                    type="checkbox"
-                    checked={draft.events.includes(event.id)}
-                    onChange={(e) =>
-                      setDraft({
-                        ...draft,
-                        events: e.target.checked
-                          ? [...draft.events, event.id]
-                          : draft.events.filter((id) => id !== event.id),
-                      })
-                    }
-                  />
-                  <span>{event.label}</span>
-                  <code>{event.id}</code>
-                </label>
+                <Check
+                  key={event.id}
+                  className="osb-hook-check"
+                  checked={draft.events.includes(event.id)}
+                  onChange={(c) =>
+                    setDraft({
+                      ...draft,
+                      events: c
+                        ? [...draft.events, event.id]
+                        : draft.events.filter((id) => id !== event.id),
+                    })
+                  }
+                >
+                  <span>{event.label}</span> <code>{event.id}</code>
+                </Check>
               ))}
             </div>
-            {draft.events.length === 0 ? <small className="osb-field-error">Pick at least one.</small> : null}
+            {draft.events.length === 0 ? (
+              <small className="osb-field-error">Pick at least one.</small>
+            ) : null}
           </fieldset>
 
           {clients.length ? (
             <fieldset className="osb-hook-set">
               <legend>Computers</legend>
               <div className="osb-hook-checks">
-                <label className="osb-hook-check">
-                  <input
-                    type="checkbox"
-                    checked={draft.clients.length === 0}
-                    onChange={() => setDraft({ ...draft, clients: [] })}
-                  />
-                  <span>All computers</span>
-                </label>
+                <Check
+                  className="osb-hook-check"
+                  checked={draft.clients.length === 0}
+                  onChange={() => setDraft({ ...draft, clients: [] })}
+                >
+                  All computers
+                </Check>
                 {clients.map((client) => (
-                  <label key={client.id} className="osb-hook-check">
-                    <input
-                      type="checkbox"
-                      checked={draft.clients.includes(client.id)}
-                      onChange={(e) =>
-                        setDraft({
-                          ...draft,
-                          clients: e.target.checked
-                            ? [...draft.clients, client.id]
-                            : draft.clients.filter((id) => id !== client.id),
-                        })
-                      }
-                    />
-                    <span>{client.name || client.id.slice(0, 8)}</span>
-                  </label>
+                  <Check
+                    key={client.id}
+                    className="osb-hook-check"
+                    checked={draft.clients.includes(client.id)}
+                    onChange={(c) =>
+                      setDraft({
+                        ...draft,
+                        clients: c
+                          ? [...draft.clients, client.id]
+                          : draft.clients.filter((id) => id !== client.id),
+                      })
+                    }
+                  >
+                    {client.name || client.id.slice(0, 8)}
+                  </Check>
                 ))}
               </div>
             </fieldset>
           ) : null}
 
-          <label className="osb-hook-check">
-            <input
-              type="checkbox"
-              checked={draft.enabled}
-              onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })}
-            />
-            <span>Enabled</span>
-          </label>
+          <Check
+            className="osb-hook-check"
+            checked={draft.enabled}
+            onChange={(c) => setDraft({ ...draft, enabled: c })}
+          >
+            Enabled
+          </Check>
 
           <div className="osb-hook-actions">
             <Btn variant="outline" disabled={saving} onClick={() => setDraft(null)}>
@@ -284,7 +294,9 @@ export function WebhooksSettings({ api, clients }: { api: SyncApi; clients: Clie
           <Spinner /> Loading…
         </span>
       ) : hooks.length === 0 ? (
-        draft ? null : <Empty>No webhooks yet.</Empty>
+        draft ? null : (
+          <Empty>No webhooks yet.</Empty>
+        )
       ) : (
         <ul className="osb-hooks">
           {hooks.map((hook) => (
@@ -307,7 +319,9 @@ export function WebhooksSettings({ api, clients }: { api: SyncApi; clients: Clie
                       .join(' · ')}
                   </span>
                   <span className="osb-hook-events">
-                    {hook.clients.length ? hook.clients.map(clientName).join(', ') : 'All computers'}
+                    {hook.clients.length
+                      ? hook.clients.map(clientName).join(', ')
+                      : 'All computers'}
                   </span>
                 </div>
               </div>
@@ -342,7 +356,11 @@ export function WebhooksSettings({ api, clients }: { api: SyncApi; clients: Clie
                 >
                   Edit
                 </Btn>
-                <ConfirmButton label="Delete" confirmLabel="Delete webhook" onConfirm={() => void remove(hook)} />
+                <ConfirmButton
+                  label="Delete"
+                  confirmLabel="Delete webhook"
+                  onConfirm={() => void remove(hook)}
+                />
               </div>
             </li>
           ))}

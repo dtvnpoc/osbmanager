@@ -226,6 +226,7 @@ fn client() -> &'static reqwest::Client {
             .no_proxy()
             .connect_timeout(Duration::from_secs(5))
             .pool_idle_timeout(Duration::from_secs(60))
+            .tcp_nodelay(true)
             .build()
             .expect("HTTP client")
     })
@@ -419,6 +420,8 @@ async fn websocket(
     }
     let connect = tokio::time::timeout(Duration::from_secs(10), async {
         let stream = tokio::net::TcpStream::connect(&target.address).await?;
+        // VS Code's protocol is many small frames; Nagle would hold each one back.
+        stream.set_nodelay(true)?;
         let config = tungstenite::protocol::WebSocketConfig::default()
             .max_message_size(Some(MAX_WS_MESSAGE))
             .max_frame_size(Some(MAX_WS_MESSAGE));

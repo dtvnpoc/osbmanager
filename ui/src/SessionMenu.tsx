@@ -1,5 +1,11 @@
 import { useState } from 'react'
-import { LuArchive, LuArrowRightLeft, LuExternalLink, LuFolderInput, LuTrash2 } from 'react-icons/lu'
+import {
+  LuArchive,
+  LuArrowRightLeft,
+  LuExternalLink,
+  LuFolderInput,
+  LuTrash2,
+} from 'react-icons/lu'
 import { useContextMenu, type MenuItem } from './ContextMenu'
 import { atLeast, inProject, projectFor, shortId } from './format'
 import { OpenProjectDialog } from './OpenProject'
@@ -18,7 +24,14 @@ type Step =
   | { kind: 'project'; session: MenuSession; projects: Project[] | null; error?: string }
   | { kind: 'client'; session: MenuSession }
   | { kind: 'target'; session: MenuSession; to: Client; projects: Project[] | null; error?: string }
-  | { kind: 'moving'; session: MenuSession; to: Client; directory: string; error?: string }
+  | {
+      kind: 'moving'
+      session: MenuSession
+      to: Client
+      directory: string
+      error?: string
+      progress?: string
+    }
 
 type Props = Pick<
   ManagerViewProps,
@@ -40,7 +53,8 @@ type Props = Pick<
 }
 
 /** Clients that can run the transfer (OpenCode API relay, plugin 0.2.104+). */
-const canTransfer = (client: Client | undefined) => !!client?.online && atLeast(client.plugin_version, '0.2.104')
+const canTransfer = (client: Client | undefined) =>
+  !!client?.online && atLeast(client.plugin_version, '0.2.104')
 
 /**
  * Right-click / press-and-hold menu for session rows: open, move to another project,
@@ -60,12 +74,24 @@ export function useSessionMenu(props: Props) {
   }
 
   const openProjectStep = (session: MenuSession) => {
-    setStep({ kind: 'project', session, projects: session.clientId === selectedClient && projects.length ? projects : null })
+    setStep({
+      kind: 'project',
+      session,
+      projects: session.clientId === selectedClient && projects.length ? projects : null,
+    })
     if (session.clientId !== selectedClient || !projects.length) {
       loadProjects(session.clientId)
-        .then((list) => setStep((s) => (s?.kind === 'project' && s.session.id === session.id ? { ...s, projects: list } : s)))
+        .then((list) =>
+          setStep((s) =>
+            s?.kind === 'project' && s.session.id === session.id ? { ...s, projects: list } : s,
+          ),
+        )
         .catch((caught) =>
-          setStep((s) => (s?.kind === 'project' ? { ...s, projects: [], error: String((caught as Error)?.message ?? caught) } : s)),
+          setStep((s) =>
+            s?.kind === 'project'
+              ? { ...s, projects: [], error: String((caught as Error)?.message ?? caught) }
+              : s,
+          ),
         )
     }
   }
@@ -73,16 +99,37 @@ export function useSessionMenu(props: Props) {
   const openTargetStep = (session: MenuSession, to: Client) => {
     setStep({ kind: 'target', session, to, projects: null })
     loadProjects(to.id)
-      .then((list) => setStep((s) => (s?.kind === 'target' && s.to.id === to.id ? { ...s, projects: list } : s)))
+      .then((list) =>
+        setStep((s) => (s?.kind === 'target' && s.to.id === to.id ? { ...s, projects: list } : s)),
+      )
       .catch((caught) =>
-        setStep((s) => (s?.kind === 'target' ? { ...s, projects: [], error: String((caught as Error)?.message ?? caught) } : s)),
+        setStep((s) =>
+          s?.kind === 'target'
+            ? { ...s, projects: [], error: String((caught as Error)?.message ?? caught) }
+            : s,
+        ),
       )
   }
 
   const transfer = async (session: MenuSession, to: Client, directory: string) => {
     setStep({ kind: 'moving', session, to, directory })
     try {
-      const id = await props.onSessionTransfer!(session.clientId, session.id, to.id, directory)
+      const label = {
+        list: 'Finding child sessions',
+        export: 'Exporting',
+        import: 'Importing',
+        delete: 'Removing the original',
+      }
+      const id = await props.onSessionTransfer!(
+        session.clientId,
+        session.id,
+        to.id,
+        directory,
+        (p) => {
+          const progress = p.step === 'list' ? label.list : `${label[p.step]} ${p.done}/${p.total}`
+          setStep((s) => (s?.kind === 'moving' && !s.error ? { ...s, progress } : s))
+        },
+      )
       setStep(null)
       props.onMoved(session, to.id, id)
     } catch (caught) {
@@ -228,10 +275,12 @@ export function useSessionMenu(props: Props) {
     const list: PickItem[] = (step.projects ?? []).map((project) => ({
       id: project.id,
       label: `${project.name} ${project.directory}`,
-      title: project.name || project.directory.split(/[\\/]/).filter(Boolean).pop() || project.directory,
+      title:
+        project.name || project.directory.split(/[\\/]/).filter(Boolean).pop() || project.directory,
       description: project.directory,
       active: current?.id === project.id,
-      disabled: !!session.directory && inProject(session.directory, project) && current?.id === project.id,
+      disabled:
+        !!session.directory && inProject(session.directory, project) && current?.id === project.id,
       right: current?.id === project.id ? <span className="osb-muted">current</span> : undefined,
       onSelect: () => {
         close()
@@ -283,7 +332,8 @@ export function useSessionMenu(props: Props) {
     const list: PickItem[] = (step.projects ?? []).map((project) => ({
       id: project.id,
       label: `${project.name} ${project.directory}`,
-      title: project.name || project.directory.split(/[\\/]/).filter(Boolean).pop() || project.directory,
+      title:
+        project.name || project.directory.split(/[\\/]/).filter(Boolean).pop() || project.directory,
       description: project.directory,
       onSelect: () => void transfer(session, to, project.directory),
     }))
@@ -311,7 +361,12 @@ export function useSessionMenu(props: Props) {
   } else if (step?.kind === 'moving') {
     const { session, to, directory, error } = step
     dialog = (
-      <Popup placement="center" title="Move session" onClose={error ? close : () => undefined} className="osb-smenu-dialog">
+      <Popup
+        placement="center"
+        title="Move session"
+        onClose={error ? close : () => undefined}
+        className="osb-smenu-dialog"
+      >
         <div className="osb-smenu-body">
           {error ? (
             <>
@@ -324,8 +379,14 @@ export function useSessionMenu(props: Props) {
             </>
           ) : (
             <p className="osb-wrap osb-smenu-progress">
-              <Spinner /> Moving <strong>{titleOf(session)}</strong> to {to.name || shortId(to.id)} ·{' '}
-              <span className="osb-muted">{directory}</span>
+              <Spinner /> Moving <strong>{titleOf(session)}</strong> to {to.name || shortId(to.id)}{' '}
+              · <span className="osb-muted">{directory}</span>
+              {step.progress ? (
+                <>
+                  <br />
+                  <span className="osb-muted">{step.progress}</span>
+                </>
+              ) : null}
             </p>
           )}
         </div>

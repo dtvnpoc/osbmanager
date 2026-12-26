@@ -86,7 +86,15 @@ type DetailParts = { messages?: boolean; info?: boolean; permissions?: boolean; 
 const ALL_PARTS: DetailParts = { messages: true, info: true, permissions: true, forms: true }
 
 /** Pages about the selected client. GUI plugins act on that client, so only these show them. */
-const CLIENT_VIEWS = new Set(['home', 'session', 'archives', 'import', 'plugins', 'api', 'workspace'])
+const CLIENT_VIEWS = new Set([
+  'home',
+  'session',
+  'archives',
+  'import',
+  'plugins',
+  'api',
+  'workspace',
+])
 
 export default function App() {
   const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) ?? '')
@@ -457,7 +465,9 @@ export default function App() {
           const listed = known.get(entry.id)
           if (!listed) return true
           if (entry.title !== undefined && entry.title !== listed.title) return true
-          return entry.updated && listed.updated ? toMs(entry.updated) - toMs(listed.updated) > 60_000 : false
+          return entry.updated && listed.updated
+            ? toMs(entry.updated) - toMs(listed.updated) > 60_000
+            : false
         })
       if (stale) soon()
     })
@@ -483,7 +493,16 @@ export default function App() {
       offStatus()
       offClients()
     }
-  }, [handleError, rpc, selectedClient, selectedOnline, token, extended, searchKey, sessionListRevision])
+  }, [
+    handleError,
+    rpc,
+    selectedClient,
+    selectedOnline,
+    token,
+    extended,
+    searchKey,
+    sessionListRevision,
+  ])
 
   async function loadMore() {
     if (!nextCursor || moreBusy) return
@@ -605,8 +624,7 @@ export default function App() {
     const timer = window.setInterval(() => {
       if (liveCapableRef.current) return
       const last = messagesRef.current[messagesRef.current.length - 1]
-      const running =
-        messagesRef.current.some((m) => m.pending) || last?.role === 'user'
+      const running = messagesRef.current.some((m) => m.pending) || last?.role === 'user'
       // Clients without live events (< 0.2.8) keep the transcript moving while a reply
       // runs; otherwise (socket down) once every 30 s.
       const legacy = !atLeast(versionRef.current, '0.2.8')
@@ -666,10 +684,7 @@ export default function App() {
             void loadDetail({ permissions: true })
           } else if (type.startsWith('form.')) {
             void loadDetail({ forms: true })
-          } else if (
-            type.startsWith('session.inbox.') ||
-            type === 'mcp.status.changed'
-          ) {
+          } else if (type.startsWith('session.inbox.') || type === 'mcp.status.changed') {
             setLiveTick((tick) => tick + 1)
           } else if (
             type === 'session.created' ||
@@ -943,7 +958,8 @@ export default function App() {
       try {
         return await rpc<T>(clientId, method, params)
       } catch (caught) {
-        if (caught instanceof HttpError && caught.status === 401) handleError(caught, tokenRef.current)
+        if (caught instanceof HttpError && caught.status === 401)
+          handleError(caught, tokenRef.current)
         throw caught
       }
     },
@@ -1170,11 +1186,9 @@ export default function App() {
         onFork={async (messageID?: string) => {
           const clientId = clientRef.current
           let forked: Session | null = null
-          const ok = await sessionCall<Session>(
-            'sessions.fork',
-            messageID ? { messageID } : {},
-            { onResult: (result) => (forked = result) },
-          )
+          const ok = await sessionCall<Session>('sessions.fork', messageID ? { messageID } : {}, {
+            onResult: (result) => (forked = result),
+          })
           const created = forked as Session | null
           if (ok && created && clientRef.current === clientId) {
             setSessions((current) => [created, ...current.filter((s) => s.id !== created.id)])
@@ -1443,9 +1457,12 @@ export default function App() {
           setError('')
           try {
             const result = await rpc<{ status: number }>(clientId, 'api.request', {
-              method: 'PATCH', path: `/api/session/${encodeURIComponent(sessionID)}`, body: { archived: true },
+              method: 'PATCH',
+              path: `/api/session/${encodeURIComponent(sessionID)}`,
+              body: { archived: true },
             })
-            if (result.status !== 204) throw new Error(`Could not archive session (HTTP ${result.status}).`)
+            if (result.status !== 204)
+              throw new Error(`Could not archive session (HTTP ${result.status}).`)
             if (tokenRef.current !== requestToken || clientRef.current !== clientId) return true
             loadedPages.current = loadedPages.current.filter((session) => session.id !== sessionID)
             setSessions((current) => current.filter((session) => session.id !== sessionID))
@@ -1461,16 +1478,37 @@ export default function App() {
           const requestToken = tokenRef.current
           const clientId = clientRef.current
           if (!clientId) throw new Error('Select an online OpenCode client.')
-          const result = await rpc<{ status: number; data?: { data?: { id?: string; time?: { archived?: number }; parentID?: string } } }>(clientId, 'api.request', {
-            method: 'POST', path: '/api/experimental/session/import', body,
+          const result = await rpc<{
+            status: number
+            data?: { data?: { id?: string; time?: { archived?: number }; parentID?: string } }
+          }>(clientId, 'api.request', {
+            method: 'POST',
+            path: '/api/experimental/session/import',
+            body,
           })
-          if (result.status === 409) throw new Error('This export conflicts with an existing session or message on this client. Nothing was overwritten.')
-          if (result.status === 400) throw new Error('OpenCode rejected the session export. Check that it is a valid OpenCode JSON export.')
-          if (result.status === 404) throw new Error('OpenCode could not find the required parent session or import endpoint. Import the parent first if this is a child session.')
+          if (result.status === 409)
+            throw new Error(
+              'This export conflicts with an existing session or message on this client. Nothing was overwritten.',
+            )
+          if (result.status === 400)
+            throw new Error(
+              'OpenCode rejected the session export. Check that it is a valid OpenCode JSON export.',
+            )
+          if (result.status === 404)
+            throw new Error(
+              'OpenCode could not find the required parent session or import endpoint. Import the parent first if this is a child session.',
+            )
           const imported = result.data?.data
-          if (result.status !== 200 || typeof imported?.id !== 'string') throw new Error(`OpenCode did not confirm the import (HTTP ${result.status}).`)
+          if (result.status !== 200 || typeof imported?.id !== 'string')
+            throw new Error(`OpenCode did not confirm the import (HTTP ${result.status}).`)
           if (tokenRef.current === requestToken && clientRef.current === clientId) {
-            setNotice(imported.time?.archived != null ? 'Session imported into Archived' : imported.parentID ? 'Child session imported' : 'Session imported')
+            setNotice(
+              imported.time?.archived != null
+                ? 'Session imported into Archived'
+                : imported.parentID
+                  ? 'Child session imported'
+                  : 'Session imported',
+            )
             setSessionQuery('')
             refreshSessionLists((n) => n + 1)
           }
@@ -1483,9 +1521,12 @@ export default function App() {
         onSessionArchive={(clientId, sessionID) =>
           sessionOp(clientId, sessionID, 'Session archived', async () => {
             const result = await rpc<{ status: number }>(clientId, 'api.request', {
-              method: 'PATCH', path: `/api/session/${encodeURIComponent(sessionID)}`, body: { archived: true },
+              method: 'PATCH',
+              path: `/api/session/${encodeURIComponent(sessionID)}`,
+              body: { archived: true },
             })
-            if (result.status !== 204) throw new Error(`Could not archive session (HTTP ${result.status}).`)
+            if (result.status !== 204)
+              throw new Error(`Could not archive session (HTTP ${result.status}).`)
           })
         }
         onSessionMove={async (clientId, sessionID, directory) => {
@@ -1505,13 +1546,15 @@ export default function App() {
             return false
           }
         }}
-        onSessionTransfer={async (from, sessionID, to, directory) => {
+        onSessionTransfer={async (from, sessionID, to, directory, onProgress) => {
           const requestToken = tokenRef.current
-          const id = await transferSession(rpc, from, sessionID, to, directory)
+          const id = await transferSession(rpc, from, sessionID, to, directory, onProgress)
           if (tokenRef.current === requestToken) {
             setNotice('Session moved')
             if (clientRef.current === from) {
-              loadedPages.current = loadedPages.current.filter((session) => session.id !== sessionID)
+              loadedPages.current = loadedPages.current.filter(
+                (session) => session.id !== sessionID,
+              )
               setSessions((current) => current.filter((session) => session.id !== sessionID))
               if (sessionRef.current === sessionID) selectSession('')
             }
@@ -1640,30 +1683,43 @@ export default function App() {
           }
           if (action === 'docker-on' || action === 'docker-off') {
             const enabled = action === 'docker-on'
-            void perform(async () => {
-              await api(`${path}/docker`, 'PUT', { enabled })
-              await refresh(token)
-            }, enabled ? 'Restarting the sandbox with its own Docker' : 'Restarting the sandbox without Docker')
+            void perform(
+              async () => {
+                await api(`${path}/docker`, 'PUT', { enabled })
+                await refresh(token)
+              },
+              enabled
+                ? 'Restarting the sandbox with its own Docker'
+                : 'Restarting the sandbox without Docker',
+            )
             return
           }
           if (action === 'sync-on' || action === 'sync-off') {
             const enabled = action === 'sync-on'
-            void perform(async () => {
-              await api(`${path}/vscode-sync`, 'PUT', { enabled })
-              await refresh(token)
-            }, enabled ? 'VS Code settings sync on for this sandbox' : 'VS Code settings sync off for this sandbox')
+            void perform(
+              async () => {
+                await api(`${path}/vscode-sync`, 'PUT', { enabled })
+                await refresh(token)
+              },
+              enabled
+                ? 'VS Code settings sync on for this sandbox'
+                : 'VS Code settings sync off for this sandbox',
+            )
             return
           }
-          void perform(async () => {
-            if (action === 'delete') {
-              await api(path, 'DELETE')
-            } else {
-              await api(`${path}/${action}`, 'POST')
-            }
-            await refresh(token)
-          }, action === 'recreate'
-            ? 'Recreating the container from the latest image. The workspace is kept.'
-            : `Sandbox ${action} requested`)
+          void perform(
+            async () => {
+              if (action === 'delete') {
+                await api(path, 'DELETE')
+              } else {
+                await api(`${path}/${action}`, 'POST')
+              }
+              await refresh(token)
+            },
+            action === 'recreate'
+              ? 'Recreating the container from the latest image. The workspace is kept.'
+              : `Sandbox ${action} requested`,
+          )
         }}
       />
     </PluginHost>

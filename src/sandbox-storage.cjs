@@ -1,7 +1,7 @@
 // Executed by Node in a one-shot, networkless container, never on the manager.
 const fs = require('node:fs')
 const { join, dirname } = require('node:path')
-const { randomUUID } = require('node:crypto')
+const { randomUUID, randomBytes } = require('node:crypto')
 
 const [action, id] = process.argv.slice(1)
 const root = '/storage'
@@ -49,10 +49,36 @@ function prepareRoot() {
   check(!fs.readdirSync(root).length, `${root} changed while it was being secured`)
 }
 
+// OpenCode's service config for one sandbox: a fixed port and its own
+// password, so `opencode serve --service` and every CLI command in the
+// sandbox agree on the server without writing to the read-only config.
+// Mounted read-only over the shared config's placeholder.
+const SERVICE_PORT = 4096
+const SERVICE_FILE = 'service.json'
+
+function serviceFile(dir) {
+  const path = join(dir, SERVICE_FILE)
+  const info = stat(path)
+  if (info) {
+    check(info.isFile() && info.uid === 0 && info.nlink === 1, `${path} was changed`)
+    return
+  }
+  const password = randomBytes(32).toString('base64url')
+  const body = JSON.stringify({ hostname: '127.0.0.1', port: SERVICE_PORT, password }, null, 2) + '\n'
+  fs.writeFileSync(path, body, { flag: 'wx', mode: 0o600 })
+}
+
 function workspace() {
   check(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id))
   const dir = join(root, id)
   const file = join(dir, '.osb-sandbox')
+  if (action === 'service') {
+    // Sandboxes from before the service file get one on Update.
+    owned(dir)
+    marker(file, id)
+    serviceFile(dir)
+    return
+  }
   if (action === 'remove') {
     if (!stat(dir)) return
     owned(dir)
@@ -60,6 +86,12 @@ function workspace() {
     // Only the two worker-owned trees are disposable. Never follow links.
     for (const key of ['workspace', 'data'])
       fs.rmSync(join(dir, key), { recursive: true, force: true })
+    const service = join(dir, SERVICE_FILE)
+    const info = stat(service)
+    if (info) {
+      check(info.isFile() && info.nlink === 1)
+      fs.unlinkSync(service)
+    }
     check(fs.readdirSync(dir).length === 1)
     fs.unlinkSync(file)
     fs.rmdirSync(dir)
@@ -73,6 +105,7 @@ function workspace() {
       const child = join(dir, key)
       fs.mkdirSync(child, { mode: 0o700 })
     }
+    serviceFile(dir)
   } catch (error) {
     fs.rmSync(dir, { recursive: true, force: true })
     throw error
@@ -135,6 +168,10 @@ function publish() {
     files.set(path, bytes)
   }
   if (!files.has('opencode.json')) files.set('opencode.json', bridge(Buffer.from('{}')))
+  // The mount point for each sandbox's own service.json (see serviceFile):
+  // a read-only directory cannot get a new mount point when a container starts.
+  // A synced service.json (a computer's own password) never belongs here.
+  files.set(SERVICE_FILE, Buffer.from('{}\n'))
   prune(dir, '', files)
   for (const [path, bytes] of files) {
     const dest = join(dir, path)

@@ -138,13 +138,14 @@ class OpenCode {
   /**
    * @param {string} id
    * @param {string} text
-   * @param {{ delivery?: 'steer' | 'queue', files?: { uri: string, name: string, mention: { start: number, end: number, text: string } }[] }} [options]
+   * @param {{ delivery?: 'steer' | 'queue', files?: { uri: string, name: string, mention: { start: number, end: number, text: string } }[], agents?: { name: string, mention: { start: number, end: number, text: string } }[] }} [options]
    */
   async prompt(id, text, options = {}) {
     return this.request('POST', `/api/session/${encodeURIComponent(id)}/prompt`, {
       text,
       ...(options.delivery ? { delivery: options.delivery } : {}),
       ...(options.files?.length ? { files: options.files } : {}),
+      ...(options.agents?.length ? { agents: options.agents } : {}),
     })
   }
 
@@ -202,10 +203,55 @@ class OpenCode {
 
   /** Primary agents the user can pick. */
   async agents() {
+    return (await this.allAgents()).filter((a) => a.mode !== 'subagent').map(({ id, name }) => ({ id, name }))
+  }
+
+  /** Every visible agent with its mode, for the picker and @mentions. */
+  async allAgents() {
     const page = await this.request('GET', `/api/agent?${this.location()}`)
     return (page?.data ?? [])
-      .filter((a) => a.mode !== 'subagent' && !a.hidden)
-      .map((a) => ({ id: a.id, name: a.name || a.id }))
+      .filter((a) => !a.hidden)
+      .map((a) => ({ id: a.id, name: a.name || a.id, mode: a.mode || 'primary', description: a.description || '' }))
+  }
+
+  /** Slash commands of the workspace (config, plugins, MCP prompts, skills, `/goal`). */
+  async commands() {
+    const page = await this.request('GET', `/api/command?${this.location()}`)
+    return (page?.data ?? [])
+      .filter((c) => typeof c?.name === 'string' && c.name)
+      .map((c) => ({ name: c.name, description: c.description || '' }))
+  }
+
+  /**
+   * Runs a slash command in a session.
+   * @param {string} id @param {string} name @param {string} text @param {{ delivery?: 'steer' | 'queue', agents?: any[], files?: any[] }} [options]
+   */
+  async command(id, name, text, options = {}) {
+    return this.request('POST', `/api/session/${encodeURIComponent(id)}/command`, {
+      name,
+      text,
+      ...(options.files?.length ? { files: options.files } : {}),
+      ...(options.agents?.length ? { agents: options.agents } : {}),
+      ...(options.delivery ? { delivery: options.delivery } : {}),
+    }, 120_000)
+  }
+
+  /** The goal `/goal` set on a session, or null (no goal, or no goal plugin). @param {string} id */
+  async goal(id) {
+    try {
+      const out = await this.rpc('opencode.goal', 'get', { sessionID: id })
+      const goal = out?.output ?? out
+      return goal && typeof goal === 'object' && typeof goal.objective === 'string' ? goal : null
+    } catch {
+      return null
+    }
+  }
+
+  /** Child sessions (subagents) of a session, newest first. @param {string} id */
+  async children(id) {
+    const query = new URLSearchParams({ parentID: id, limit: '100', order: 'desc' })
+    const page = await this.request('GET', `/api/session?${query}`)
+    return page?.data ?? []
   }
 
   /** Enabled chat models, plus the default. */

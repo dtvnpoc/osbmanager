@@ -28,7 +28,7 @@ const TICKET_TTL: Duration = Duration::from_secs(60);
 const UNWATCH_GRACE: Duration = Duration::from_secs(30);
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(200);
 /// RPCs one browser socket may have running at once.
-const MAX_RPC_IN_FLIGHT: usize = 32;
+const MAX_RPC_IN_FLIGHT: usize = 64;
 
 /// What a status transition means for webhooks.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -674,10 +674,6 @@ fn start_rpc(
         _ => return,
     };
     let fail = |status: u16, error: &str| json!({ "type": "rpc", "id": id, "status": status, "error": error });
-    let Ok(permit) = slots.clone().try_acquire_owned() else {
-        let _ = replies.try_send(fail(429, "Too many requests in flight"));
-        return;
-    };
     let client = frame["client"].as_str().unwrap_or_default().to_owned();
     let method = frame["method"].as_str().unwrap_or_default().to_owned();
     let params = match frame.get("params") {
@@ -691,8 +687,13 @@ fn start_rpc(
     let state = state.clone();
     let token = token.to_owned();
     let replies = replies.clone();
+    let slots = slots.clone();
     tokio::spawn(async move {
-        let _permit = permit;
+        // A burst beyond the limit waits its turn instead of failing with
+        // 429; the browser's own timeout still bounds the wait.
+        let Ok(_permit) = slots.acquire_owned().await else {
+            return;
+        };
         let result = async {
             if !state.admin_token_valid(&token).unwrap_or(false) {
                 return Err(crate::ApiError::unauthorized());

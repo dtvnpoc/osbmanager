@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Block, Btn, ConfirmButton, Empty, Notice } from '../ui'
+import { Block, Btn, Check, ConfirmButton, Empty, Notice } from '../ui'
 import type { Rule, Skill } from '../types'
 import { computers, describe, noAccess, RuleEditor, withRule } from './Access'
 import type { Controls } from './SettingsPage'
@@ -165,20 +165,20 @@ export function Skills({ state, clients, api, run, commit }: Controls) {
               />
             )}
             <div className="candidates">
-              {result.skills.length === 0 ? <Empty>No SKILL.md files found.</Empty>
-                : visibleCandidates.length === 0 ? <Empty>No skills match your search.</Empty> : null}
+              {result.skills.length === 0 ? (
+                <Empty>No SKILL.md files found.</Empty>
+              ) : visibleCandidates.length === 0 ? (
+                <Empty>No skills match your search.</Empty>
+              ) : null}
               {visibleCandidates
                 .sort((a, b) => Number(ids.includes(b.id)) - Number(ids.includes(a.id)))
                 .map((s) => (
-                  <label key={s.path}>
-                    <input
-                      type="checkbox"
-                      checked={ids.includes(s.id)}
-                      disabled={!!s.error || (s.installed && !s.update)}
-                      onChange={(e) =>
-                        setIds(e.target.checked ? [...ids, s.id] : ids.filter((id) => id !== s.id))
-                      }
-                    />
+                  <Check
+                    key={s.path}
+                    checked={ids.includes(s.id)}
+                    disabled={!!s.error || (s.installed && !s.update)}
+                    onChange={(c) => setIds(c ? [...ids, s.id] : ids.filter((id) => id !== s.id))}
+                  >
                     <span>
                       <strong>{s.id}</strong> ·{' '}
                       {s.error ||
@@ -189,7 +189,7 @@ export function Skills({ state, clients, api, run, commit }: Controls) {
                           : `${s.files} files`)}
                       <small>{s.description || s.path}</small>
                     </span>
-                  </label>
+                  </Check>
                 ))}
             </div>
             <p className="osb-hint">

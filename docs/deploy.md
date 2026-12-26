@@ -54,13 +54,23 @@ sudo install -d -m 0700 /sandbox  # or the exact OSB_SANDBOX_HOST_DIR you chose
 
 The manager does not mount this directory. A networkless helper container
 creates and cleans the UUID folders and publishes the global config. Each
-worker gets just three bind mounts:
+worker gets just four bind mounts:
 
-| Host path under `OSB_SANDBOX_HOST_DIR` | Worker path                        | Access              |
-| -------------------------------------- | ---------------------------------- | ------------------- |
-| `config/`                              | `/root/.config/opencode`      | Shared, read-only   |
-| `<uuid>/workspace/`                    | `/root`                       | Private, read/write |
-| `<uuid>/data/`                         | `/root/.local/share/opencode` | Private, read/write |
+| Host path under `OSB_SANDBOX_HOST_DIR` | Worker path                                | Access              |
+| -------------------------------------- | ------------------------------------------ | ------------------- |
+| `config/`                              | `/root/.config/opencode`                   | Shared, read-only   |
+| `<uuid>/service.json`                  | `/root/.config/opencode/service.json`      | Private, read-only  |
+| `<uuid>/workspace/`                    | `/root`                                    | Private, read/write |
+| `<uuid>/data/`                         | `/root/.local/share/opencode`              | Private, read/write |
+
+`<uuid>/service.json` (mode 0600) fixes the sandbox's OpenCode server at
+`127.0.0.1:4096` with its own random password. The worker runs
+`opencode serve --service`, so OpenCode never has to write into the read-only
+config, and `opencode session export|import|list` in a sandbox terminal finds
+the running server without extra flags. The shared `config/` always holds an
+empty `service.json` placeholder; a synced `service.json` is never published.
+Sandboxes created by an older manager get the file the next time they are
+recreated.
 
 Edit the shared configuration through **Settings**, not on disk. The next
 publish removes files that are not in the revision.
@@ -264,7 +274,7 @@ git clone https://github.com/dtvnpoc/osbmanager && cd osbmanager
 docker build -f deploy/Dockerfile -t osbmanager .
 ```
 
-osbplugin is fetched from GitHub at `v0.2.114` (`--build-arg OSBPLUGIN_REF=<branch or tag>`).
+osbplugin is fetched from GitHub at `v0.2.115` (`--build-arg OSBPLUGIN_REF=<branch or tag>`).
 To bundle a local checkout instead:
 
 ```sh

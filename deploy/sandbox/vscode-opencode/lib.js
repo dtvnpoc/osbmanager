@@ -143,7 +143,7 @@ function toolOutput(content) {
 /** Short subject for a tool row: the command, path or pattern it was given. */
 function toolSubject(input) {
   if (!input || typeof input !== 'object') return ''
-  for (const key of ['description', 'command', 'filePath', 'path', 'pattern', 'query', 'url', 'prompt']) {
+  for (const key of ['description', 'command', 'filePath', 'path', 'pattern', 'query', 'url', 'prompt', 'objective']) {
     const value = input[key]
     if (typeof value === 'string' && value) return value.replace(/\s+/g, ' ').slice(0, 160)
   }
@@ -179,20 +179,32 @@ function backgroundShell(name, output, metadata) {
   return MOVED.exec(output || '')?.[1]
 }
 
+/** The child session a `subagent`/`task` tool runs in, from its input, metadata or output. */
+function subagentSession(name, input, metadata, output) {
+  if (!/^(subagent|task)$/i.test(name || '')) return undefined
+  for (const v of [metadata?.sessionID, metadata?.sessionId, input?.sessionID]) {
+    if (typeof v === 'string' && /^ses[\w-]{1,200}$/.test(v)) return v
+  }
+  return /\bsessionID:\s*(ses[\w-]{1,200})/.exec(output || '')?.[1]
+}
+
 /** One `type: "tool"` content part of an assistant message. */
 function projectTool(part) {
   const state = part.state || {}
   const output = toolOutput(state.content)
   const background = backgroundShell(part.name, output, state.metadata)
+  const input = state.input || {}
+  const child = subagentSession(part.name, input, state.metadata, output)
   return {
     id: String(part.id),
     name: String(part.name || 'tool'),
     status: state.status || 'running',
-    subject: toolSubject(state.input),
-    file: toolFile(part.name, state.input),
+    subject: toolSubject(input),
+    file: toolFile(part.name, input),
     output: background ? stripBackgroundNotes(output) : output,
     error: state.status === 'error' ? String(state.error?.message || 'Tool failed') : undefined,
     background,
+    ...(child ? { child, agent: typeof input.agent === 'string' ? input.agent : undefined } : {}),
   }
 }
 
@@ -317,6 +329,7 @@ function applyDraftEvents(drafts, events, known) {
           t.status = 'running'
           t.subject = toolSubject(data.input) || t.subject
           t.file = toolFile(t.name, data.input)
+          if (typeof data.input?.agent === 'string' && /^(subagent|task)$/i.test(t.name)) t.agent = data.input.agent
         }
         break
       case 'session.tool.progress':
@@ -329,6 +342,8 @@ function applyDraftEvents(drafts, events, known) {
           t.status = 'completed'
           t.background = backgroundShell(t.name, output, data.metadata)
           t.output = t.background ? stripBackgroundNotes(output) : output
+          const child = subagentSession(t.name, data.input, data.metadata, output)
+          if (child) t.child = child
         }
         break
       case 'session.tool.failed':
@@ -428,6 +443,110 @@ function buildPrompt(text, context) {
     }
   }
   return { text: out ? `${out}\n\n${text}` : text, mentions }
+}
+
+/* ---------- Slash commands, @agents, subagents, goal ---------- */
+
+/**
+ * `/name args` at the start of the message, when `name` is a known command.
+ * Returns undefined for plain text (including unknown `/paths`).
+ * @param {string} text @param {{ name: string }[]} commands
+ */
+function parseSlashCommand(text, commands) {
+  const m = /^\/([\w.:-]{1,128})(?:\s+([\s\S]*))?$/.exec(String(text || '').trim())
+  if (!m) return undefined
+  const name = m[1]
+  if (!(commands || []).some((c) => c.name === name)) return undefined
+  return { name, text: (m[2] || '').trim() }
+}
+
+/**
+ * Commands matching what is typed after a leading `/` (the autocomplete).
+ * Exact-prefix matches first, then substring; at most `limit`.
+ * @param {string} typed @param {{ name: string, description?: string }[]} commands @param {number} [limit]
+ */
+function matchCommands(typed, commands, limit = 12) {
+  const m = /^\/([\w.:-]*)$/.exec(typed || '')
+  if (!m) return []
+  const q = m[1].toLowerCase()
+  const all = commands || []
+  const prefix = all.filter((c) => c.name.toLowerCase().startsWith(q))
+  const rest = q ? all.filter((c) => !c.name.toLowerCase().startsWith(q) && c.name.toLowerCase().includes(q)) : []
+  return [...prefix, ...rest].slice(0, limit)
+}
+
+/**
+ * `@name` mentions of known agents in the text, as prompt `agents` attachments.
+ * A mention needs a word boundary before it and is matched by agent id or name.
+ * @param {string} text @param {{ id: string, name: string }[]} agents
+ */
+function agentMentions(text, agents) {
+  const out = []
+  const known = new Map()
+  for (const a of agents || []) {
+    known.set(a.id.toLowerCase(), a.id)
+    if (a.name) known.set(a.name.toLowerCase(), a.id)
+  }
+  const re = /(^|[\s(])@([\w.-]{1,64})/g
+  let m
+  while ((m = re.exec(text))) {
+    const id = known.get(m[2].toLowerCase())
+    if (!id) continue
+    const start = m.index + m[1].length
+    const mention = `@${m[2]}`
+    if (out.some((o) => o.name === id)) continue
+    out.push({ name: id, mention: { start, end: start + mention.length, text: mention } })
+  }
+  return out
+}
+
+/**
+ * Agents matching an `@word` being typed at the caret (the autocomplete).
+ * @param {string} before text before the caret @param {{ id: string, name: string, mode?: string, description?: string }[]} agents
+ */
+function matchAgents(before, agents, limit = 10) {
+  const m = /(^|[\s(])@([\w.-]*)$/.exec(before || '')
+  if (!m) return { query: undefined, items: [] }
+  const q = m[2].toLowerCase()
+  const items = (agents || [])
+    .filter((a) => a.id.toLowerCase().startsWith(q) || (a.name || '').toLowerCase().startsWith(q))
+    .sort((a, b) => Number(b.mode === 'subagent') - Number(a.mode === 'subagent'))
+    .slice(0, limit)
+  return { query: m[2], items }
+}
+
+/**
+ * Subagents a session started, from its child sessions and active set:
+ * `{ id, title, agent, running }`, running ones first.
+ * @param {any[]} children @param {Set<string>} active
+ */
+function projectSubagents(children, active) {
+  return (children || [])
+    .filter((c) => c && typeof c.id === 'string')
+    .map((c) => ({
+      id: c.id,
+      title: String(c.title || 'Subagent'),
+      agent: typeof c.agent === 'string' ? c.agent : typeof c.agent?.id === 'string' ? c.agent.id : '',
+      running: !!active && active.has(c.id),
+      updated: c.time?.updated ?? c.time?.created ?? 0,
+    }))
+    .sort((a, b) => Number(b.running) - Number(a.running) || b.updated - a.updated)
+    .slice(0, 50)
+}
+
+/**
+ * The goal for the chat header: `{ objective, status, reason, rounds }`, or null.
+ * @param {any} goal
+ */
+function projectGoal(goal) {
+  if (!goal || typeof goal.objective !== 'string') return null
+  const status = ['active', 'paused', 'complete'].includes(goal.status) ? goal.status : 'active'
+  return {
+    objective: goal.objective.slice(0, 4000),
+    status,
+    reason: typeof goal.reason === 'string' ? goal.reason.slice(0, 1000) : '',
+    rounds: Number.isFinite(goal.rounds) ? goal.rounds : 0,
+  }
 }
 
 /** The agent and model a session uses now, from its raw messages (any order). */
@@ -760,6 +879,12 @@ module.exports = {
   mergeDrafts,
   rebaseDrafts,
   buildPrompt,
+  parseSlashCommand,
+  matchCommands,
+  agentMentions,
+  matchAgents,
+  projectSubagents,
+  projectGoal,
   sessionSelection,
   projectForm,
   fieldVisible,

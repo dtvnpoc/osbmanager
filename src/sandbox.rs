@@ -12,6 +12,7 @@ use axum::{
 };
 use duckdb::{params, OptionalExt};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 const CONTAINER_HOME: &str = "/root";
 
@@ -298,10 +299,7 @@ async fn list_sandboxes(
     headers: HeaderMap,
 ) -> Result<Json<Vec<SandboxSummary>>> {
     state.authorize_admin(&headers)?;
-    let runtime = match engine().await {
-        Ok(engine) => engine.sandbox_states().await.ok(),
-        Err(_) => None,
-    };
+    let runtime = runtime_states().await;
 
     let rows = stored_sandboxes(&state)?;
     let mut sandboxes = pending_summaries(&state, &rows)?;
@@ -333,6 +331,40 @@ async fn list_sandboxes(
         }
     }));
     Ok(Json(sandboxes))
+}
+
+/// How long the list waits for the engine before answering with what it saw last.
+const STATES_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Container states for the list. An engine busy creating or removing a
+/// sandbox (pulling an image, deleting a large layer) can take a minute to
+/// list containers; the UI polls every few seconds, so waiting each time
+/// piled up requests until the page stopped answering. After `STATES_WAIT`
+/// the last answer is used, and the slow call finishes in the background to
+/// refresh it.
+async fn runtime_states() -> Option<HashMap<String, RuntimeState>> {
+    type Last = std::sync::Mutex<Option<HashMap<String, RuntimeState>>>;
+    static LAST: std::sync::OnceLock<Last> = std::sync::OnceLock::new();
+    static RUNNING: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    let last = LAST.get_or_init(Default::default);
+    let cached = || last.lock().ok().and_then(|l| l.clone());
+
+    // One engine call at a time; later polls get the last answer meanwhile.
+    let Ok(guard) = RUNNING.get_or_init(Default::default).try_lock() else {
+        return cached();
+    };
+    let call = tokio::spawn(async move {
+        let _guard = guard;
+        let states = engine().await.ok()?.sandbox_states().await.ok();
+        if let Ok(mut l) = last.lock() {
+            l.clone_from(&states);
+        }
+        states
+    });
+    match tokio::time::timeout(STATES_WAIT, call).await {
+        Ok(Ok(states)) => states,
+        _ => cached(),
+    }
 }
 
 /// Answers `202 Accepted` with `status: "creating"` and creates the worker in
@@ -459,6 +491,15 @@ async fn replace_container(state: &AppState, engine: &Engine, row: &StoredSandbo
     }
     row.check_root(state)?;
     publish(state).await?;
+    // Sandboxes made before the per-sandbox service.json get one now; the
+    // new container mounts it.
+    engine
+        .storage(
+            image,
+            &state.config.sandbox_root,
+            StorageAction::Service(&row.id),
+        )
+        .await?;
     let client = row.client()?;
     attach(state, engine, &row.id, client).await?;
     if let Some(old) = engine

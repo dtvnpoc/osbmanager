@@ -14,7 +14,7 @@ import {
   LuArrowLeft,
   LuRotateCcw,
 } from 'react-icons/lu'
-import { Btn, Notice, Spinner } from './ui'
+import { Btn, Check, Notice, Spinner } from './ui'
 
 export interface RawEventsProps {
   token: string
@@ -50,8 +50,10 @@ export function RawEvents({ token, clientID, onClose }: RawEventsProps) {
   const filteredEvents = useMemo(() => {
     const q = filterText.trim().toLowerCase()
     return events.filter((ev) => {
-      if (filterName && !ev.name.toLowerCase().includes(filterName.trim().toLowerCase())) return false
-      if (filterDir && !ev.locationDir.toLowerCase().includes(filterDir.trim().toLowerCase())) return false
+      if (filterName && !ev.name.toLowerCase().includes(filterName.trim().toLowerCase()))
+        return false
+      if (filterDir && !ev.locationDir.toLowerCase().includes(filterDir.trim().toLowerCase()))
+        return false
       if (filterText.trim()) {
         if (!ev.rawJson.toLowerCase().includes(q)) return false
       }
@@ -99,7 +101,12 @@ export function RawEvents({ token, clientID, onClose }: RawEventsProps) {
             setConnected(false)
             setStatusText(`Error: ${parsed.message || 'Unknown error'}`)
             // If 4401 or 1008, do not reconnect
-            if (parsed.message?.includes('4401') || parsed.message?.includes('1008') || parsed.code === 4401 || parsed.code === 1008) {
+            if (
+              parsed.message?.includes('4401') ||
+              parsed.message?.includes('1008') ||
+              parsed.code === 4401 ||
+              parsed.code === 1008
+            ) {
               ws.close()
             }
           } else if (parsed.type === 'event') {
@@ -115,7 +122,12 @@ export function RawEvents({ token, clientID, onClose }: RawEventsProps) {
               }
             }
 
-            const name = typeof parsed.name === 'string' ? parsed.name : (dataObj && typeof dataObj === 'object' ? (dataObj as any).type || (dataObj as any).name || 'event' : 'event')
+            const name =
+              typeof parsed.name === 'string'
+                ? parsed.name
+                : dataObj && typeof dataObj === 'object'
+                  ? (dataObj as any).type || (dataObj as any).name || 'event'
+                  : 'event'
             const item: RawEventItem = {
               id: Math.random().toString(36).substring(2, 9) + '-' + Date.now(),
               timestamp: Date.now(),
@@ -150,7 +162,12 @@ export function RawEvents({ token, clientID, onClose }: RawEventsProps) {
         wsRef.current = null
 
         // Check close codes that should not reconnect (e.g. 4401, 1008)
-        if (e.code === 4401 || e.code === 1008 || e.reason?.includes('4401') || e.reason?.includes('1008')) {
+        if (
+          e.code === 4401 ||
+          e.code === 1008 ||
+          e.reason?.includes('4401') ||
+          e.reason?.includes('1008')
+        ) {
           setStatusText(`Connection rejected (${e.code})`)
           return
         }
@@ -189,7 +206,7 @@ export function RawEvents({ token, clientID, onClose }: RawEventsProps) {
   }, [events, autoScroll])
 
   const toggleExpand = (id: string) => {
-    setExpandedId((prev) => prev === id ? null : id)
+    setExpandedId((prev) => (prev === id ? null : id))
   }
 
   const handleCopy = async (id: string, text: string) => {
@@ -210,9 +227,7 @@ export function RawEvents({ token, clientID, onClose }: RawEventsProps) {
           </div>
           <div>
             <h2 className="osb-raw-title">Live events</h2>
-            <p className="osb-raw-subtitle">
-              All locations on the selected client.
-            </p>
+            <p className="osb-raw-subtitle">All locations on the selected client.</p>
           </div>
         </div>
         <div className="osb-raw-header-actions">
@@ -235,7 +250,8 @@ export function RawEvents({ token, clientID, onClose }: RawEventsProps) {
       {/* Volatile Feed Notice */}
       <div className="osb-raw-notice-banner">
         <Notice tone="warning">
-          <strong>Volatile feed:</strong> Events missed during interruptions are not recovered. Bounded to latest 200 events.
+          <strong>Volatile feed:</strong> Events missed during interruptions are not recovered.
+          Bounded to latest 200 events.
         </Notice>
       </div>
 
@@ -243,10 +259,20 @@ export function RawEvents({ token, clientID, onClose }: RawEventsProps) {
       <div className="osb-raw-toolbar">
         <div className="osb-raw-filter-group">
           <LuFilter size={14} className="osb-muted" />
-          <input className="osb-raw-search-input" value={filterName}
-            onChange={(e) => setFilterName(e.target.value)} placeholder="Event name" aria-label="Filter by event name" />
-          <input className="osb-raw-search-input" value={filterDir}
-            onChange={(e) => setFilterDir(e.target.value)} placeholder="Location" aria-label="Filter by location directory" />
+          <input
+            className="osb-raw-search-input"
+            value={filterName}
+            onChange={(e) => setFilterName(e.target.value)}
+            placeholder="Event name"
+            aria-label="Filter by event name"
+          />
+          <input
+            className="osb-raw-search-input"
+            value={filterDir}
+            onChange={(e) => setFilterDir(e.target.value)}
+            placeholder="Location"
+            aria-label="Filter by location directory"
+          />
 
           <input
             type="text"
@@ -264,14 +290,14 @@ export function RawEvents({ token, clientID, onClose }: RawEventsProps) {
         </div>
 
         <div className="osb-raw-toolbar-right">
-          <label className="osb-raw-checkbox-label" title="Auto scroll to latest events">
-            <input
-              type="checkbox"
-              checked={autoScroll}
-              onChange={(e) => setAutoScroll(e.target.checked)}
-            />
-            <span>Auto-scroll</span>
-          </label>
+          <Check
+            className="osb-raw-checkbox-label"
+            title="Auto scroll to latest events"
+            checked={autoScroll}
+            onChange={setAutoScroll}
+          >
+            Auto-scroll
+          </Check>
           <Btn
             size="xs"
             variant="outline"
@@ -301,12 +327,13 @@ export function RawEvents({ token, clientID, onClose }: RawEventsProps) {
               const isExpanded = expandedId === ev.id
               const isCopied = copiedId === ev.id
               return (
-                <div
-                  key={ev.id}
-                  className="osb-raw-row"
-                >
-                  <button type="button" className="osb-raw-row-summary" aria-expanded={isExpanded}
-                    onClick={() => toggleExpand(ev.id)}>
+                <div key={ev.id} className="osb-raw-row">
+                  <button
+                    type="button"
+                    className="osb-raw-row-summary"
+                    aria-expanded={isExpanded}
+                    onClick={() => toggleExpand(ev.id)}
+                  >
                     <span className="osb-raw-row-left">
                       <span className="osb-raw-expand-icon" aria-hidden="true">
                         {isExpanded ? <LuChevronDown size={14} /> : <LuChevronRight size={14} />}
@@ -342,7 +369,9 @@ export function RawEvents({ token, clientID, onClose }: RawEventsProps) {
                           {isCopied ? 'Copied' : 'Copy JSON'}
                         </Btn>
                       </div>
-                      <pre className="osb-raw-pre osb-mono">{JSON.stringify(JSON.parse(ev.rawJson), null, 2)}</pre>
+                      <pre className="osb-raw-pre osb-mono">
+                        {JSON.stringify(JSON.parse(ev.rawJson), null, 2)}
+                      </pre>
                     </div>
                   )}
                 </div>

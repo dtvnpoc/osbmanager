@@ -204,7 +204,13 @@ export type FileDiff = {
 }
 
 export type FsEntry = { name: string; path: string; type: 'file' | 'directory' }
-export type FsFile = { path: string; size: number; binary: boolean; text?: string; truncated?: boolean }
+export type FsFile = {
+  path: string
+  size: number
+  binary: boolean
+  text?: string
+  truncated?: boolean
+}
 
 /** Live state of one session from the status feed. */
 export type SessionLive = {
@@ -361,11 +367,25 @@ export type ManagerViewProps = {
    * Another client: export (with child sessions), import there, then delete the original.
    * Resolves to the new session's id on the target. Rejects with a readable message.
    */
-  onSessionTransfer?: (from: string, sessionID: string, to: string, directory: string) => Promise<string>
+  onSessionTransfer?: (
+    from: string,
+    sessionID: string,
+    to: string,
+    directory: string,
+    onProgress?: (progress: {
+      step: 'list' | 'export' | 'import' | 'delete'
+      done: number
+      total: number
+    }) => void,
+  ) => Promise<string>
   /** A client's projects, for picking where a moved session goes. */
   onClientProjects?: (clientId: string) => Promise<Project[]>
   /** RPC on any client (folder browser when moving a session, `fs.dirs`). */
-  onClientRpc?: <T>(clientId: string, method: string, params?: Record<string, unknown>) => Promise<T>
+  onClientRpc?: <T>(
+    clientId: string,
+    method: string,
+    params?: Record<string, unknown>,
+  ) => Promise<T>
   onFormReply: (formID: string, answer: FormAnswer) => Promise<boolean>
   onFormCancel: (formID: string) => Promise<boolean>
   onReload: () => Promise<boolean>

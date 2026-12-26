@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { modify, applyEdits } from 'jsonc-parser'
-import { Block, Btn, ConfirmButton, Notice, Empty } from '../ui'
+import { Block, Btn, Check, ConfirmButton, Notice, Empty } from '../ui'
 import type { McpState, Rule } from '../types'
 import { computers, describe, noAccess, RuleEditor, withRule } from './Access'
 import { fileBlob, replaceFile, upload, type Controls } from './SettingsPage'
@@ -58,7 +58,14 @@ export function ConfigEditor({
     pull_id: string
     client_name: string
     client_id: string
-    servers: { name: string; type: 'local' | 'remote'; url?: string; command?: string[]; disabled?: boolean; [k: string]: unknown }[]
+    servers: {
+      name: string
+      type: 'local' | 'remote'
+      url?: string
+      command?: string[]
+      disabled?: boolean
+      [k: string]: unknown
+    }[]
   }>()
   const [importSelected, setImportSelected] = useState<Record<string, boolean>>({})
   const [importDefaults, setImportDefaults] = useState<Record<string, McpState>>({})
@@ -80,7 +87,9 @@ export function ConfigEditor({
         client_id: defaultImportClientId,
         profile: { defaults: ['config'], custom: [] },
       })
-      const configJsonFile = res.files.find((f) => f.path === 'opencode.json' || f.path === '.opencode/opencode.json')
+      const configJsonFile = res.files.find(
+        (f) => f.path === 'opencode.json' || f.path === '.opencode/opencode.json',
+      )
       if (!configJsonFile) {
         throw Error('No opencode.json found on this machine.')
       }
@@ -144,7 +153,8 @@ export function ConfigEditor({
       const defState = importDefaults[s.name] ?? 'on'
       const addExc = importSourceException[s.name] !== false
       const sourceName = importPreview.client_name
-      const computersMap = addExc && sourceName && defState !== 'on' ? { [sourceName]: 'on' as McpState } : {}
+      const computersMap =
+        addExc && sourceName && defState !== 'on' ? { [sourceName]: 'on' as McpState } : {}
       const rule: Rule<McpState> = { default: defState, computers: computersMap }
       nextAccess = withRule(nextAccess, 'mcp', s.name, rule)
     }
@@ -316,7 +326,10 @@ export function ConfigEditor({
                   <Select
                     label="Online machine"
                     value={defaultImportClientId}
-                    options={syncClients.map((c) => ({ value: c.id, label: `${c.name} · ${c.location}` }))}
+                    options={syncClients.map((c) => ({
+                      value: c.id,
+                      label: `${c.name} · ${c.location}`,
+                    }))}
                     onChange={(v) => setImportClient(v)}
                   />
                   <Btn variant="outline" disabled={importing} onClick={() => run(previewImport)}>
@@ -327,52 +340,101 @@ export function ConfigEditor({
                 <Empty>Connect an online machine with sync enabled to import servers.</Empty>
               )}
               {importPreview && (
-                <div className="entry" style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '10px' }}>
-                  <div style={{ fontWeight: 600 }}>Servers found on {importPreview.client_name}:</div>
+                <div
+                  className="entry"
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '10px',
+                    marginTop: '10px',
+                  }}
+                >
+                  <div style={{ fontWeight: 600 }}>
+                    Servers found on {importPreview.client_name}:
+                  </div>
                   {importPreview.servers.map((s) => {
                     const isExisting = Object.hasOwn(servers, s.name)
                     return (
-                      <div key={s.name} style={{ display: 'flex', flexDirection: 'column', gap: '6px', padding: '8px', border: '1px solid var(--line)', borderRadius: '6px', background: 'var(--raise)' }}>
+                      <div
+                        key={s.name}
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '6px',
+                          padding: '8px',
+                          border: '1px solid var(--line)',
+                          borderRadius: '6px',
+                          background: 'var(--raise)',
+                        }}
+                      >
                         <div className="row">
-                          <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
-                            <input
-                              type="checkbox"
-                              checked={!!importSelected[s.name]}
-                              onChange={(e) => setImportSelected({ ...importSelected, [s.name]: e.target.checked })}
-                            />
-                            <strong>{s.name}</strong> · {s.type} {isExisting ? '(already in config, check to replace)' : ''}
-                          </label>
+                          <Check
+                            checked={!!importSelected[s.name]}
+                            onChange={(c) => setImportSelected({ ...importSelected, [s.name]: c })}
+                          >
+                            <strong>{s.name}</strong> · {s.type}{' '}
+                            {isExisting ? '(already in config, check to replace)' : ''}
+                          </Check>
                           <small>{s.type === 'remote' ? s.url : s.command?.[0]}</small>
                         </div>
                         {importSelected[s.name] && (
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', paddingLeft: '22px' }}>
-                            <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-                              <span style={{ fontSize: '12px', color: 'var(--muted)' }}>Default access</span>
+                          <div
+                            style={{
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '6px',
+                              paddingLeft: '22px',
+                            }}
+                          >
+                            <label
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: '8px',
+                              }}
+                            >
+                              <span style={{ fontSize: '12px', color: 'var(--muted)' }}>
+                                Default access
+                              </span>
                               <div style={{ width: '200px' }}>
                                 <Select
                                   label={`Default access for ${s.name}`}
                                   value={importDefaults[s.name] ?? 'on'}
                                   options={MCP_STATES}
-                                  onChange={(v) => setImportDefaults({ ...importDefaults, [s.name]: v as McpState })}
+                                  onChange={(v) =>
+                                    setImportDefaults({
+                                      ...importDefaults,
+                                      [s.name]: v as McpState,
+                                    })
+                                  }
                                 />
                               </div>
                             </label>
                             {importDefaults[s.name] !== 'on' && (
-                              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', color: 'var(--muted)' }}>
-                                <input
-                                  type="checkbox"
-                                  checked={importSourceException[s.name] !== false}
-                                  onChange={(e) => setImportSourceException({ ...importSourceException, [s.name]: e.target.checked })}
-                                />
-                                Keep enabled on source machine ({importPreview.client_name}) via exception
-                              </label>
+                              <Check
+                                checked={importSourceException[s.name] !== false}
+                                onChange={(c) =>
+                                  setImportSourceException({
+                                    ...importSourceException,
+                                    [s.name]: c,
+                                  })
+                                }
+                              >
+                                <span style={{ fontSize: '12px', color: 'var(--muted)' }}>
+                                  Keep enabled on source machine ({importPreview.client_name}) via
+                                  exception
+                                </span>
+                              </Check>
                             )}
                           </div>
                         )}
                       </div>
                     )
                   })}
-                  {!importPreview.servers.length && <Empty>No servers found in opencode.json on this machine.</Empty>}
+                  {!importPreview.servers.length && (
+                    <Empty>No servers found in opencode.json on this machine.</Empty>
+                  )}
                   <div className="row">
                     <Btn
                       variant="primary"
@@ -549,14 +611,9 @@ export function ConfigEditor({
                   />
                 </label>
               )}
-              <label>
-                <input
-                  type="checkbox"
-                  checked={disabled}
-                  onChange={(e) => setDisabled(e.target.checked)}
-                />
+              <Check checked={disabled} onChange={setDisabled}>
                 Disabled
-              </label>
+              </Check>
               <small>
                 Extra options (JSON):{' '}
                 {type === 'remote'

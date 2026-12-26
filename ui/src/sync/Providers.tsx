@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { LuRefreshCw, LuPlus } from 'react-icons/lu'
 import { Field, Input } from '@chakra-ui/react'
-import { Block, Btn, ConfirmButton, Empty, Notice, Spinner, ICON_SMALL } from '../ui'
+import { Block, Btn, Check, ConfirmButton, Empty, Notice, Spinner, ICON_SMALL } from '../ui'
 import type { CatalogModel } from '../types'
 import { CONFIG_PATH, isObject, strictObject } from './config'
 import { fileBlob, replaceFile, upload, type Controls } from './SettingsPage'
@@ -295,19 +295,18 @@ export function Providers({ state, clients, api, run, commit }: Controls) {
               />
               <Field.HelperText>Enter the API base, not the model list URL.</Field.HelperText>
             </Field.Root>
-            <label className="provider-toggle">
-              <input
-                type="checkbox"
-                checked={draft.discovery}
-                onChange={(e) => update('discovery', e.target.checked)}
-              />
+            <Check
+              className="provider-toggle"
+              checked={draft.discovery}
+              onChange={(c) => update('discovery', c)}
+            >
               <span>
                 <strong>Discover models automatically</strong>
                 <small>
                   OpenCode fetches model lists on each machine and refreshes them every 10 minutes.
                 </small>
               </span>
-            </label>
+            </Check>
             {draft.discovery && (
               <Field.Root>
                 <Field.Label>Model list format</Field.Label>

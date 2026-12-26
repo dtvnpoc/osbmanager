@@ -1,6 +1,7 @@
 use axum::{
     http::{HeaderName, HeaderValue},
     routing::get,
+    serve::ListenerExt,
 };
 use osbmanager::{
     docker, routes,
@@ -14,8 +15,20 @@ use tower_http::{
 
 type BoxError = Box<dyn std::error::Error>;
 
-#[tokio::main]
-async fn main() -> Result<(), BoxError> {
+fn main() -> Result<(), BoxError> {
+    // Request handlers take the database lock and a few do short blocking
+    // work; with only one worker per core (a Pi has 4), a handful of those
+    // could stall every socket. Extra workers keep heartbeats and relays
+    // running.
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads((cores * 2).max(8))
+        .enable_all()
+        .build()?
+        .block_on(run())
+}
+
+async fn run() -> Result<(), BoxError> {
     let bind: SocketAddr = env_or("OSB_BIND", "127.0.0.1:8080").parse()?;
     let public_url = parse_origin(&env_or("OSB_PUBLIC_URL", "http://127.0.0.1:8080"))?;
     let data_dir = PathBuf::from(env_or("OSB_DATA_DIR", "data"));
@@ -86,7 +99,11 @@ async fn main() -> Result<(), BoxError> {
         .layer(header("x-content-type-options", "nosniff"))
         .layer(header("referrer-policy", "no-referrer"));
 
-    let listener = tokio::net::TcpListener::bind(bind).await?;
+    // Without TCP_NODELAY, small WebSocket frames (VS Code, terminals, events)
+    // wait for Nagle and delayed ACKs, tens of milliseconds each way.
+    let listener = tokio::net::TcpListener::bind(bind).await?.tap_io(|stream| {
+        let _ = stream.set_nodelay(true);
+    });
     eprintln!("Manager listening on http://{bind}");
     // The peer address keys rate limits for app credentials (apps.rs).
     axum::serve(

@@ -21,6 +21,10 @@ const {
   eventSession,
   redactConfig,
   configHealth,
+  parseSlashCommand,
+  agentMentions,
+  projectSubagents,
+  projectGoal,
 } = require('./lib')
 const { PluginsView } = require('./plugins')
 
@@ -58,7 +62,18 @@ const REFRESH_EVENTS = new Set([
   'session.shell.ended',
   'session.inbox.delivered',
 ])
-const CATALOG_EVENTS = new Set(['agent.updated', 'model.updated', 'provider.updated', 'models-dev.refreshed', 'plugin.updated'])
+const CATALOG_EVENTS = new Set([
+  'agent.updated',
+  'model.updated',
+  'provider.updated',
+  'models-dev.refreshed',
+  'plugin.updated',
+  'command.updated',
+  'skill.updated',
+  'mcp.status.changed',
+  'config.updated',
+])
+const GOAL_EVENT = 'rpc.opencode.goal.changed'
 const REQUEST_EVENTS = new Set(['permission.asked', 'permission.replied', 'form.created', 'form.replied', 'form.cancelled'])
 const DELTA_EVENTS = new Set([
   'session.text.delta',
@@ -95,6 +110,18 @@ class Chat {
     this.forms = []
     this.busy = new Set()
     this.agents = []
+    /** @type {{ id: string, name: string, mode: string, description: string }[]} every visible agent, for @mentions */
+    this.allAgents = []
+    /** @type {{ name: string, description: string }[]} slash commands */
+    this.commands = []
+    /** @type {ReturnType<typeof projectGoal>} the current session's goal */
+    this.goal = null
+    /** @type {ReturnType<typeof projectSubagents>} child sessions of the current session */
+    this.subagents = []
+    /** @type {{ id: string, title: string }[]} parents walked through to reach a subagent */
+    this.trail = []
+    /** Title of the subagent being shown (it is not in the top-level list). */
+    this.title = ''
     this.models = { models: [], default: null }
     this.selection = { agent: undefined, model: undefined }
     this.connected = false
@@ -125,7 +152,13 @@ class Chat {
     this.wanted = undefined
     /** @type {Promise<void> | undefined} */
     this.refreshing = undefined
-    context.subscriptions.push(this.status, { dispose: () => this.abort.abort() })
+    context.subscriptions.push(this.status, {
+      dispose: () => {
+        this.abort.abort()
+        clearTimeout(this.commandTimer)
+        clearTimeout(this.refreshTimer)
+      },
+    })
   }
 
   start() {
@@ -147,10 +180,23 @@ class Chat {
   onEvent(event) {
     const data = event.data || {}
     const session = eventSession(event)
+    if (event.type === GOAL_EVENT) {
+      if (data.sessionID === this.sessionID) {
+        this.goal = projectGoal(data.goal)
+        this.post()
+      }
+      return
+    }
     if (event.type === 'session.execution.started' && session) this.busy.add(session)
     if (/^session\.execution\.(succeeded|failed|interrupted)$/.test(event.type) && session) this.busy.delete(session)
+    // A subagent of the open chat started, finished or changed.
+    if (session && session !== this.sessionID && this.subagents.some((s) => s.id === session) && /^session\.execution\./.test(event.type)) {
+      this.schedule({ subagents: true }, 300)
+    }
     if (event.type === 'session.created' || event.type === 'session.renamed' || event.type === 'session.deleted') {
-      this.schedule({ sessions: true })
+      const parent = data.info?.parentID ?? data.parentID
+      if (parent && parent === this.sessionID) this.schedule({ subagents: true }, 200)
+      else this.schedule({ sessions: true })
     }
     // The first model/agent snapshot can come before plugins and providers settle.
     if (CATALOG_EVENTS.has(event.type)) this.schedule({ catalog: true }, 500)
@@ -190,7 +236,7 @@ class Chat {
 
   /**
    * Debounced refresh of parts of the state.
-   * @param {{ all?: boolean, sessions?: boolean, messages?: boolean, requests?: boolean, vcs?: boolean, catalog?: boolean }} what
+   * @param {{ all?: boolean, sessions?: boolean, messages?: boolean, requests?: boolean, vcs?: boolean, catalog?: boolean, subagents?: boolean }} what
    * @param {number} [delay]
    */
   schedule(what, delay = 250) {
@@ -206,7 +252,7 @@ class Chat {
   /**
    * Refreshes run one at a time: requests made meanwhile are merged into the next run, so a
    * slow older fetch can never overwrite newer state.
-   * @param {{ all?: boolean, sessions?: boolean, messages?: boolean, requests?: boolean, vcs?: boolean, catalog?: boolean }} what
+   * @param {{ all?: boolean, sessions?: boolean, messages?: boolean, requests?: boolean, vcs?: boolean, catalog?: boolean, subagents?: boolean }} what
    */
   refresh(what) {
     this.wanted = { ...(this.wanted || {}), ...what }
@@ -222,20 +268,40 @@ class Chat {
     return this.refreshing
   }
 
-  /** @param {{ all?: boolean, sessions?: boolean, messages?: boolean, requests?: boolean, vcs?: boolean, catalog?: boolean }} what */
+  /** @param {{ all?: boolean, sessions?: boolean, messages?: boolean, requests?: boolean, vcs?: boolean, catalog?: boolean, subagents?: boolean }} what */
   async load(what) {
     const all = !!what.all
     try {
       if (all || what.sessions) {
         this.sessions = await this.api.sessions()
-        if (this.sessionID && !this.sessions.some((s) => s.id === this.sessionID)) this.sessionID = undefined
+        // A subagent being viewed is not top-level; its parent must still exist.
+        const anchor = this.trail[0]?.id ?? this.sessionID
+        if (anchor && !this.sessions.some((s) => s.id === anchor)) {
+          this.sessionID = undefined
+          this.trail = []
+          this.title = ''
+        }
         // A new chat stays empty until its first message.
         if (!this.sessionID && !this.draft && this.sessions[0]) this.sessionID = this.sessions[0].id
       }
       if (all || what.catalog) {
-        const [agents, models] = await Promise.all([this.api.agents(), this.api.models()])
-        this.agents = agents
+        const [agents, models, commands] = await Promise.all([
+          this.api.allAgents(),
+          this.api.models(),
+          this.api.commands().catch(() => this.commands),
+        ])
+        this.allAgents = agents
+        this.agents = agents.filter((a) => a.mode !== 'subagent').map(({ id, name }) => ({ id, name }))
         this.models = models
+        this.commands = commands
+        // Plugin commands (`/goal`, `/review`…) appear once the instance has
+        // loaded its plugins; an early list can be empty.
+        this.commandRetries = commands.length ? 0 : (this.commandRetries ?? 0) + 1
+        // Own timer: `schedule` is debounced and would delay other refreshes.
+        clearTimeout(this.commandTimer)
+        if (!commands.length && this.commandRetries <= 5) {
+          this.commandTimer = setTimeout(() => this.schedule({ catalog: true }, 0), 3000)
+        }
       }
       if (all) this.busy = await this.api.active()
       const id = this.sessionID
@@ -246,6 +312,15 @@ class Chat {
         this.selection = sessionSelection(raw)
         this.drafts = rebaseDrafts(this.drafts, this.messages)
         if (!all) this.busy = await this.api.active()
+      }
+      if (id && (all || what.messages || what.subagents)) {
+        const [children, goal] = await Promise.all([
+          this.api.children(id).catch(() => []),
+          all || what.messages ? this.api.goal(id) : Promise.resolve(undefined),
+        ])
+        if (id !== this.sessionID) return
+        this.subagents = projectSubagents(children, this.busy)
+        if (goal !== undefined) this.goal = projectGoal(goal)
       }
       if (id && (all || what.requests || what.messages)) {
         const [permissions, forms] = await Promise.all([this.api.permissions(id), this.api.forms(id)])
@@ -259,6 +334,8 @@ class Chat {
         this.drafts = []
         this.permissions = []
         this.forms = []
+        this.subagents = []
+        this.goal = null
       }
       if (all || what.vcs) {
         this.changed = await this.api.vcsStatus().then(
@@ -354,11 +431,42 @@ class Chat {
   /** @param {string} id */
   async select(id) {
     if (!this.sessions.some((s) => s.id === id)) return
+    this.trail = []
+    await this.show(id)
+  }
+
+  /** Shows a session (top-level or a subagent) in the chat. @param {string} id */
+  async show(id) {
     this.draft = false
     this.sessionID = id
     this.drafts = []
+    this.goal = null
+    this.subagents = []
     await this.context.workspaceState.update('osbOpencode.session', id)
     await this.refresh({ messages: true, requests: true })
+  }
+
+  /** Opens a subagent's own transcript; "Back" returns to the parent. @param {string} id */
+  async openSubagent(id) {
+    if (!/^ses[\w-]{1,200}$/.test(id) || id === this.sessionID) return
+    const parent = this.sessionID
+    if (!parent) return
+    const known = this.subagents.find((s) => s.id === id)
+    const info = known ? null : await this.api.session(id).catch(() => null)
+    if (!known && !info) return this.post({ toast: 'That subagent session no longer exists.' })
+    const title = this.sessions.find((s) => s.id === parent)?.title || this.trail.at(-1)?.title || 'Chat'
+    this.trail = [...this.trail, { id: parent, title: this.title || title }].slice(-10)
+    this.title = known?.title || info?.title || 'Subagent'
+    await this.show(id)
+  }
+
+  /** Back from a subagent to the session that started it. */
+  async back() {
+    const previous = this.trail.at(-1)
+    if (!previous) return
+    this.trail = this.trail.slice(0, -1)
+    this.title = this.trail.length ? previous.title : ''
+    await this.show(previous.id)
   }
 
   /**
@@ -368,6 +476,10 @@ class Chat {
   async newSession() {
     this.draft = true
     this.sessionID = undefined
+    this.trail = []
+    this.title = ''
+    this.goal = null
+    this.subagents = []
     this.messages = []
     this.drafts = []
     this.permissions = []
@@ -502,6 +614,8 @@ class Chat {
     if (this.view) this.view.description = path.basename(directory) || directory
     await this.context.globalState.update(WORKSPACE_KEY, directory === this.defaultWorkspace ? undefined : directory)
     this.sessionID = undefined
+    this.trail = []
+    this.title = ''
     this.sessions = []
     this.messages = []
     this.drafts = []
@@ -616,14 +730,37 @@ class Chat {
         }
       }
     }
-    const built = buildPrompt(text, items)
-    const files = built.mentions.map((m) => ({
-      uri: pathToFileURL(path.join(this.config.workspace, m.path)).href,
-      name: m.path,
-      mention: { start: m.start, end: m.end, text: m.text },
-    }))
     const delivery = this.busy.has(id) ? 'steer' : undefined
-    const ok = await this.guard(() => this.api.prompt(/** @type {string} */ (id), built.text, { delivery, files }))
+    let slash = parseSlashCommand(text, this.commands)
+    // An unknown `/word` may be a command that loaded after the last refresh.
+    if (!slash && /^\s*\/[\w.:-]+(\s|$)/.test(text)) {
+      this.commands = await this.api.commands().catch(() => this.commands)
+      slash = parseSlashCommand(text, this.commands)
+    }
+    let ok
+    if (slash) {
+      // `/goal …`, `/review`, skills, MCP prompts: OpenCode runs the command.
+      // Attached files go along; their @mentions are positions in `text`.
+      const built = buildPrompt(slash.text, items)
+      const files = built.mentions.map((m) => ({
+        uri: pathToFileURL(path.join(this.config.workspace, m.path)).href,
+        name: m.path,
+        mention: { start: m.start, end: m.end, text: m.text },
+      }))
+      const agents = agentMentions(built.text, this.allAgents)
+      ok = await this.guard(() => this.api.command(/** @type {string} */ (id), slash.name, built.text, { delivery, files, agents }))
+      if (ok && slash.name === 'goal') this.schedule({ messages: true }, 400)
+    } else {
+      const built = buildPrompt(text, items)
+      const files = built.mentions.map((m) => ({
+        uri: pathToFileURL(path.join(this.config.workspace, m.path)).href,
+        name: m.path,
+        mention: { start: m.start, end: m.end, text: m.text },
+      }))
+      // @explore, @general…: suggests the agent to the model (a subagent).
+      const agents = agentMentions(built.text, this.allAgents)
+      ok = await this.guard(() => this.api.prompt(/** @type {string} */ (id), built.text, { delivery, files, agents }))
+    }
     if (ok) {
       this.context_ = []
       this.busy.add(id)
@@ -652,7 +789,12 @@ class Chat {
       error: this.error,
       sessions: this.sessions.slice(0, 50).map((s) => ({ id: s.id, title: s.title || 'Untitled', updated: s.time?.updated ?? s.time?.created ?? 0, busy: this.busy.has(s.id) })),
       sessionID: this.sessionID,
-      title: session?.title || '',
+      title: session?.title || this.title || '',
+      commands: this.commands.slice(0, 300),
+      mentionAgents: this.allAgents.slice(0, 100),
+      goal: this.goal,
+      subagents: this.subagents,
+      trail: this.trail,
       busy: !!this.sessionID && this.busy.has(this.sessionID),
       messages,
       permissions: this.permissions.map((p) => ({ id: p.id, action: p.action, resources: (p.resources || []).slice(0, 6), message: p.message || '' })),
@@ -689,12 +831,28 @@ class Chat {
       case 'retry':
         return void this.refresh({ all: true })
       case 'select': {
-        const id = str(message.sessionID, 128)
+        const id = str(message.sessionID, 256)
         if (id) await this.select(id)
         return
       }
       case 'new':
         return void this.newSession()
+      case 'subagent': {
+        const id = str(message.sessionID, 256)
+        if (id) await this.openSubagent(id)
+        return
+      }
+      case 'back':
+        return void this.back()
+      case 'goal': {
+        // Pause, resume or clear the goal, as the TUI's goal dialog does.
+        const action = ['pause', 'resume', 'clear'].includes(message.action) ? message.action : undefined
+        if (action && this.sessionID) {
+          await this.guard(() => this.api.command(/** @type {string} */ (this.sessionID), 'goal', action))
+          this.schedule({ messages: true }, 300)
+        }
+        return
+      }
       case 'stop':
         return void this.stop()
       case 'delete':

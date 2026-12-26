@@ -148,6 +148,8 @@ fn owned_by(labels: &HashMap<String, String>, sandbox: &str, client: &str) -> bo
 pub enum StorageAction<'a> {
     Create(&'a str),
     Remove(&'a str),
+    /// Gives an older sandbox its own `service.json` (port and password).
+    Service(&'a str),
     Publish(Vec<u8>),
     /// Removes the shared config once no sandbox uses it.
     Clear,
@@ -162,6 +164,7 @@ fn storage_body(
     let (verb, id) = match action {
         StorageAction::Create(id) => ("create", crate::sandbox::validate_id(id)?),
         StorageAction::Remove(id) => ("remove", crate::sandbox::validate_id(id)?),
+        StorageAction::Service(id) => ("service", crate::sandbox::validate_id(id)?),
         StorageAction::Publish(_) => ("publish", ""),
         StorageAction::Clear => ("clear", ""),
     };
@@ -360,12 +363,20 @@ impl Engine {
 
     /// Connects and agrees on an API version with the engine, so older
     /// engines that reject the client's newest version still work.
+    ///
+    /// The first success is kept: every request used to start with its own
+    /// version round trip, which a busy engine (creating or removing a
+    /// sandbox) answers slowly.
     pub async fn connect() -> Result<Self> {
+        static CONNECTED: std::sync::OnceLock<Engine> = std::sync::OnceLock::new();
+        if let Some(engine) = CONNECTED.get() {
+            return Ok(engine.clone());
+        }
         let docker = Self::open()?
             .negotiate_version()
             .await
             .map_err(engine_error)?;
-        Ok(Self { docker })
+        Ok(CONNECTED.get_or_init(|| Self { docker }).clone())
     }
 
     pub async fn image_exists(&self, image: &str) -> Result<bool> {
@@ -755,9 +766,19 @@ fn sandbox_body(spec: &SandboxSpec) -> ContainerCreateBody {
     // does not offer VS Code.
     labels.insert(LABEL_CODE_PORT.into(), CODE_PORT.to_string());
 
+    // The sandbox's own OpenCode service config (fixed port, its password),
+    // over the shared config's placeholder: CLI commands find the server
+    // without writing a password into the read-only config.
+    let mut service = bind(
+        format!("{directory}/service.json"),
+        &format!("{}/.config/opencode/service.json", spec.home),
+    );
+    service.read_only = Some(true);
+
     let mut mounts = vec![
         bind(format!("{directory}/workspace"), &spec.home),
         shared,
+        service,
         bind(
             format!("{directory}/data"),
             &format!("{}/.local/share/opencode", spec.home),
@@ -1019,11 +1040,20 @@ mod tests {
             .map(|mount| mount.source.clone().unwrap_or_default())
             .collect();
 
-        assert_eq!(mounts.len(), 3);
+        assert_eq!(mounts.len(), 4);
         assert_eq!(sources[1], "/sandbox/config");
         assert_eq!(mounts[1].read_only, Some(true));
+        // The sandbox's own service.json, read-only, over the shared placeholder.
+        assert!(
+            sources[2].starts_with("/sandbox/2f1d1e0a") && sources[2].ends_with("/service.json")
+        );
+        assert_eq!(mounts[2].read_only, Some(true));
+        assert_eq!(
+            mounts[2].target.as_deref(),
+            Some("/root/.config/opencode/service.json")
+        );
         assert!(sources[0].starts_with("/sandbox/2f1d1e0a"));
-        assert!(sources[2].starts_with("/sandbox/2f1d1e0a"));
+        assert!(sources[3].starts_with("/sandbox/2f1d1e0a"));
         assert!(!sources.iter().any(|source| source.contains("docker.sock")));
     }
 }

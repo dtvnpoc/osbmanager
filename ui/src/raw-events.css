@@ -181,10 +181,6 @@
   user-select: none;
 }
 
-.osb-raw-checkbox-label input {
-  cursor: pointer;
-}
-
 /* Stream Container & Rows (.osb-raw-row) */
 .osb-raw-stream-container {
   flex: 1;
@@ -219,7 +215,9 @@
   border-radius: 6px;
   overflow: hidden;
   cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease;
   outline: none;
 }
 
@@ -361,4 +359,12 @@
   }
 }
 
-.osb-raw-row-summary { width: 100%; border: 0; font: inherit; color: inherit; background: none; text-align: left; cursor: pointer; }
+.osb-raw-row-summary {
+  width: 100%;
+  border: 0;
+  font: inherit;
+  color: inherit;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}

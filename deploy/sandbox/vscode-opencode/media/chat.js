@@ -187,8 +187,9 @@
     if (!state.messages.length) {
       nodes.push(
         h('div', { class: 'empty' }, [
-          h('div', { class: 'empty-title', text: 'Ask OpenCode' }),
-          h('div', { class: 'muted', text: 'It works in this sandbox and can read and edit the workspace.' }),
+          h('div', { class: 'empty-title', text: state.draft ? 'New chat' : 'Ask OpenCode' }),
+          h('div', { class: 'muted', text: `It works in ${state.workspaceName || 'this workspace'} and can read and edit files there.` }),
+          h('div', { class: 'muted small', text: state.draft ? 'The chat is saved when you send the first message.' : '' }),
         ]),
       )
     }
@@ -578,36 +579,80 @@
     if (!state) return
     app.dataset.state = state.connected ? 'ready' : 'offline'
 
-    section('header', [state.sessions, state.sessionID, state.busy, state.workspace], () => {
-      const sessions = state.sessions.map((/** @type {any} */ s) => ({
-        value: s.id,
-        label: s.title,
-        hint: (s.busy ? 'running · ' : '') + ago(s.updated),
-      }))
+    section('header', [state.sessions, state.sessionID, state.busy, state.workspace, state.draft, state.autoApprove], () => {
+      const NEW = '__new__'
+      const sessions = [
+        { value: NEW, label: '+ New chat', hint: '' },
+        ...state.sessions.map((/** @type {any} */ s) => ({
+          value: s.id,
+          label: s.title || 'Untitled',
+          hint: (s.busy ? 'running · ' : '') + ago(s.updated),
+        })),
+      ]
+      const current = state.draft ? NEW : state.sessionID
+      const chat = picker(
+        'Chat',
+        current,
+        sessions,
+        (id) => post(id === NEW ? { type: 'new' } : { type: 'select', sessionID: id }),
+        'session-picker',
+      )
+      // The picker shows the title; a draft says what it is.
+      if (state.draft) /** @type {HTMLElement} */ (chat.querySelector('.ellipsis')).textContent = 'New chat'
+      const more = h(
+        'button',
+        { type: 'button', class: 'icon-btn more', title: 'More actions', 'aria-label': 'More actions', 'aria-haspopup': 'menu' },
+        [h('span', { class: 'dots', text: '⋯', 'aria-hidden': 'true' })],
+      )
+      more.addEventListener('click', (e) => {
+        e.stopPropagation()
+        if (menu && menu.anchor === more) return closeMenu()
+        /** @type {{ value: string, label: string, hint?: string }[]} */
+        const actions = [
+          ...(state.sessionID
+            ? [
+                { value: 'rename', label: 'Rename chat…' },
+                { value: 'delete', label: 'Delete chat…' },
+              ]
+            : []),
+          { value: 'cleanup', label: 'Delete empty chats…' },
+          { value: 'auto', label: (state.autoApprove ? '✓ ' : '') + 'Auto-approve permissions', hint: state.autoApprove ? 'on' : 'off' },
+          { value: 'workspace', label: 'Switch folder…', hint: state.workspaceName || '' },
+          { value: 'checkConfig', label: 'Check OpenCode config' },
+        ]
+        openMenu(more, actions, undefined, (v) => {
+          if (v === 'rename') post({ type: 'rename', sessionID: state.sessionID })
+          else if (v === 'delete') post({ type: 'delete', sessionID: state.sessionID })
+          else if (v === 'auto') post({ type: 'autoApprove', on: !state.autoApprove })
+          else post({ type: v })
+        }, 'Action')
+      })
       ui.header.replaceChildren(
-        h(
-          'button',
-          {
-            type: 'button',
-            class: 'chip workspace-chip',
-            title: `OpenCode works in ${state.workspace || 'the workspace'}. Click to switch.`,
-            'aria-label': `Workspace: ${state.workspaceName || ''}. Switch workspace`,
-            onclick: () => post({ type: 'workspace' }),
-          },
-          [icon('folder'), h('span', { class: 'ellipsis', text: state.workspaceName || 'Workspace' })],
-        ),
-        sessions.length
-          ? picker('Session', state.sessionID, sessions, (id) => post({ type: 'select', sessionID: id }), 'session-picker')
-          : h('span', { class: 'muted grow', text: 'No sessions yet' }),
-        h('button', { type: 'button', class: 'icon-btn', title: 'New session', 'aria-label': 'New session', onclick: () => post({ type: 'new' }) }, [icon('add')]),
-        state.sessionID
-          ? h('button', { type: 'button', class: 'icon-btn', title: 'Delete this session', 'aria-label': 'Delete this session', onclick: () => post({ type: 'delete', sessionID: state.sessionID }) }, [icon('trash')])
-          : '',
-        h('button', { type: 'button', class: 'icon-btn', title: 'Check OpenCode config', 'aria-label': 'Check OpenCode config', onclick: () => post({ type: 'checkConfig' }) }, [icon('shield')]),
-        // replaceChildren would turn null into the text "null".
-        state.busy
-          ? h('button', { type: 'button', class: 'icon-btn stop', title: 'Stop the agent', 'aria-label': 'Stop the agent', onclick: () => post({ type: 'stop' }) }, [icon('stop')])
-          : '',
+        h('div', { class: 'header-row' }, [
+          chat,
+          // replaceChildren would turn null into the text "null".
+          state.busy
+            ? h('button', { type: 'button', class: 'icon-btn stop', title: 'Stop the agent', 'aria-label': 'Stop the agent', onclick: () => post({ type: 'stop' }) }, [icon('stop')])
+            : '',
+          h('button', { type: 'button', class: 'new-chat', title: 'Start a new chat', onclick: () => post({ type: 'new' }) }, [icon('add'), h('span', { text: 'New' })]),
+          more,
+        ]),
+        h('div', { class: 'header-row sub' }, [
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'link workspace-link',
+              title: `OpenCode works in ${state.workspace || 'the workspace'}. Click to switch.`,
+              'aria-label': `Folder: ${state.workspaceName || ''}. Switch folder`,
+              onclick: () => post({ type: 'workspace' }),
+            },
+            [icon('folder'), h('span', { class: 'ellipsis', text: state.workspace || state.workspaceName || 'Workspace' })],
+          ),
+          state.autoApprove
+            ? h('button', { type: 'button', class: 'pill auto-on', title: 'Permission requests are allowed once without asking. Click to turn off.', onclick: () => post({ type: 'autoApprove', on: false }) }, [icon('shield'), 'Auto-approve'])
+            : '',
+        ]),
       )
       if (menu && !menu.anchor?.isConnected) closeMenu()
     })
@@ -623,7 +668,7 @@
       )
     })
 
-    section('transcript', [state.messages, state.busy, state.sessionID], renderTranscript)
+    section('transcript', [state.messages, state.busy, state.sessionID, state.draft, state.workspaceName], renderTranscript)
     section('requests', [state.permissions, state.forms], renderRequests)
 
     section('changes', state.changed, () => {

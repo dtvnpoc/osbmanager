@@ -70,6 +70,11 @@ class OpenCode {
     return this.request('DELETE', `/api/session/${encodeURIComponent(id)}`)
   }
 
+  /** @param {string} id @param {string} title */
+  async renameSession(id, title) {
+    return this.request('PATCH', `/api/session/${encodeURIComponent(id)}`, { title })
+  }
+
   /** The resolved config for the workspace. */
   async config() {
     const page = await this.request('GET', `/api/config?${this.location()}`)

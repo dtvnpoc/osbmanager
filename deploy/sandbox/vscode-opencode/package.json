@@ -189,6 +189,12 @@
           "default": "",
           "description": "Workspace folder OpenCode works in. Empty means the open folder.",
           "scope": "machine"
+        },
+        "osbOpencode.autoApprove": {
+          "type": "boolean",
+          "default": false,
+          "description": "Allow every permission request once, without asking (file edits, shell commands, web fetches…). Also switchable from the chat's ⋯ menu.",
+          "scope": "machine"
         }
       }
     }

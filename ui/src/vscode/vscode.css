@@ -15,8 +15,20 @@
   --mono: var(--vscode-editor-font-family, ui-monospace, monospace);
 }
 
+/* Chakra paints html with its own (light) theme; the view is the editor's sidebar instead. */
+html {
+  background: var(--bg);
+  color: var(--text);
+  color-scheme: dark;
+}
+
+html.light {
+  color-scheme: light;
+}
+
 body {
   background: transparent;
+  color: var(--text);
   font-family: var(--vscode-font-family, system-ui, sans-serif);
   font-size: var(--vscode-font-size, 13px);
   overflow: auto;

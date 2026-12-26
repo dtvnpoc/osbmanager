@@ -104,6 +104,17 @@ const manifest = require('../package.json')
 function fakeOpenCode() {
   const prompts = []
   const requests = []
+  /** @type {string[]} permission requests waiting on ses_1 */
+  const pending = []
+  /** @type {any[]} */
+  const replies = []
+  /** @type {any[]} */
+  const created = []
+  /** @type {http.ServerResponse[]} open event streams */
+  const streams = []
+  const emit = (/** @type {any} */ event) => {
+    for (const s of streams) s.write(`data: ${JSON.stringify(event)}\n\n`)
+  }
   const auth = 'Basic ' + Buffer.from('opencode:pw').toString('base64')
   const server = http.createServer(async (req, res) => {
     let body = ''
@@ -121,6 +132,7 @@ function fakeOpenCode() {
     if (url.pathname === '/api/event') {
       res.writeHead(200, { 'content-type': 'text/event-stream' })
       res.write('data: {"type":"server.connected","data":{}}\n\n')
+      streams.push(res)
       return
     }
     if (url.pathname === '/api/session' && req.method === 'GET') {
@@ -139,6 +151,24 @@ function fakeOpenCode() {
       return json({ data: { id: 'msg_3' } })
     }
     if (url.pathname === '/api/session/active') return json({ data: {} })
+    if (url.pathname === '/api/session/ses_1/permission' && pending.length) {
+      return json({ data: pending.map((id) => ({ id, action: 'edit', resources: ['a.txt'] })) })
+    }
+    const replied = url.pathname.match(/^\/api\/session\/ses_1\/permission\/([^/]+)\/reply$/)
+    if (replied) {
+      replies.push({ id: replied[1], ...JSON.parse(body) })
+      pending.splice(pending.indexOf(replied[1]), 1)
+      return res.writeHead(204).end()
+    }
+    if (url.pathname === '/api/session' && req.method === 'POST') {
+      created.push(JSON.parse(body))
+      return json({ data: { id: 'ses_new', title: 'New', time: { created: 5, updated: 5 } } })
+    }
+    if (url.pathname === '/api/session/ses_new/message') return json({ data: [] })
+    if (url.pathname === '/api/session/ses_new/prompt') {
+      prompts.push({ session: 'ses_new', ...JSON.parse(body) })
+      return json({ data: { id: 'msg_9' } })
+    }
     if (url.pathname.endsWith('/permission') || url.pathname.endsWith('/form')) return json({ data: [] })
     if (url.pathname === '/api/agent') return json({ data: [{ id: 'build', name: 'Build', mode: 'primary' }, { id: 'general', name: 'General', mode: 'subagent' }] })
     if (url.pathname === '/api/model') return json({ data: [{ id: 'm', providerID: 'p', name: 'M', type: 'chat', enabled: true }] })
@@ -155,7 +185,7 @@ function fakeOpenCode() {
     if (url.pathname === '/api/rpc/wakacode/status') return json({ output: { ok: 1, directory: url.searchParams.get('location[directory]'), input: JSON.parse(body).input } })
     res.writeHead(404).end()
   })
-  return { server, prompts, requests }
+  return { server, prompts, requests, pending, replies, created, emit }
 }
 
 test('manifest wires every contributed command and the chat view', () => {
@@ -169,7 +199,7 @@ test('manifest wires every contributed command and the chat view', () => {
 })
 
 test('activates, renders the chat and sends prompts with file attachments', async () => {
-  const { server, prompts, requests } = fakeOpenCode()
+  const { server, prompts, requests, pending: pendingRef, replies: repliesRef, created: createdRef, emit: emitRef } = fakeOpenCode()
   await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)))
   const port = /** @type {import('node:net').AddressInfo} */ (server.address()).port
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'osb-ext-'))
@@ -290,6 +320,43 @@ test('activates, renders the chat and sends prompts with file attachments', asyn
     pluginReceive({ type: 'rpc', id: 3, rpcID: 'osbplugin', method: 'authorize' })
     assert.equal((await reply(3)).ok, false)
     assert.ok(!requests.some((r) => r.includes('/api/rpc/osbplugin')))
+
+    // Without auto-approve a permission request waits for the user.
+    pendingRef.push('per_1')
+    emitRef({ type: 'permission.asked', data: { sessionID: 'ses_1', id: 'per_1' } })
+    await until((s) => s.permissions.some((/** @type {any} */ p) => p.id === 'per_1'))
+    assert.equal(repliesRef.length, 0, 'nothing answered without auto-approve')
+    // Turning it on answers what is waiting, once, and says so.
+    receive({ type: 'autoApprove', on: true })
+    for (let i = 0; i < 200 && !repliesRef.length; i++) await new Promise((r) => setTimeout(r, 20))
+    assert.deepEqual(repliesRef, [{ id: 'per_1', decision: 'once' }])
+    assert.ok(posted.some((m) => /Auto-approve is on/.test(m.toast || '')))
+    await until((s) => s.autoApprove === true && s.permissions.length === 0)
+    // New requests are answered as they come, also for other sessions' events of the open one.
+    pendingRef.push('per_2')
+    emitRef({ type: 'permission.asked', data: { sessionID: 'ses_1', id: 'per_2' } })
+    for (let i = 0; i < 200 && repliesRef.length < 2; i++) await new Promise((r) => setTimeout(r, 20))
+    assert.deepEqual(repliesRef.at(-1), { id: 'per_2', decision: 'once' })
+    receive({ type: 'autoApprove', on: false })
+    await until((s) => s.autoApprove === false)
+
+    // "New chat" makes a draft: no session until the first message, which then goes to it.
+    const before = createdRef.length
+    receive({ type: 'new' })
+    await until((s) => s.draft === true && !s.sessionID && s.messages.length === 0)
+    receive({ type: 'new' })
+    receive({ type: 'new' })
+    await new Promise((r) => setTimeout(r, 100))
+    assert.equal(createdRef.length, before, 'pressing New chat creates nothing')
+    receive({ type: 'send', text: 'first message' })
+    for (let i = 0; i < 200 && !prompts.some((p) => p.session === 'ses_new'); i++) await new Promise((r) => setTimeout(r, 20))
+    assert.equal(createdRef.length, before + 1, 'one session, created on send')
+    assert.equal(prompts.at(-1).session, 'ses_new')
+    assert.equal(prompts.at(-1).text, 'first message')
+    await until((s) => s.sessionID === 'ses_new' && s.draft === false)
+    // Back to the first chat for the steps below.
+    receive({ type: 'select', sessionID: 'ses_1' })
+    await until((s) => s.sessionID === 'ses_1')
 
     // Delete asks first; confirming removes the session.
     stub.window.showWarningMessage = /** @type {any} */ (async () => 'Delete')

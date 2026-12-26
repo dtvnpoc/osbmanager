@@ -188,6 +188,15 @@ function App() {
   )
 }
 
+// VS Code marks the theme kind on <body>; Chakra's colors (dark by default here) follow it.
+const followTheme = () => {
+  const light = document.body.classList.contains('vscode-light') || document.body.classList.contains('vscode-high-contrast-light')
+  document.documentElement.classList.toggle('light', light)
+  document.documentElement.classList.toggle('dark', !light)
+}
+followTheme()
+new MutationObserver(followTheme).observe(document.body, { attributes: true, attributeFilter: ['class'] })
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ChakraProvider value={defaultSystem}>

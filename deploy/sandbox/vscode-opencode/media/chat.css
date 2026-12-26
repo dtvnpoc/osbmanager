@@ -63,10 +63,90 @@ button {
 
 .header {
   display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+.header-row {
+  display: flex;
   align-items: center;
   gap: 4px;
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--line);
+  min-width: 0;
+}
+
+.header-row.sub {
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.new-chat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--vscode-button-border, transparent);
+  border-radius: 4px;
+  background: var(--vscode-button-secondaryBackground);
+  color: var(--vscode-button-secondaryForeground);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.new-chat:hover {
+  background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.icon-btn.more .dots {
+  font-size: 16px;
+  line-height: 1;
+}
+
+.link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  cursor: pointer;
+}
+
+.link:hover {
+  color: var(--vscode-textLink-foreground);
+}
+
+.workspace-link {
+  flex: 1;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  height: 18px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 9px;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.pill.auto-on {
+  background: var(--vscode-inputValidation-warningBackground, rgba(229, 181, 103, 0.18));
+  color: var(--vscode-editorWarning-foreground, #e5b567);
+}
+
+.small {
+  font-size: 11px;
 }
 
 .icon-btn {

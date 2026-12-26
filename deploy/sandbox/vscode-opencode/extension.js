@@ -104,6 +104,12 @@ class Chat {
     this.context_ = []
     this.useCurrentFile = true
     this.notified = new Set()
+    /** A new chat waiting for its first message: no session is created until then. */
+    this.draft = false
+    /** Answer permission requests with "once" automatically. */
+    this.autoApprove = vscode.workspace.getConfiguration('osbOpencode').get('autoApprove', false) === true
+    /** @type {Set<string>} requests already answered automatically */
+    this.approved = new Set()
     this.status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100)
     this.status.command = 'osbOpencode.focusChat'
     this.status.name = 'OpenCode'
@@ -148,6 +154,10 @@ class Chat {
     }
     // The first model/agent snapshot can come before plugins and providers settle.
     if (CATALOG_EVENTS.has(event.type)) this.schedule({ catalog: true }, 500)
+    if (event.type === 'permission.asked' && session && this.autoApprove) {
+      void this.approvePending(session)
+      if (session !== this.sessionID) return
+    }
     if (session && session !== this.sessionID) {
       if (event.type === 'permission.asked') void this.notifyPermission(session)
       if (REFRESH_EVENTS.has(event.type)) this.updateStatus()
@@ -167,7 +177,7 @@ class Chat {
       this.schedule({ messages: true, vcs: /execution\.(succeeded|failed|interrupted)/.test(event.type) })
     } else if (REQUEST_EVENTS.has(event.type)) {
       this.schedule({ requests: true }, 100)
-      if (event.type === 'permission.asked') void this.notifyPermission(session)
+      if (event.type === 'permission.asked' && !this.autoApprove) void this.notifyPermission(session)
     }
     this.updateStatus()
   }
@@ -219,7 +229,8 @@ class Chat {
       if (all || what.sessions) {
         this.sessions = await this.api.sessions()
         if (this.sessionID && !this.sessions.some((s) => s.id === this.sessionID)) this.sessionID = undefined
-        if (!this.sessionID && this.sessions[0]) this.sessionID = this.sessions[0].id
+        // A new chat stays empty until its first message.
+        if (!this.sessionID && !this.draft && this.sessions[0]) this.sessionID = this.sessions[0].id
       }
       if (all || what.catalog) {
         const [agents, models] = await Promise.all([this.api.agents(), this.api.models()])
@@ -240,6 +251,8 @@ class Chat {
         const [permissions, forms] = await Promise.all([this.api.permissions(id), this.api.forms(id)])
         this.permissions = permissions
         this.forms = forms.map(projectForm)
+        // Requests from before auto-approve was on, or missed while disconnected.
+        if (this.autoApprove && permissions.some((p) => !this.approved.has(p.id))) void this.approvePending(id)
       }
       if (!id) {
         this.messages = []
@@ -266,6 +279,35 @@ class Chat {
     this.status.text = running ? '$(loading~spin) OpenCode' : '$(sparkle) OpenCode'
     this.status.tooltip = running ? 'OpenCode is working. Click to open the chat.' : 'Open the OpenCode chat'
     void vscode.commands.executeCommand('setContext', 'osbOpencode.busy', running)
+  }
+
+  /** Allows (once) every open permission request of a session. @param {string} session */
+  async approvePending(session) {
+    let requests = []
+    try {
+      requests = await this.api.permissions(session)
+    } catch {
+      return
+    }
+    for (const request of requests) {
+      if (this.approved.has(request.id)) continue
+      this.approved.add(request.id)
+      await this.guard(() => this.api.replyPermission(session, request.id, 'once'))
+    }
+    if (requests.length && session === this.sessionID) this.schedule({ requests: true }, 50)
+  }
+
+  /** Turns auto-approve on or off (kept in the user's settings) and clears what is waiting. @param {boolean} on */
+  async setAutoApprove(on) {
+    this.autoApprove = on
+    await Promise.resolve(
+      vscode.workspace.getConfiguration('osbOpencode').update?.('autoApprove', on, vscode.ConfigurationTarget?.Global ?? true),
+    ).catch(() => undefined)
+    if (on) {
+      const sessions = new Set([...this.busy, ...(this.sessionID ? [this.sessionID] : [])])
+      await Promise.all([...sessions].map((s) => this.approvePending(s)))
+    }
+    this.post({ toast: on ? 'Auto-approve is on: permission requests are allowed once without asking.' : 'Auto-approve is off.' })
   }
 
   /** @param {string} session */
@@ -312,18 +354,28 @@ class Chat {
   /** @param {string} id */
   async select(id) {
     if (!this.sessions.some((s) => s.id === id)) return
+    this.draft = false
     this.sessionID = id
     this.drafts = []
     await this.context.workspaceState.update('osbOpencode.session', id)
     await this.refresh({ messages: true, requests: true })
   }
 
+  /**
+   * Starts a new chat. The session is created with the first message, so pressing
+   * "New chat" several times never leaves a pile of empty "Untitled" sessions.
+   */
   async newSession() {
-    await this.guard(async () => {
-      const created = await this.api.createSession()
-      this.sessions = [created, ...this.sessions]
-      await this.select(created.id)
-    })
+    this.draft = true
+    this.sessionID = undefined
+    this.messages = []
+    this.drafts = []
+    this.permissions = []
+    this.forms = []
+    this.selection = { agent: this.selection.agent, model: this.selection.model }
+    await this.context.workspaceState.update('osbOpencode.session', undefined)
+    this.updateStatus()
+    this.post({ focus: true })
   }
 
   async stop() {
@@ -348,6 +400,42 @@ class Chat {
       await this.context.workspaceState.update('osbOpencode.session', this.sessionID)
     }
     await this.refresh({ sessions: true, messages: true, requests: true })
+  }
+
+  /** Renames a session (the current one by default). @param {string} [id] */
+  async renameSession(id = this.sessionID) {
+    const session = this.sessions.find((s) => s.id === id)
+    if (!id || !session) return
+    const title = await vscode.window.showInputBox({
+      title: 'Rename chat',
+      value: session.title || '',
+      prompt: 'A short name for this chat',
+      validateInput: (v) => (v.trim() ? (v.length > 200 ? 'At most 200 characters' : undefined) : 'Enter a name'),
+    })
+    if (!title?.trim()) return
+    if (await this.guard(() => this.api.renameSession(id, title.trim()))) {
+      session.title = title.trim()
+      this.post()
+    }
+  }
+
+  /** Deletes every chat without messages ("Untitled" leftovers), after one confirmation. */
+  async deleteEmptySessions() {
+    const untitled = this.sessions.filter((s) => s.id !== this.sessionID && (!s.title || /^(Untitled|New session)/i.test(s.title)))
+    const empty = []
+    for (const s of untitled.slice(0, 50)) {
+      const raw = await this.api.messages(s.id).catch(() => null)
+      if (raw && raw.length === 0) empty.push(s)
+    }
+    if (!empty.length) return void vscode.window.showInformationMessage('No empty chats to delete.')
+    const choice = await vscode.window.showWarningMessage(
+      `Delete ${empty.length} empty chat${empty.length === 1 ? '' : 's'}?`,
+      { modal: true, detail: 'Only chats without any message are removed.' },
+      'Delete',
+    )
+    if (choice !== 'Delete') return
+    for (const s of empty) await this.guard(() => this.api.deleteSession(s.id))
+    await this.refresh({ sessions: true })
   }
 
   /** Lets the user pick the folder OpenCode works in: a known project, the default, or any folder. */
@@ -506,7 +594,15 @@ class Chat {
       this.sessions = [created, ...this.sessions]
       id = created.id
       this.sessionID = id
+      this.draft = false
       await this.context.workspaceState.update('osbOpencode.session', id)
+      // Agent and model picked while the chat was still a draft.
+      const { agent, model } = this.selection
+      if (agent && this.agents.some((a) => a.id === agent)) await this.api.switchAgent(id, agent).catch(() => undefined)
+      const picked = model && this.models.models.find((m) => m.providerID === model.providerID && m.id === model.id)
+      if (picked && (!this.models.default || picked.id !== this.models.default.id || picked.providerID !== this.models.default.providerID)) {
+        await this.api.switchModel(id, picked).catch(() => undefined)
+      }
     }
     const items = [...this.context_]
     if (this.useCurrentFile) {
@@ -575,6 +671,8 @@ class Chat {
       useCurrentFile: this.useCurrentFile,
       workspace: this.config.workspace,
       workspaceName: path.basename(this.config.workspace) || this.config.workspace,
+      draft: !this.sessionID,
+      autoApprove: this.autoApprove,
       ...extra,
     })
   }
@@ -603,6 +701,12 @@ class Chat {
         return void this.deleteSession(str(message.sessionID, 128))
       case 'workspace':
         return void this.switchWorkspace()
+      case 'autoApprove':
+        return void this.setAutoApprove(message.on === true)
+      case 'rename':
+        return void this.renameSession(str(message.sessionID, 128))
+      case 'cleanup':
+        return void this.deleteEmptySessions()
       case 'checkConfig':
         return void this.checkConfig().catch((error) => this.post({ toast: describe(error) }))
       case 'send': {
@@ -612,8 +716,9 @@ class Chat {
       }
       case 'agent': {
         const agent = str(message.agent, 128)
-        if (agent && this.sessionID && this.agents.some((a) => a.id === agent)) {
-          if (await this.guard(() => this.api.switchAgent(/** @type {string} */ (this.sessionID), agent))) {
+        if (agent && this.agents.some((a) => a.id === agent)) {
+          // A draft chat keeps the choice for its first message.
+          if (!this.sessionID || (await this.guard(() => this.api.switchAgent(/** @type {string} */ (this.sessionID), agent)))) {
             this.selection.agent = agent
             this.post()
           }
@@ -624,8 +729,8 @@ class Chat {
         const providerID = str(message.providerID, 128)
         const id = str(message.id, 256)
         const model = this.models.models.find((m) => m.providerID === providerID && m.id === id)
-        if (model && this.sessionID) {
-          if (await this.guard(() => this.api.switchModel(/** @type {string} */ (this.sessionID), model))) {
+        if (model) {
+          if (!this.sessionID || (await this.guard(() => this.api.switchModel(/** @type {string} */ (this.sessionID), model)))) {
             this.selection.model = { providerID: model.providerID, id: model.id }
             this.post()
           }

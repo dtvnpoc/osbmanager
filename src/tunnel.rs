@@ -390,7 +390,7 @@ pub async fn request(
     let tunnel = get_tunnel(state, client_id).await?;
     let id = tunnel
         .next
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_add(1))
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_add(1))
         .map_err(|_| unavailable())?;
     let (head_tx, head_rx) = oneshot::channel();
     let (body_tx, body_rx) = mpsc::unbounded_channel();
@@ -495,6 +495,7 @@ pub async fn request(
             }
             None => {
                 guard.done = true;
+                drop(guard);
                 None
             }
         }

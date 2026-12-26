@@ -181,6 +181,14 @@ example to `1h`).
    **Devices** in the manager.
 4. Under **Sandboxes**, create a workspace. Its OpenCode connects back by
    itself within a minute and appears as a client.
+5. Optional: connect the official OpenCode apps (Desktop, iOS, Android).
+   Under **Settings → OpenCode apps**, scan the pairing QR code in the app,
+   or create a password login and add `OSB_PUBLIC_URL` as a server with user
+   `opencode`. The app then sees every computer with osbplugin 0.2.112 or
+   later as folders under `/<computer>/…` and projects as
+   `<computer>-<project>`. Revoke a device there to sign it out. Behind
+   Cloudflare, set `OSB_TRUST_CF_IP=1` so failed sign-ins are limited per
+   visitor instead of only globally. See [Unified API](unified-api.md).
 
 ## Updating
 
@@ -255,7 +263,7 @@ git clone https://github.com/dtvnpoc/osbmanager && cd osbmanager
 docker build -f deploy/Dockerfile -t osbmanager .
 ```
 
-osbplugin is fetched from GitHub at `v0.2.111` (`--build-arg OSBPLUGIN_REF=<branch or tag>`).
+osbplugin is fetched from GitHub at `v0.2.112` (`--build-arg OSBPLUGIN_REF=<branch or tag>`).
 To bundle a local checkout instead:
 
 ```sh

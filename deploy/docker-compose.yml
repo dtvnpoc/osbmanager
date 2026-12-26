@@ -28,6 +28,7 @@ services:
       OSB_ADMIN_PASSWORD: ${OSB_ADMIN_PASSWORD:-}
       OSB_SECRET_KEY: ${OSB_SECRET_KEY:-}
       OSB_GITHUB_TOKEN: ${OSB_GITHUB_TOKEN:-}
+      OSB_TRUST_CF_IP: ${OSB_TRUST_CF_IP:-}
     volumes:
       - osb-data:/data
       - /var/run/docker.sock:/var/run/docker.sock

@@ -73,9 +73,7 @@ pub fn reject_cross_site(_state: &AppState, _headers: &HeaderMap) -> Option<Resp
 
 /// OpenCode's 401 (`server/src/middleware/authorization.ts:64-79`).
 pub fn unauthorized(headers: &HeaderMap) -> Response {
-    let mode = headers
-        .get("sec-fetch-mode")
-        .and_then(|v| v.to_str().ok());
+    let mode = headers.get("sec-fetch-mode").and_then(|v| v.to_str().ok());
     let mut response = (
         StatusCode::UNAUTHORIZED,
         Json(json!({ "_tag": "UnauthorizedError", "message": "Authentication required" })),

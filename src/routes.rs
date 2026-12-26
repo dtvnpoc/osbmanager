@@ -367,7 +367,18 @@ async fn revoke_client(
     Path(id): Path<String>,
 ) -> Result<StatusCode> {
     state.authorize_admin(&headers)?;
+    let sandbox = crate::sandbox::owns_client(&state, &id)?;
     state.revoke_client(&id)?;
+    if sandbox {
+        crate::sandbox::stop_revoked(&state, &id)
+            .await
+            .map_err(|error| {
+                ApiError::unavailable(format!(
+                    "Client revoked, but its sandbox could not be stopped: {}",
+                    error.message()
+                ))
+            })?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

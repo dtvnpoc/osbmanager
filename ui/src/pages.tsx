@@ -256,7 +256,11 @@ export function HomePage({
               </Btn>
               <ConfirmButton
                 label="Revoke"
-                confirmLabel="Confirm revoke"
+                confirmLabel={
+                  sandboxes.some((s) => s.client_id === client.id)
+                    ? 'Revoke and stop sandbox'
+                    : 'Confirm revoke'
+                }
                 disabled={busy}
                 onConfirm={() => onRevoke(client.id)}
               />
@@ -528,6 +532,8 @@ export function SandboxesPage({
           {sandboxes.map((s) => {
             const owner = s.client_id ? clients.find((c) => c.id === s.client_id) : undefined
             const running = s.status === 'running'
+            // Its client was revoked: the container is stopped until Update makes a new one.
+            const revoked = !!s.client_id && !owner
             if (s.status === 'creating' || s.status === 'failed') {
               return (
                 <li key={s.id} className="osb-item">
@@ -571,10 +577,16 @@ export function SandboxesPage({
                     {shortId(s.id)} · client{' '}
                     {owner
                       ? `${owner.name} (${owner.online ? 'online' : 'offline'})`
-                      : s.client_id
-                        ? shortId(s.client_id)
+                      : revoked
+                        ? 'revoked'
                         : 'not connected'}
                   </div>
+                  {revoked ? (
+                    <p className="osb-hint osb-wrap">
+                      Its client was revoked, so the sandbox was stopped. Update gives it a new
+                      client and starts it again; the workspace is kept.
+                    </p>
+                  ) : null}
                   <Switch.Root
                     className="osb-sandbox-sync"
                     size="sm"
@@ -603,7 +615,7 @@ export function SandboxesPage({
                       VS Code
                     </Btn>
                   ) : null}
-                  {!s.code || s.status === 'missing' || s.status === 'exited' ? (
+                  {revoked || !s.code || s.status === 'missing' || s.status === 'exited' ? (
                     <span title="Recreates the container from the latest image. The workspace is kept.">
                       <ConfirmButton
                         label="Update"
@@ -616,7 +628,7 @@ export function SandboxesPage({
                   <Btn
                     size="xs"
                     variant="outline"
-                    disabled={busy || running}
+                    disabled={busy || running || revoked}
                     onClick={() => onSandboxAction(s.id, 'start')}
                   >
                     Start

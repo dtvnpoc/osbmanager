@@ -38,6 +38,33 @@ pub(crate) fn shared_client(state: &AppState, id: &str) -> Result<bool> {
     )?)
 }
 
+/// After its client is revoked, a sandbox's container is stopped: its OpenCode
+/// and VS Code would otherwise keep running with a dead token. The workspace
+/// stays; Update gives the sandbox a new client.
+pub(crate) async fn stop_revoked(state: &AppState, client: &str) -> Result<()> {
+    let row = {
+        let conn = state.db.lock()?;
+        conn.query_row(
+            "SELECT id, name, client_id, container_name, host_root, coalesce(vscode_sync, TRUE)
+             FROM sandboxes WHERE client_id = ?1",
+            [client],
+            stored_row,
+        )
+        .optional()?
+    };
+    let Some(row) = row else { return Ok(()) };
+    crate::code::forget(&row.id);
+    let engine = engine().await?;
+    let _guard = state.sandbox_lock.lock().await;
+    if let Some(container) = engine
+        .managed_id(&row.container_name, &row.id, client)
+        .await?
+    {
+        engine.stop(&container).await?;
+    }
+    Ok(())
+}
+
 /// Whether a client belongs to a sandbox.
 pub(crate) fn owns_client(state: &AppState, id: &str) -> Result<bool> {
     let conn = state.db.lock()?;
@@ -396,8 +423,8 @@ async fn replace_container(state: &AppState, engine: &Engine, row: &StoredSandbo
         let _ = engine.stop(&old).await;
         engine.remove(&old).await?;
     }
-    // The old container's token goes with it.
-    let token = state.rotate_client_token(client)?;
+    // The old container's token goes with it; a revoked client comes back.
+    let token = state.reissue_client(client, &format!("sandbox: {}", row.name), CONTAINER_HOME)?;
     let spec = sandbox_spec(state, &row.id, &row.container_name, client, &token);
     engine.create_sandbox(&spec).await
 }
@@ -505,6 +532,12 @@ async fn change_state(
         .ok_or_else(|| ApiError::unavailable("Sandbox container missing"))?;
     match action {
         Action::Start => {
+            if !state.client_exists(client)? {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "This sandbox's client was revoked. Update gives it a new one and starts it",
+                ));
+            }
             row.check_root(&state)?;
             publish(&state).await?;
             attach(&state, &engine, &id, client).await?;
@@ -805,6 +838,70 @@ mod tests {
             .iter()
             .any(|s| s.contains("public.example.org") || s.contains("token-b")));
         assert!(a.extra_hosts.is_empty());
+    }
+
+    #[test]
+    fn a_revoked_sandbox_client_stays_revoked_until_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::state::AppConfig {
+            public_url: "https://public.example.org".into(),
+            sandbox_root: "/srv/osb".into(),
+            sandbox_manager_url: "http://osb-manager:8080".into(),
+            sandbox_image: "test-worker".into(),
+            sandbox_add_host: None,
+            sandbox_network: "osb-sandboxes".into(),
+            manager_container: None,
+        };
+        let state = AppState::open(&dir.path().join("test.duckdb"), None, None, config).unwrap();
+        let (client, old) = state
+            .provision_client("sandbox: one", CONTAINER_HOME)
+            .unwrap();
+        state
+            .db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO sandboxes (id, name, client_id, container_name, state, created_at)
+                 VALUES ('s1', 'one', ?1, 'osb-sandbox-s1', 'running', 0)",
+                [&client],
+            )
+            .unwrap();
+        let bearer = |token: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                axum::http::header::AUTHORIZATION,
+                format!("Bearer {token}").parse().unwrap(),
+            );
+            headers
+        };
+
+        state.revoke_client(&client).unwrap();
+        assert!(!state.client_exists(&client).unwrap());
+        assert!(
+            state.client_for(&bearer(&old)).is_err(),
+            "old token is dead"
+        );
+        assert!(
+            state.list_clients().unwrap().is_empty(),
+            "gone from the list"
+        );
+        // The sandbox row keeps the id its Docker labels name.
+        assert!(owns_client(&state, &client).unwrap());
+
+        // Update: same id, new token; the revoked token stays dead.
+        let fresh = state
+            .reissue_client(&client, "sandbox: one", CONTAINER_HOME)
+            .unwrap();
+        assert!(state.client_exists(&client).unwrap());
+        assert_eq!(state.client_for(&bearer(&fresh)).unwrap().0, client);
+        assert!(state.client_for(&bearer(&old)).is_err());
+        // An existing client just gets a new token.
+        let again = state
+            .reissue_client(&client, "sandbox: one", CONTAINER_HOME)
+            .unwrap();
+        assert!(state.client_for(&bearer(&fresh)).is_err());
+        assert_eq!(state.client_for(&bearer(&again)).unwrap().0, client);
+        assert_eq!(state.list_clients().unwrap().len(), 1);
     }
 
     #[test]

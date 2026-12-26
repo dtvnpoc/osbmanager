@@ -314,6 +314,11 @@ whenever the manager can reach the engine socket.
   variables without the device flow.
 - New workers run as root with Docker default capabilities and
   `no-new-privileges`, publish no ports, and never see a Docker socket.
+- Revoking a sandbox's client (`DELETE /api/clients/{id}`) also stops its
+  container, so its OpenCode and VS Code don't keep running. The workspace and
+  sandbox stay; Start answers 409 until **Update** (`recreate`) gives the
+  sandbox a client again under the same id, with a new token. The revoked
+  token never works again.
 - Delete removes the container, revokes the client token, and removes the
   sandbox directory only if it is a canonical UUID directory with a matching
   marker. Deleting the last sandbox also removes the shared `config/`

@@ -292,6 +292,34 @@ impl AppState {
         Ok(token)
     }
 
+    /// A new token for a sandbox's client, recreating the client under the same
+    /// id when it was revoked (Docker labels name that id).
+    pub fn reissue_client(&self, client_id: &str, name: &str, location: &str) -> Result<String> {
+        let token = auth::random_token();
+        let conn = self.db.lock()?;
+        let changed = conn.execute(
+            "UPDATE clients SET token_hash = ?2 WHERE id = ?1",
+            params![client_id, auth::token_hash(&token)],
+        )?;
+        if changed == 0 {
+            conn.execute(
+                "INSERT INTO clients (id, name, location, token_hash) VALUES (?1, ?2, ?3, ?4)",
+                params![client_id, name, location, auth::token_hash(&token)],
+            )?;
+        }
+        drop(conn);
+        self.bridge.disconnect(client_id);
+        Ok(token)
+    }
+
+    pub fn client_exists(&self, client_id: &str) -> Result<bool> {
+        Ok(self.db.lock()?.query_row(
+            "SELECT EXISTS (SELECT 1 FROM clients WHERE id = ?1)",
+            [client_id],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn revoke_client(&self, client_id: &str) -> Result<()> {
         let conn = self.db.lock()?;
         conn.execute("DELETE FROM clients WHERE id = ?1", [client_id])?;

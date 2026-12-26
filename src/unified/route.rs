@@ -1,0 +1,1183 @@
+//! Request handling for the unified API (docs/unified-api.md, "Routing").
+
+use super::{
+    computers,
+    paths::{self, Platform},
+    rewrite::{self, RewriteError},
+    Computer,
+};
+use crate::{
+    apps::{self, Device},
+    tunnel::{self, TunnelRequest, TunnelResponse},
+    AppState,
+};
+use axum::{
+    body::{Body, Bytes},
+    extract::{ConnectInfo, Request, State},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    response::{IntoResponse, Response},
+    Extension, Json,
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use futures_util::{future::join_all, stream, StreamExt};
+use serde_json::{json, Map, Value};
+use std::{convert::Infallible, net::SocketAddr, time::Duration};
+use tokio::sync::mpsc;
+
+/// First path segments of OSB's own `/api` routes (none is an OpenCode one).
+const OSB_NAMESPACES: &[&str] = &[
+    "apps",
+    "client",
+    "clients",
+    "devices",
+    "login",
+    "logout",
+    "me",
+    "sandboxes",
+    "setup",
+    "sync",
+    "vscode",
+    "webhooks",
+];
+const MAX_JSON: usize = 64 * 1024 * 1024;
+const VIRTUAL_TMP: &str = "/.osb-tmp";
+const VERSION: &str = "2.6.7";
+const FORWARD_HEADERS: &[&str] = &[
+    "accept",
+    "content-type",
+    "x-opencode-capabilities",
+    "x-opencode-ticket",
+    "last-event-id",
+    "if-none-match",
+    "if-match",
+    "if-modified-since",
+    "range",
+];
+const RETURN_HEADERS: &[&str] = &[
+    "content-type",
+    "etag",
+    "cache-control",
+    "content-disposition",
+    "last-modified",
+    "content-range",
+    "accept-ranges",
+];
+
+/* ---------- OpenCode-shaped errors ---------- */
+
+fn error(status: StatusCode, tag: &str, message: impl Into<String>) -> Response {
+    (
+        status,
+        Json(json!({ "_tag": tag, "message": message.into() })),
+    )
+        .into_response()
+}
+
+fn not_found() -> Response {
+    error(StatusCode::NOT_FOUND, "NotFoundError", "Not found")
+}
+
+fn invalid(message: &str) -> Response {
+    error(StatusCode::BAD_REQUEST, "InvalidRequestError", message)
+}
+
+fn invalid_cursor() -> Response {
+    error(
+        StatusCode::BAD_REQUEST,
+        "InvalidCursorError",
+        "Invalid cursor",
+    )
+}
+
+fn offline(seg: &str) -> Response {
+    error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "ServiceUnavailableError",
+        format!("{seg} is offline"),
+    )
+}
+
+fn session_not_found(id: &str) -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "_tag": "SessionNotFoundError", "sessionID": id, "message": format!("Session not found: {id}") })),
+    )
+        .into_response()
+}
+
+fn rewrite_error(error: RewriteError) -> Response {
+    match error {
+        RewriteError::Conflict => invalid("Path is on another computer"),
+        RewriteError::Invalid => invalid("Invalid path"),
+    }
+}
+
+fn upstream_error(error: crate::ApiError) -> Response {
+    let tag = match error.status() {
+        StatusCode::NOT_FOUND => "NotFoundError",
+        StatusCode::PAYLOAD_TOO_LARGE => "InvalidRequestError",
+        StatusCode::GATEWAY_TIMEOUT | StatusCode::SERVICE_UNAVAILABLE => "ServiceUnavailableError",
+        _ => "UnknownError",
+    };
+    self::error(error.status(), tag, error.message())
+}
+
+/* ---------- query strings ---------- */
+
+/// Decoded query pairs, in order. Keys and values are form-decoded.
+fn query_pairs(query: Option<&str>) -> Vec<(String, String)> {
+    url::form_urlencoded::parse(query.unwrap_or_default().as_bytes())
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect()
+}
+
+fn query_string(pairs: &[(String, String)]) -> String {
+    url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(pairs)
+        .finish()
+}
+
+fn query_get<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    pairs
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
+}
+
+/* ---------- the request ---------- */
+
+struct Incoming {
+    method: Method,
+    /// Decoded path segments after `/api`.
+    segments: Vec<String>,
+    /// Raw path after `/api`, as sent.
+    raw_path: String,
+    query: Vec<(String, String)>,
+    headers: HeaderMap,
+}
+
+impl Incoming {
+    fn is(&self, method: Method, path: &[&str]) -> bool {
+        self.method == method
+            && self.segments.len() == path.len()
+            && self.segments.iter().zip(path).all(|(a, b)| a == b)
+    }
+
+    /// The virtual directory of the request: query (`location[directory]` wins,
+    /// then `directory`), then the `x-opencode-directory` header.
+    fn directory(&self) -> Option<String> {
+        query_get(&self.query, "location[directory]")
+            .or_else(|| query_get(&self.query, "directory"))
+            .map(str::to_owned)
+            .or_else(|| {
+                let raw = self.headers.get("x-opencode-directory")?.to_str().ok()?;
+                rewrite::decode(raw)
+            })
+            .filter(|d| !d.is_empty())
+    }
+}
+
+/// `/api/*` requests that reach neither OSB's own routes nor the SPA.
+pub(super) async fn handle(
+    State(state): State<AppState>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    request: Request,
+) -> Response {
+    let (parts, body) = request.into_parts();
+    let path = parts.uri.path();
+    let query = parts.uri.query();
+    // Unknown paths under OSB's own namespaces stay OSB's plain 404, so a
+    // typo in the manager UI never turns into an app sign-in prompt.
+    let first = path.trim_start_matches('/').split('/').nth(1).unwrap_or("");
+    if OSB_NAMESPACES.contains(&first) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if let Some(rejected) = apps::reject_cross_site(&state, &parts.headers) {
+        if !is_artifact_view(path) {
+            return rejected;
+        }
+    }
+    let peer = peer.map(|Extension(ConnectInfo(addr))| addr);
+    let device = match apps::authenticate(&state, &parts.headers, query, peer) {
+        Ok(device) => device,
+        Err(response) => return response,
+    };
+    let raw_path = path.strip_prefix("/api").unwrap_or_default().to_owned();
+    let Some(segments) = decode_segments(&raw_path) else {
+        return not_found();
+    };
+    if blocked(&segments) {
+        return not_found();
+    }
+    let incoming = Incoming {
+        method: parts.method,
+        segments,
+        raw_path,
+        query: query_pairs(query)
+            .into_iter()
+            .filter(|(k, _)| k != "auth_token")
+            .collect(),
+        headers: parts.headers,
+    };
+    dispatch(state, device, incoming, body).await
+}
+
+fn is_artifact_view(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    let mut parts = lower.trim_start_matches('/').split('/');
+    parts.next() == Some("api")
+        && parts.next() == Some("experimental")
+        && parts.next() == Some("artifacts")
+        && parts.next().is_some_and(|id| !id.is_empty())
+        && parts.next() == Some("view")
+}
+
+fn decode_segments(raw: &str) -> Option<Vec<String>> {
+    if raw.is_empty() {
+        return Some(Vec::new());
+    }
+    let rest = raw.strip_prefix('/')?;
+    rest.split('/')
+        .map(|segment| {
+            let decoded = rewrite::decode(segment)?;
+            (!decoded.contains(['/', '\\', '\0']) && decoded != "." && decoded != "..")
+                .then_some(decoded)
+        })
+        .collect()
+}
+
+/// Routes no app may reach (docs/unified-api.md, "Blocked").
+fn blocked(segments: &[String]) -> bool {
+    let lower: Vec<String> = segments.iter().map(|s| s.to_ascii_lowercase()).collect();
+    let first = lower.first().map(String::as_str);
+    let second = lower.get(1).map(String::as_str);
+    matches!(first, Some("pair" | "debug"))
+        || (first == Some("rpc") && second.is_some_and(|s| s.starts_with("osbplugin")))
+        || (first == Some("experimental") && second == Some("machine"))
+}
+
+async fn dispatch(state: AppState, device: Device, request: Incoming, body: Body) -> Response {
+    let all = match computers(&state) {
+        Ok(all) => all,
+        Err(e) => return upstream_error(e),
+    };
+    let online: Vec<Computer> = all
+        .iter()
+        .filter(|(_, online)| *online)
+        .map(|(c, _)| c.clone())
+        .collect();
+
+    if request.is(Method::GET, &["info"]) {
+        return info(&state);
+    }
+    if request.is(Method::GET, &["event"]) {
+        return events(state, device, request.query);
+    }
+    let directory = request.directory();
+    if request.is(Method::GET, &["session"]) {
+        if let Some(response) = session_list(&state, &all, &online, &request).await {
+            return response;
+        }
+    }
+    if request.is(Method::GET, &["session", "active"]) {
+        return merge_data_objects(&state, &online, "/api/session/active").await;
+    }
+    if request.is(Method::GET, &["project"]) {
+        return merge_arrays(&state, &online, &request).await;
+    }
+    if request.is(Method::GET, &["fs", "list"]) && directory.as_deref().is_some_and(|d| d == "/") {
+        return virtual_root(&all);
+    }
+    if request.is(Method::GET, &["location"]) && directory.is_none() {
+        return match online.first() {
+            Some(primary) => forward(&state, primary, &request, body).await,
+            None => offline("No computer"),
+        };
+    }
+
+    match target(&state, &all, &online, &request, directory.as_deref()).await {
+        Ok(computer) => {
+            if !online.iter().any(|c| c.id == computer.id) {
+                return offline(&computer.seg);
+            }
+            forward(&state, &computer, &request, body).await
+        }
+        Err(response) => response,
+    }
+}
+
+/* ---------- local answers ---------- */
+
+fn info(state: &AppState) -> Response {
+    Json(json!({
+        "version": VERSION,
+        "pid": 0,
+        "hostname": "OSB Manager",
+        "urls": [state.config.public_url.trim_end_matches('/')],
+        "paths": { "tmp": VIRTUAL_TMP },
+        "capabilities": { "persistentPty": false },
+    }))
+    .into_response()
+}
+
+fn virtual_root(all: &[(Computer, bool)]) -> Response {
+    let data: Vec<Value> = all
+        .iter()
+        .map(|(c, _)| json!({ "path": c.seg, "type": "directory" }))
+        .collect();
+    Json(json!({ "location": { "directory": "/" }, "data": data })).into_response()
+}
+
+/* ---------- choosing the computer ---------- */
+
+fn by_segment<'a>(all: &'a [(Computer, bool)], seg: &str) -> Option<&'a Computer> {
+    all.iter().map(|(c, _)| c).find(|c| c.seg == seg)
+}
+
+fn session_id_in(request: &Incoming) -> Option<String> {
+    let s = &request.segments;
+    let from_path = match (s.first().map(String::as_str), s.get(1)) {
+        (Some("session"), Some(id)) if id.starts_with("ses") => Some(id.clone()),
+        (Some("experimental"), _) if s.get(1).map(String::as_str) == Some("session") => {
+            s.get(2).filter(|id| id.starts_with("ses")).cloned()
+        }
+        _ => None,
+    };
+    from_path.or_else(|| {
+        ["sessionID", "parentID"].iter().find_map(|key| {
+            query_get(&request.query, key)
+                .filter(|v| v.starts_with("ses"))
+                .map(str::to_owned)
+        })
+    })
+}
+
+fn pty_id_in(request: &Incoming) -> Option<String> {
+    let s = &request.segments;
+    match (s.first().map(String::as_str), s.get(1).map(String::as_str)) {
+        (Some("pty"), Some(id)) if id.starts_with("pty") => Some(id.to_owned()),
+        (Some("experimental"), Some("persistent-pty")) => {
+            s.get(2).filter(|id| id.starts_with("pty")).cloned()
+        }
+        _ => None,
+    }
+}
+
+fn project_seg_in(request: &Incoming) -> Option<String> {
+    let s = &request.segments;
+    let from_path = (s.first().map(String::as_str) == Some("project"))
+        .then(|| s.get(1))
+        .flatten()
+        .and_then(|id| rewrite::split_project_id(id))
+        .map(|(seg, _)| seg.to_owned());
+    from_path.or_else(|| {
+        ["projectID", "project"].iter().find_map(|key| {
+            query_get(&request.query, key)
+                .and_then(rewrite::split_project_id)
+                .map(|(seg, _)| seg.to_owned())
+        })
+    })
+}
+
+async fn target(
+    state: &AppState,
+    all: &[(Computer, bool)],
+    online: &[Computer],
+    request: &Incoming,
+    directory: Option<&str>,
+) -> Result<Computer, Response> {
+    if let Some(directory) = directory {
+        let (seg, _) = paths::split_virtual(directory).ok_or_else(|| invalid("Invalid path"))?;
+        return by_segment(all, seg)
+            .cloned()
+            .ok_or_else(|| invalid("Unknown computer"));
+    }
+    if let Some(id) = session_id_in(request) {
+        return owner(state, all, online, &id, "session").await;
+    }
+    if let Some(id) = pty_id_in(request) {
+        return owner(state, all, online, &id, "pty").await;
+    }
+    if let Some(seg) = project_seg_in(request) {
+        return by_segment(all, &seg)
+            .cloned()
+            .ok_or_else(|| invalid("Unknown computer"));
+    }
+    online
+        .first()
+        .cloned()
+        .ok_or_else(|| offline("No computer"))
+}
+
+/// The computer that owns a session or terminal: cached, else asked.
+async fn owner(
+    state: &AppState,
+    all: &[(Computer, bool)],
+    online: &[Computer],
+    id: &str,
+    kind: &str,
+) -> Result<Computer, Response> {
+    if let Some(client) = state.unified.owner(id) {
+        if let Some((c, _)) = all.iter().find(|(c, _)| c.id == client) {
+            return Ok(c.clone());
+        }
+    }
+    let path = match kind {
+        "session" => format!("/api/session/{}", encode(id)),
+        _ => format!("/api/pty/{}", encode(id)),
+    };
+    let lookups = online.iter().map(|computer| {
+        let path = path.clone();
+        async move {
+            let response = tunnel::request(state, &computer.id, get(&path))
+                .await
+                .ok()?;
+            let found = response.status == StatusCode::OK;
+            drop(response);
+            found.then(|| computer.clone())
+        }
+    });
+    let found = join_all(lookups).await.into_iter().flatten().next();
+    match found {
+        Some(computer) => {
+            state.unified.learn(id, &computer.id);
+            Ok(computer)
+        }
+        None if kind == "session" => Err(session_not_found(id)),
+        None => Err(not_found()),
+    }
+}
+
+fn encode(s: &str) -> String {
+    url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}
+
+fn get(path: &str) -> TunnelRequest {
+    TunnelRequest {
+        method: Method::GET,
+        path: path.to_owned(),
+        headers: vec![("accept".into(), "application/json".into())],
+        body: None,
+    }
+}
+
+/* ---------- forwarding to one computer ---------- */
+
+/// Rewrites the request for `computer`, sends it, and rewrites the answer.
+async fn forward(
+    state: &AppState,
+    computer: &Computer,
+    request: &Incoming,
+    body: Body,
+) -> Response {
+    let c = computer.rewrite();
+    let tmp = if is_fs_write(request) {
+        temp_dir(state, computer).await
+    } else {
+        None
+    };
+
+    // Path: project ids in `/project/{id}` lose their prefix.
+    let mut segments = request.segments.clone();
+    if segments.first().map(String::as_str) == Some("project") {
+        if let Some(id) = segments.get_mut(1) {
+            match rewrite::split_project_id(id) {
+                Some((seg, real)) if seg == computer.seg => *id = real.to_owned(),
+                Some(_) => return invalid("Project is on another computer"),
+                None => {}
+            }
+        }
+    }
+    let mut path = String::from("/api");
+    for segment in &segments {
+        path.push('/');
+        path.push_str(&encode_segment(segment));
+    }
+    if request.raw_path.ends_with('/') && !segments.is_empty() {
+        path.push('/');
+    }
+
+    // Query: paths and project ids back to the computer's own.
+    let mut query = Vec::with_capacity(request.query.len());
+    for (key, value) in &request.query {
+        let value = if key == "path" {
+            match (&tmp, value.strip_prefix(VIRTUAL_TMP)) {
+                (Some(tmp), Some(rest)) if rest.is_empty() || rest.starts_with('/') => {
+                    join_real(computer.platform, tmp, rest)
+                }
+                _ => match rewrite::query_value_to_real(&c, key, value) {
+                    Ok(v) => v,
+                    Err(e) => return rewrite_error(e),
+                },
+            }
+        } else if key == "cursor" && segments == ["session"] {
+            match unwrap_single_cursor(value, &computer.id) {
+                Some(v) => v,
+                None => return invalid_cursor(),
+            }
+        } else {
+            match rewrite::query_value_to_real(&c, key, value) {
+                Ok(v) => v,
+                Err(e) => return rewrite_error(e),
+            }
+        };
+        query.push((key.clone(), value));
+    }
+    if !query.is_empty() {
+        path.push('?');
+        path.push_str(&query_string(&query));
+    }
+
+    // Headers.
+    let mut headers = Vec::new();
+    for name in FORWARD_HEADERS {
+        if let Some(value) = request.headers.get(*name).and_then(|v| v.to_str().ok()) {
+            headers.push((name.to_string(), value.to_owned()));
+        }
+    }
+    if let Some(raw) = request
+        .headers
+        .get("x-opencode-directory")
+        .and_then(|v| v.to_str().ok())
+    {
+        let Some(decoded) = rewrite::decode(raw) else {
+            return invalid("Invalid directory header");
+        };
+        let real = match rewrite::query_value_to_real(&c, "directory", &decoded) {
+            Ok(real) => real,
+            Err(e) => return rewrite_error(e),
+        };
+        headers.push((
+            "x-opencode-directory".into(),
+            url::form_urlencoded::byte_serialize(real.as_bytes())
+                .collect::<String>()
+                .replace('+', "%20"),
+        ));
+    }
+
+    // Body: JSON is rewritten; anything else streams through.
+    let json_body = request
+        .headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("application/json"));
+    let has_body = !matches!(request.method, Method::GET | Method::HEAD);
+    let body = if !has_body {
+        None
+    } else if json_body {
+        let bytes = match axum::body::to_bytes(body, MAX_JSON).await {
+            Ok(bytes) => bytes,
+            Err(_) => return invalid("Request body too large"),
+        };
+        if bytes.is_empty() {
+            Some(Body::empty())
+        } else {
+            let Ok(mut value) = serde_json::from_slice::<Value>(&bytes) else {
+                return invalid("Invalid JSON body");
+            };
+            if let Err(e) = rewrite::to_real(&c, &mut value) {
+                return rewrite_error(e);
+            }
+            Some(Body::from(value.to_string()))
+        }
+    } else {
+        Some(body)
+    };
+
+    let is_session_list = segments == ["session"] && request.method == Method::GET;
+    let deleted_session = (request.method == Method::DELETE && segments.len() == 2)
+        .then(|| segments.clone())
+        .filter(|s| s[0] == "session" || s[0] == "pty")
+        .map(|s| s[1].clone());
+    let response = match tunnel::request(
+        state,
+        &computer.id,
+        TunnelRequest {
+            method: request.method.clone(),
+            path,
+            headers,
+            body,
+        },
+    )
+    .await
+    {
+        Ok(response) => response,
+        Err(e) => return upstream_error(e),
+    };
+    if let Some(id) = deleted_session.filter(|_| response.status.is_success()) {
+        state.unified.forget(&id);
+    }
+    answer(state, computer, response, is_session_list).await
+}
+
+fn encode_segment(segment: &str) -> String {
+    let mut out = String::new();
+    for b in segment.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~:@!$&'()*+,;=".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn is_fs_write(request: &Incoming) -> bool {
+    request.is(Method::POST, &["experimental", "fs", "write"])
+        && query_get(&request.query, "path").is_some_and(|p| p.starts_with(VIRTUAL_TMP))
+}
+
+fn join_real(platform: Platform, base: &str, rest: &str) -> String {
+    match platform {
+        Platform::Windows => format!("{}{}", base.trim_end_matches('\\'), rest.replace('/', "\\")),
+        Platform::Posix => format!("{}{rest}", base.trim_end_matches('/')),
+    }
+}
+
+/// The computer's own temp folder, from its `/api/info`, cached.
+async fn temp_dir(state: &AppState, computer: &Computer) -> Option<String> {
+    if let Some(dir) = state.unified.temp_dir(&computer.id) {
+        return Some(dir);
+    }
+    let response = tunnel::request(state, &computer.id, get("/api/info"))
+        .await
+        .ok()?;
+    let bytes = axum::body::to_bytes(response.body, 1 << 20).await.ok()?;
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    let dir = value["paths"]["tmp"].as_str()?.to_owned();
+    paths::is_absolute(computer.platform, &dir).then_some(())?;
+    state.unified.set_temp_dir(&computer.id, dir.clone());
+    Some(dir)
+}
+
+/// A computer's answer, rewritten to virtual paths and IDs.
+async fn answer(
+    state: &AppState,
+    computer: &Computer,
+    response: TunnelResponse,
+    session_list: bool,
+) -> Response {
+    let content_type = response
+        .headers
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case("content-type"))
+        .map(|(_, v)| v.to_ascii_lowercase())
+        .unwrap_or_default();
+    let mut builder = Response::builder().status(response.status);
+    for (name, value) in &response.headers {
+        let lower = name.to_ascii_lowercase();
+        if RETURN_HEADERS.contains(&lower.as_str()) || lower.starts_with("x-opencode-") {
+            if let Ok(value) = HeaderValue::from_str(value) {
+                builder = builder.header(lower, value);
+            }
+        }
+    }
+    if content_type.starts_with("application/json") {
+        let Ok(bytes) = axum::body::to_bytes(response.body, MAX_JSON).await else {
+            return error(
+                StatusCode::BAD_GATEWAY,
+                "ServiceUnavailableError",
+                "Answer too large",
+            );
+        };
+        let Ok(mut value) = serde_json::from_slice::<Value>(&bytes) else {
+            return builder
+                .body(Body::from(bytes))
+                .unwrap_or_else(|_| not_found());
+        };
+        learn_owners(state, &computer.id, &value);
+        rewrite::to_virtual(&computer.rewrite(), &mut value);
+        if session_list {
+            wrap_single_cursors(&mut value, &computer.id);
+        }
+        return builder
+            .body(Body::from(value.to_string()))
+            .unwrap_or_else(|_| not_found());
+    }
+    if content_type.starts_with("text/event-stream") {
+        let computer = computer.clone();
+        let state = state.clone();
+        let body = rewrite_sse(response.body, move |mut event| {
+            learn_owners(&state, &computer.id, &event);
+            rewrite::to_virtual(&computer.rewrite(), &mut event);
+            Some(event)
+        });
+        return builder.body(body).unwrap_or_else(|_| not_found());
+    }
+    builder.body(response.body).unwrap_or_else(|_| not_found())
+}
+
+/// Records which computer owns the sessions and terminals in an answer.
+fn learn_owners(state: &AppState, client: &str, value: &Value) {
+    fn walk(state: &AppState, client: &str, value: &Value, depth: usize) {
+        if depth > 6 {
+            return;
+        }
+        match value {
+            Value::Object(map) => {
+                for key in ["id", "sessionID"] {
+                    if let Some(id) = map.get(key).and_then(Value::as_str) {
+                        state.unified.learn(id, client);
+                    }
+                }
+                for v in map.values() {
+                    walk(state, client, v, depth + 1);
+                }
+            }
+            Value::Array(items) => {
+                for v in items {
+                    walk(state, client, v, depth + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    walk(state, client, value, 0);
+}
+
+/// Rewrites each `data:` frame of an event stream; comments pass through.
+fn rewrite_sse(body: Body, mut map: impl FnMut(Value) -> Option<Value> + Send + 'static) -> Body {
+    let mut buffer: Vec<u8> = Vec::new();
+    let stream = body.into_data_stream().map(move |chunk| {
+        let chunk = chunk.map_err(std::io::Error::other)?;
+        buffer.extend_from_slice(&chunk);
+        let mut out = Vec::new();
+        while let Some(end) = find_frame_end(&buffer) {
+            let frame: Vec<u8> = buffer.drain(..end + 2).collect();
+            out.extend(rewrite_frame(&frame[..end], &mut map));
+        }
+        if buffer.len() > MAX_JSON {
+            return Err(std::io::Error::other("event too large"));
+        }
+        Ok::<_, std::io::Error>(Bytes::from(out))
+    });
+    Body::from_stream(stream)
+}
+
+fn find_frame_end(buffer: &[u8]) -> Option<usize> {
+    buffer.windows(2).position(|w| w == b"\n\n")
+}
+
+/// One SSE frame (without its blank line) → bytes to send, with the blank line.
+fn rewrite_frame(frame: &[u8], map: &mut impl FnMut(Value) -> Option<Value>) -> Vec<u8> {
+    let Ok(text) = std::str::from_utf8(frame) else {
+        return Vec::new();
+    };
+    let data: Vec<&str> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("data:"))
+        .map(|l| l.strip_prefix(' ').unwrap_or(l))
+        .collect();
+    if data.is_empty() {
+        let mut out = frame.to_vec();
+        out.extend_from_slice(b"\n\n");
+        return out;
+    }
+    let Ok(value) = serde_json::from_str::<Value>(&data.join("\n")) else {
+        return Vec::new();
+    };
+    match map(value) {
+        Some(value) => format!("data: {value}\n\n").into_bytes(),
+        None => Vec::new(),
+    }
+}
+
+/* ---------- session list cursors ---------- */
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct MergedCursor {
+    v: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    one: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    c: Option<Value>,
+}
+
+fn encode_cursor(value: &MergedCursor) -> String {
+    URL_SAFE_NO_PAD.encode(serde_json::to_vec(value).unwrap_or_default())
+}
+
+fn decode_cursor(value: &str) -> Option<MergedCursor> {
+    let bytes = URL_SAFE_NO_PAD.decode(value).ok()?;
+    let cursor: MergedCursor = serde_json::from_slice(&bytes).ok()?;
+    (cursor.v == 1).then_some(cursor)
+}
+
+/// A single computer's cursor, wrapped so later pages find their computer.
+fn wrap_single_cursors(value: &mut Value, client: &str) {
+    let Some(cursor) = value.get_mut("cursor").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for key in ["next", "previous"] {
+        if let Some(Value::String(upstream)) = cursor.get(key) {
+            let wrapped = encode_cursor(&MergedCursor {
+                v: 1,
+                one: Some(client.to_owned()),
+                c: Some(Value::String(upstream.clone())),
+            });
+            cursor.insert(key.into(), Value::String(wrapped));
+        }
+    }
+}
+
+fn unwrap_single_cursor(value: &str, client: &str) -> Option<String> {
+    let cursor = decode_cursor(value)?;
+    (cursor.one.as_deref() == Some(client))
+        .then(|| cursor.c?.as_str().map(str::to_owned))
+        .flatten()
+}
+
+/// `GET /api/session`: one computer when filtered or continuing one
+/// computer's pages; otherwise every online computer, merged.
+async fn session_list(
+    state: &AppState,
+    all: &[(Computer, bool)],
+    online: &[Computer],
+    request: &Incoming,
+) -> Option<Response> {
+    if let Some(cursor) = query_get(&request.query, "cursor") {
+        let Some(decoded) = decode_cursor(cursor) else {
+            return Some(invalid_cursor());
+        };
+        if let Some(client) = decoded.one {
+            let computer = all.iter().find(|(c, _)| c.id == client);
+            return Some(match computer {
+                Some((c, true)) => forward(state, c, request, Body::empty()).await,
+                Some((c, false)) => offline(&c.seg),
+                None => invalid_cursor(),
+            });
+        }
+        return Some(merged_sessions(state, online, request, decoded.c).await);
+    }
+    let filtered = request.directory().is_some()
+        || query_get(&request.query, "parentID").is_some_and(|p| p != "null")
+        || query_get(&request.query, "project").is_some();
+    if filtered {
+        return None;
+    }
+    Some(merged_sessions(state, online, request, None).await)
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
+struct Progress {
+    cursor: Option<String>,
+    skip: usize,
+    done: bool,
+}
+
+async fn merged_sessions(
+    state: &AppState,
+    online: &[Computer],
+    request: &Incoming,
+    saved: Option<Value>,
+) -> Response {
+    let saved: std::collections::HashMap<String, Progress> = saved
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    let (limit, ascending, base_query) = match &saved_query(&request.query, saved.is_empty()) {
+        Some(x) => x.clone(),
+        None => return invalid_cursor(),
+    };
+    let fetches = online.iter().filter_map(|computer| {
+        let progress = saved.get(&computer.id).cloned().unwrap_or_default();
+        if progress.done {
+            return None;
+        }
+        let mut query = base_query.clone();
+        if let Some(cursor) = &progress.cursor {
+            query.retain(|(k, _)| k == "limit");
+            query.push(("cursor".into(), cursor.clone()));
+        }
+        let path = format!("/api/session?{}", query_string(&query));
+        Some(async move {
+            let response = tunnel::request(state, &computer.id, get(&path))
+                .await
+                .ok()?;
+            if response.status != StatusCode::OK {
+                return None;
+            }
+            let bytes = axum::body::to_bytes(response.body, MAX_JSON).await.ok()?;
+            let mut value: Value = serde_json::from_slice(&bytes).ok()?;
+            learn_owners(state, &computer.id, &value);
+            let next = value["cursor"]["next"].as_str().map(str::to_owned);
+            rewrite::to_virtual(&computer.rewrite(), &mut value);
+            let items = value["data"].as_array().cloned().unwrap_or_default();
+            Some((computer.id.clone(), progress, items, next))
+        })
+    });
+    let pages: Vec<_> = join_all(fetches).await.into_iter().flatten().collect();
+
+    // Candidates: each computer's unused items, in its order.
+    let mut candidates: Vec<(Value, String)> = Vec::new();
+    for (client, progress, items, _) in &pages {
+        for item in items.iter().skip(progress.skip) {
+            candidates.push((item.clone(), client.clone()));
+        }
+    }
+    let key = |v: &Value| {
+        (
+            v["time"]["updated"].as_f64().unwrap_or(0.0),
+            v["id"].as_str().unwrap_or_default().to_owned(),
+        )
+    };
+    candidates.sort_by(|a, b| {
+        let (ka, kb) = (key(&a.0), key(&b.0));
+        let order =
+            ka.0.partial_cmp(&kb.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| ka.1.cmp(&kb.1));
+        if ascending {
+            order
+        } else {
+            order.reverse()
+        }
+    });
+    candidates.truncate(limit);
+
+    // Advance each computer by what it contributed.
+    let mut next_state: Map<String, Value> = Map::new();
+    let mut more = false;
+    for (client, progress, items, upstream_next) in &pages {
+        let used = candidates.iter().filter(|(_, c)| c == client).count();
+        let consumed = progress.skip + used;
+        let next = if consumed < items.len() {
+            Progress {
+                cursor: progress.cursor.clone(),
+                skip: consumed,
+                done: false,
+            }
+        } else if let Some(cursor) = upstream_next.clone() {
+            Progress {
+                cursor: Some(cursor),
+                skip: 0,
+                done: false,
+            }
+        } else {
+            Progress {
+                cursor: None,
+                skip: 0,
+                done: true,
+            }
+        };
+        more |= !next.done;
+        next_state.insert(
+            client.clone(),
+            serde_json::to_value(next).unwrap_or_default(),
+        );
+    }
+    for (client, progress) in &saved {
+        if progress.done && !next_state.contains_key(client) {
+            next_state.insert(
+                client.clone(),
+                serde_json::to_value(progress).unwrap_or_default(),
+            );
+        }
+    }
+    let next = more.then(|| {
+        let mut c = next_state.clone();
+        c.insert(
+            "_q".into(),
+            json!({ "limit": limit, "asc": ascending, "q": base_query }),
+        );
+        encode_cursor(&MergedCursor {
+            v: 1,
+            one: None,
+            c: Some(Value::Object(c)),
+        })
+    });
+    let data: Vec<Value> = candidates.into_iter().map(|(v, _)| v).collect();
+    Json(json!({ "data": data, "cursor": { "previous": null, "next": next } })).into_response()
+}
+
+/// (limit, ascending, query for each computer) of a merged list.
+type ListQuery = (usize, bool, Vec<(String, String)>);
+
+/// The merged list's query: from the request for a first page, from the
+/// cursor for later ones.
+fn saved_query(query: &[(String, String)], first_page: bool) -> Option<ListQuery> {
+    let limit = query_get(query, "limit")
+        .and_then(|l| l.parse::<usize>().ok())
+        .filter(|l| *l > 0)
+        .unwrap_or(100)
+        .min(1000);
+    if first_page {
+        let ascending = query_get(query, "order") == Some("asc");
+        let mut base: Vec<(String, String)> = query
+            .iter()
+            .filter(|(k, _)| k != "cursor" && k != "limit")
+            .cloned()
+            .collect();
+        base.push(("limit".into(), limit.to_string()));
+        return Some((limit, ascending, base));
+    }
+    let cursor = decode_cursor(query_get(query, "cursor")?)?;
+    let saved = cursor.c?.get("_q")?.clone();
+    let ascending = saved["asc"].as_bool()?;
+    let mut base: Vec<(String, String)> = serde_json::from_value(saved["q"].clone()).ok()?;
+    base.retain(|(k, _)| k != "limit");
+    base.push(("limit".into(), limit.to_string()));
+    Some((limit, ascending, base))
+}
+
+/* ---------- other merged lists ---------- */
+
+async fn fetch_json(state: &AppState, computer: &Computer, path: &str) -> Option<Value> {
+    let response = tunnel::request(state, &computer.id, get(path)).await.ok()?;
+    if response.status != StatusCode::OK {
+        return None;
+    }
+    let bytes = axum::body::to_bytes(response.body, MAX_JSON).await.ok()?;
+    let mut value: Value = serde_json::from_slice(&bytes).ok()?;
+    learn_owners(state, &computer.id, &value);
+    rewrite::to_virtual(&computer.rewrite(), &mut value);
+    Some(value)
+}
+
+/// `{data: {...}}` answers, merged key by key.
+async fn merge_data_objects(state: &AppState, online: &[Computer], path: &str) -> Response {
+    let values = join_all(online.iter().map(|c| fetch_json(state, c, path))).await;
+    let mut data = Map::new();
+    for value in values.into_iter().flatten() {
+        if let Some(Value::Object(map)) = value.get("data") {
+            data.extend(map.clone());
+        }
+    }
+    Json(json!({ "data": data })).into_response()
+}
+
+/// Array answers (`/api/project`), concatenated.
+async fn merge_arrays(state: &AppState, online: &[Computer], request: &Incoming) -> Response {
+    let path = if request.query.is_empty() {
+        "/api/project".to_owned()
+    } else {
+        format!("/api/project?{}", query_string(&request.query))
+    };
+    let values = join_all(online.iter().map(|c| fetch_json(state, c, &path))).await;
+    let mut out = Vec::new();
+    for value in values.into_iter().flatten() {
+        match value {
+            Value::Array(items) => out.extend(items),
+            Value::Object(mut map) => {
+                if let Some(Value::Array(items)) = map.remove("data") {
+                    out.extend(items);
+                }
+            }
+            _ => {}
+        }
+    }
+    Json(Value::Array(out)).into_response()
+}
+
+/* ---------- the merged event stream ---------- */
+
+fn events(state: AppState, device: Device, query: Vec<(String, String)>) -> Response {
+    let types: Vec<(String, String)> = query.into_iter().filter(|(k, _)| k == "types").collect();
+    let (tx, rx) = mpsc::channel::<Bytes>(256);
+    let mut revoked = device.revoked.clone();
+    tokio::spawn(async move {
+        let first = json!({
+            "id": format!("evt_{}", uuid::Uuid::new_v4().simple()),
+            "type": "server.connected",
+            "data": { "stream": uuid::Uuid::new_v4().to_string() },
+        });
+        if tx
+            .send(Bytes::from(format!("data: {first}\n\n")))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let mut running: std::collections::HashMap<String, tokio::task::JoinHandle<()>> =
+            std::collections::HashMap::new();
+        let mut heartbeat = tokio::time::interval(Duration::from_secs(15));
+        heartbeat.tick().await;
+        let mut scan = tokio::time::interval(Duration::from_secs(5));
+        loop {
+            tokio::select! {
+                _ = revoked.changed() => break,
+                _ = tx.closed() => break,
+                _ = heartbeat.tick() => {
+                    if tx.send(Bytes::from_static(b": heartbeat\n\n")).await.is_err() { break; }
+                }
+                _ = scan.tick() => {
+                    if *revoked.borrow() { break; }
+                    let Ok(all) = computers(&state) else { continue };
+                    running.retain(|_, task| !task.is_finished());
+                    for (computer, online) in all {
+                        if online && !running.contains_key(&computer.id) {
+                            let task = tokio::spawn(follow(state.clone(), computer.clone(), types.clone(), tx.clone()));
+                            running.insert(computer.id, task);
+                        }
+                    }
+                }
+            }
+        }
+        for (_, task) in running {
+            task.abort();
+        }
+    });
+    let body = Body::from_stream(stream::unfold(rx, |mut rx| async move {
+        rx.recv()
+            .await
+            .map(|bytes| (Ok::<_, Infallible>(bytes), rx))
+    }));
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/event-stream")
+        .header(header::CACHE_CONTROL, "no-cache, no-transform")
+        .header("x-accel-buffering", "no")
+        .body(body)
+        .unwrap_or_else(|_| not_found())
+}
+
+/// One computer's event stream into the merged one, until it ends.
+async fn follow(
+    state: AppState,
+    computer: Computer,
+    types: Vec<(String, String)>,
+    tx: mpsc::Sender<Bytes>,
+) {
+    let path = if types.is_empty() {
+        "/api/event".to_owned()
+    } else {
+        format!("/api/event?{}", query_string(&types))
+    };
+    let request = TunnelRequest {
+        method: Method::GET,
+        path,
+        headers: vec![("accept".into(), "text/event-stream".into())],
+        body: None,
+    };
+    let Ok(response) = tunnel::request(&state, &computer.id, request).await else {
+        return;
+    };
+    if response.status != StatusCode::OK {
+        return;
+    }
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut body = response.body.into_data_stream();
+    while let Some(Ok(chunk)) = body.next().await {
+        buffer.extend_from_slice(&chunk);
+        while let Some(end) = find_frame_end(&buffer) {
+            let frame: Vec<u8> = buffer.drain(..end + 2).collect();
+            let out = rewrite_frame(&frame[..end], &mut |mut event: Value| {
+                if event["type"] == "server.connected" {
+                    return None;
+                }
+                learn_owners(&state, &computer.id, &event["data"]);
+                rewrite::to_virtual(&computer.rewrite(), &mut event);
+                Some(event)
+            });
+            // Comments (heartbeats) from computers are dropped; we send our own.
+            if out.is_empty() || out.starts_with(b":") {
+                continue;
+            }
+            if tx.send(Bytes::from(out)).await.is_err() {
+                return;
+            }
+        }
+        if buffer.len() > MAX_JSON {
+            return;
+        }
+    }
+}

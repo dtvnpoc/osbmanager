@@ -22,7 +22,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use futures_util::{future::join_all, stream, StreamExt};
 use serde_json::{json, Map, Value};
 use std::{convert::Infallible, net::SocketAddr, time::Duration};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 /// First path segments of OSB's own `/api` routes (none is an OpenCode one).
 const OSB_NAMESPACES: &[&str] = &[
@@ -219,7 +219,28 @@ pub(super) async fn handle(
             .collect(),
         headers: parts.headers,
     };
-    dispatch(state, device, incoming, body).await
+    let revoked = device.revoked.clone();
+    end_on_revoke(dispatch(state, device, incoming, body).await, revoked)
+}
+
+/// Revoking a device ends its long-lived answers (forwarded event streams
+/// such as `session/{id}/log?follow`); `/api/event` also checks itself.
+fn end_on_revoke(response: Response, mut revoked: watch::Receiver<bool>) -> Response {
+    let streaming = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("text/event-stream"));
+    if !streaming {
+        return response;
+    }
+    let (parts, body) = response.into_parts();
+    let stop = async move {
+        // Also ends when the sender is gone: a revoked device's is dropped.
+        let _ = revoked.wait_for(|revoked| *revoked).await;
+    };
+    let body = Body::from_stream(body.into_data_stream().take_until(stop));
+    Response::from_parts(parts, body)
 }
 
 fn is_artifact_view(path: &str) -> bool {
@@ -236,9 +257,18 @@ fn decode_segments(raw: &str) -> Option<Vec<String>> {
     if raw.is_empty() {
         return Some(Vec::new());
     }
+    // A trailing slash is kept by `forward` from `raw_path`, not as a segment.
     let rest = raw.strip_prefix('/')?;
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    if rest.is_empty() {
+        return Some(Vec::new());
+    }
     rest.split('/')
         .map(|segment| {
+            // `//` would reach a different route on the computer.
+            if segment.is_empty() {
+                return None;
+            }
             let decoded = rewrite::decode(segment)?;
             (!decoded.contains(['/', '\\', '\0']) && decoded != "." && decoded != "..")
                 .then_some(decoded)
@@ -1258,5 +1288,110 @@ async fn follow(
         if buffer.len() > MAX_JSON {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn segments(raw: &str) -> Option<Vec<String>> {
+        decode_segments(raw)
+    }
+
+    #[test]
+    fn path_segments_are_decoded_and_checked() {
+        assert_eq!(segments("/session/ses_1/").unwrap(), ["session", "ses_1"]);
+        assert_eq!(segments("/fs/read/a%20b").unwrap(), ["fs", "read", "a b"]);
+        assert_eq!(segments("").unwrap(), Vec::<String>::new());
+        assert_eq!(segments("/").unwrap(), Vec::<String>::new());
+        for bad in [
+            "//pair",
+            "/a//b",
+            "/%2e%2e/pair",
+            "/a%2Fb",
+            "/a%5Cb",
+            "/%00",
+            "/%zz",
+            "/./x",
+        ] {
+            assert!(segments(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn blocked_routes_ignore_case() {
+        let blocked_path = |raw: &str| blocked(&segments(raw).unwrap());
+        for path in [
+            "/pair",
+            "/PAIR/x",
+            "/debug/location",
+            "/rpc/osbplugin/status",
+            "/rpc/OSBPLUGIN.x",
+            "/experimental/machine/file/read",
+            "/Experimental/Machine",
+        ] {
+            assert!(blocked_path(path), "{path}");
+        }
+        for path in [
+            "/session",
+            "/rpc/experimental.browser/x",
+            "/experimental/session/x",
+        ] {
+            assert!(!blocked_path(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn single_computer_cursors_round_trip_only_to_their_computer() {
+        let mut value = json!({ "data": [], "cursor": { "next": "up-next", "previous": null } });
+        wrap_single_cursors(&mut value, "client-a");
+        let wrapped = value["cursor"]["next"].as_str().unwrap();
+        assert_ne!(wrapped, "up-next");
+        assert!(value["cursor"]["previous"].is_null());
+        assert_eq!(
+            unwrap_single_cursor(wrapped, "client-a").as_deref(),
+            Some("up-next")
+        );
+        assert_eq!(unwrap_single_cursor(wrapped, "client-b"), None);
+        assert_eq!(unwrap_single_cursor("not-a-cursor", "client-a"), None);
+    }
+
+    #[test]
+    fn sse_frames_are_rewritten_and_comments_kept() {
+        let mut map = |mut v: Value| {
+            v["seen"] = json!(true);
+            Some(v)
+        };
+        assert_eq!(rewrite_frame(b": heartbeat", &mut map), b": heartbeat\n\n");
+        let out = rewrite_frame(b"data: {\"type\":\"x\"}", &mut map);
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.starts_with("data: ") && text.ends_with("\n\n") && text.contains("\"seen\":true")
+        );
+        assert!(rewrite_frame(b"data: not json", &mut map).is_empty());
+    }
+
+    #[tokio::test]
+    async fn revoking_ends_a_forwarded_event_stream() {
+        let (tx, rx) = watch::channel(false);
+        let (body_tx, body_rx) = mpsc::channel::<Result<Bytes, Infallible>>(4);
+        let response = Response::builder()
+            .header(header::CONTENT_TYPE, "text/event-stream")
+            .body(Body::from_stream(stream::unfold(
+                body_rx,
+                |mut rx| async move { rx.recv().await.map(|item| (item, rx)) },
+            )))
+            .unwrap();
+        let mut body = end_on_revoke(response, rx).into_body().into_data_stream();
+        body_tx
+            .send(Ok(Bytes::from_static(b"data: {}\n\n")))
+            .await
+            .unwrap();
+        assert_eq!(body.next().await.unwrap().unwrap(), "data: {}\n\n");
+        tx.send_replace(true);
+        let end = tokio::time::timeout(Duration::from_secs(5), body.next()).await;
+        assert!(matches!(end, Ok(None)), "stream must end on revoke");
+        drop(body_tx);
     }
 }

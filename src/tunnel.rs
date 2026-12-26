@@ -548,7 +548,8 @@ pub async fn request(
     let window = Arc::new(Semaphore::new(WINDOW));
     {
         let mut streams = tunnel.streams.lock().expect("tunnel lock");
-        if tunnel.is_closed() {
+        // A wrapped ID that is still open (or a racing wrap) never overwrites it.
+        if tunnel.is_closed() || streams.contains_key(&id) {
             return Err(unavailable());
         }
         if streams.len() >= MAX_STREAMS {

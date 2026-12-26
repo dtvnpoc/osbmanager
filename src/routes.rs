@@ -54,6 +54,7 @@ pub fn router() -> Router<AppState> {
         .merge(crate::sandbox::routes())
         .merge(crate::code::routes())
         .merge(crate::vscode_profile::routes())
+        .merge(crate::git_profile::routes())
         .merge(crate::apps::routes())
         .merge(crate::tunnel::routes())
         // Last: every other /api path is the unified OpenCode API.

@@ -47,6 +47,13 @@ RUN mkdir -p /root/.config/opencode /root/.local/share/opencode
 COPY entrypoint.sh /usr/local/bin/osb-sandbox-entrypoint
 RUN chmod 0755 /usr/local/bin/osb-sandbox-entrypoint
 
+# Shared git identity and HTTPS tokens from the manager (docs/git.md). The
+# system config, so `git config --global` in a sandbox still wins.
+COPY git-credential-osb /usr/local/bin/git-credential-osb
+RUN chmod 0755 /usr/local/bin/git-credential-osb \
+    && git config --system credential.helper osb \
+    && git config --system include.path /run/osb/git-identity
+
 USER root
 ENV HOME=/root
 WORKDIR /root

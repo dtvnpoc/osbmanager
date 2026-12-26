@@ -6,6 +6,7 @@ pub mod compression;
 pub mod db;
 pub mod docker;
 pub mod error;
+mod git_profile;
 pub mod live;
 mod logins;
 pub mod routes;

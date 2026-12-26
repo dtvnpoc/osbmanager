@@ -6,6 +6,7 @@ import { letterOf, projectFor, projectLabel, shortId, syncErrorText, timeAgo, in
 import { PluginSlot } from './plugins/PluginViews'
 import { SessionBadge } from './LiveBadges'
 import { VscodeProfileCard } from './VscodeProfile'
+import { GitProfileCard } from './GitProfile'
 import type { Device, ManagerViewProps } from './types'
 import {
   Block,
@@ -660,6 +661,7 @@ export function SandboxesPage({
       ) : null}
 
       <VscodeProfileCard api={syncApi} />
+      <GitProfileCard api={syncApi} />
     </Page>
   )
 }

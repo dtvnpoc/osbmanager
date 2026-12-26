@@ -219,6 +219,10 @@ available through the generic client RPC route.
 | POST   | `/api/sandboxes/{id}/code`     |            | `{ url }` and an access cookie for VS Code        |
 | DELETE | `/api/sandboxes/{id}`          |            | 204                                               |
 
+Shared git identity and HTTPS tokens for every sandbox: `GET`/`PUT
+/api/sandboxes/git` (admin) and `GET /api/client/git` (sandbox clients only);
+see [git.md](git.md).
+
 Creating a sandbox can take minutes: the first one downloads the worker image.
 `POST` returns at once and the manager finishes in the background. The list
 shows `creating`, then the container state (`running`) or `failed` with an

@@ -198,3 +198,28 @@
     height: 30px;
   }
 }
+
+/* Git card: host, username, token, remove; stacked on phones. */
+.osb-git-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.4fr) auto;
+  gap: 6px;
+  align-items: center;
+}
+
+@media (max-width: 600px) {
+  .osb-git-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .osb-git-row .osb-input:nth-child(n + 2) {
+    grid-column: 1;
+  }
+  .osb-git-row .osb-iconbtn {
+    grid-row: 1;
+    grid-column: 2;
+  }
+  .osb-git-row + .osb-git-row {
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+  }
+}

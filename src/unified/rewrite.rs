@@ -177,6 +177,31 @@ fn walk(c: &Computer, v: &mut Value, forward: bool) -> Result<(), RewriteError> 
                     }
                 }
             }
+            // Tagged errors repeat their path inside `message`; map it there too.
+            let error_paths: Vec<(String, String)> = if o.get("_tag").is_some_and(Value::is_string)
+                && o.get("message").is_some_and(Value::is_string)
+            {
+                o.iter()
+                    .filter(|(k, _)| path_key(k))
+                    .filter_map(|(_, v)| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .filter_map(|s| {
+                        let mapped = if forward {
+                            paths::to_virtual(c.seg, c.platform, s)?
+                        } else {
+                            real_path(c, s).ok()?
+                        };
+                        (mapped != s).then(|| (s.to_owned(), mapped))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if let Some(Value::String(message)) = o.get_mut("message") {
+                for (from, to) in &error_paths {
+                    *message = message.replace(from.as_str(), to);
+                }
+            }
             for (k, x) in o.iter_mut() {
                 if path_key(k) || k == "sandboxes" {
                     map_strings(x, &mut |s| {
@@ -237,6 +262,17 @@ mod tests {
         assert_eq!(v["data"]["text"], "/home/u");
         to_real(&c, &mut v).unwrap();
         assert_eq!(v, original);
+    }
+    #[test]
+    fn error_message_paths() {
+        let c = Computer {
+            seg: "pc",
+            platform: Platform::Windows,
+        };
+        let mut v = json!({"_tag":"FileNotFoundError","message":"File not found: C:\\Users\\a\\x","path":"C:\\Users\\a\\x"});
+        to_virtual(&c, &mut v);
+        assert_eq!(v["message"], "File not found: /pc/C:/Users/a/x");
+        assert_eq!(v["path"], "/pc/C:/Users/a/x");
     }
     #[test]
     fn windows_uri_conflict() {

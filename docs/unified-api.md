@@ -3,7 +3,27 @@
 Goal: `https://<manager>/` answers like one OpenCode 2.6.7 server whose
 folders and sessions are those of every connected computer. The official apps
 (Desktop, iOS, Android) connect to it with a device password or a pairing
-code. Status: design under review; nothing below is implemented yet.
+code. Status: pass 1 implemented (`src/apps.rs`, `src/tunnel.rs`,
+`src/unified/`, plugin `src/tunnel.ts`); WebSocket routes (PTY, voice,
+browser tunnel) answer through the tunnel only in pass 2.
+
+Implementation notes (pass 1):
+- Unknown paths under OSB's own `/api` namespaces (`apps`, `clients`, `sync`,
+  …) stay OSB's plain 404; every other `/api/*` path is the unified API.
+- Routing order: a session or terminal ID in the path, then a directory
+  (query, header, or JSON body `location.directory`/`directory`), then a
+  `sessionID`/`parentID` (query or body), then a `<seg>~` project ID (path,
+  query `project`/`projectID`, or body `projectID`), then the primary
+  computer. A body path on another computer than the chosen one is 400.
+- `GET /api/session?parentID=null…` is the merged list; a real `parentID`,
+  `directory` or `project` filter goes to one computer, whose cursors are
+  wrapped as `{"v":1,"one":<client>,"c":<upstream cursor>}` so the next page
+  (sent with only `cursor`) reaches it again.
+- Segments are kept in `unified_names`; two computers with the same name get
+  `Name` and `Name-2` in client-id order.
+- Live acceptance: `%TEMP%/opencode/unified-live/run.mjs` (two isolated
+  OpenCode 2.6.7 servers with the plugin, a fake model, and a client that
+  talks like opencode-kit).
 
 ## Facts this relies on (OpenCode 2.6.7 source, tag `v2.6.7`)
 

@@ -295,7 +295,32 @@ async fn dispatch(state: AppState, device: Device, request: Incoming, body: Body
         };
     }
 
-    match target(&state, &all, &online, &request, directory.as_deref()).await {
+    // A JSON body may name the computer (`location.directory`, `directory`,
+    // `sessionID`, `projectID`), so read it before choosing.
+    let (body, hints) =
+        if is_json(&request.headers) && !matches!(request.method, Method::GET | Method::HEAD) {
+            let bytes = match axum::body::to_bytes(body, MAX_JSON).await {
+                Ok(bytes) => bytes,
+                Err(_) => return invalid("Request body too large"),
+            };
+            let hints = serde_json::from_slice::<Value>(&bytes)
+                .map(|v| body_hints(&v))
+                .unwrap_or_default();
+            (Body::from(bytes), hints)
+        } else {
+            (body, BodyHints::default())
+        };
+    let directory = directory.or_else(|| hints.directory.clone());
+    match target(
+        &state,
+        &all,
+        &online,
+        &request,
+        directory.as_deref(),
+        &hints,
+    )
+    .await
+    {
         Ok(computer) => {
             if !online.iter().any(|c| c.id == computer.id) {
                 return offline(&computer.seg);
@@ -303,6 +328,44 @@ async fn dispatch(state: AppState, device: Device, request: Incoming, body: Body
             forward(&state, &computer, &request, body).await
         }
         Err(response) => response,
+    }
+}
+
+fn is_json(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("application/json"))
+}
+
+#[derive(Default)]
+struct BodyHints {
+    directory: Option<String>,
+    session: Option<String>,
+    project_seg: Option<String>,
+}
+
+/// Top-level fields of a JSON body that say which computer it is for.
+fn body_hints(value: &Value) -> BodyHints {
+    let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    let directory = value
+        .pointer("/location/directory")
+        .and_then(text)
+        .or_else(|| value.get("directory").and_then(text))
+        .filter(|d| d.starts_with('/'));
+    let session = ["sessionID", "parentID"]
+        .iter()
+        .find_map(|k| value.get(*k).and_then(text))
+        .filter(|s| s.starts_with("ses"));
+    let project_seg = value
+        .get("projectID")
+        .and_then(Value::as_str)
+        .and_then(rewrite::split_project_id)
+        .map(|(seg, _)| seg.to_owned());
+    BodyHints {
+        directory,
+        session,
+        project_seg,
     }
 }
 
@@ -334,16 +397,19 @@ fn by_segment<'a>(all: &'a [(Computer, bool)], seg: &str) -> Option<&'a Computer
     all.iter().map(|(c, _)| c).find(|c| c.seg == seg)
 }
 
-fn session_id_in(request: &Incoming) -> Option<String> {
+fn session_id_in_path(request: &Incoming) -> Option<String> {
     let s = &request.segments;
-    let from_path = match (s.first().map(String::as_str), s.get(1)) {
+    match (s.first().map(String::as_str), s.get(1)) {
         (Some("session"), Some(id)) if id.starts_with("ses") => Some(id.clone()),
         (Some("experimental"), _) if s.get(1).map(String::as_str) == Some("session") => {
             s.get(2).filter(|id| id.starts_with("ses")).cloned()
         }
         _ => None,
-    };
-    from_path.or_else(|| {
+    }
+}
+
+fn session_id_in(request: &Incoming) -> Option<String> {
+    session_id_in_path(request).or_else(|| {
         ["sessionID", "parentID"].iter().find_map(|key| {
             query_get(&request.query, key)
                 .filter(|v| v.starts_with("ses"))
@@ -385,20 +451,27 @@ async fn target(
     online: &[Computer],
     request: &Incoming,
     directory: Option<&str>,
+    hints: &BodyHints,
 ) -> Result<Computer, Response> {
+    // An existing session or terminal in the path decides: its body may name
+    // a destination (`/session/{id}/move`), which must then be on the same
+    // computer (checked when the body is rewritten).
+    if let Some(id) = session_id_in_path(request) {
+        return owner(state, all, online, &id, "session").await;
+    }
+    if let Some(id) = pty_id_in(request) {
+        return owner(state, all, online, &id, "pty").await;
+    }
     if let Some(directory) = directory {
         let (seg, _) = paths::split_virtual(directory).ok_or_else(|| invalid("Invalid path"))?;
         return by_segment(all, seg)
             .cloned()
             .ok_or_else(|| invalid("Unknown computer"));
     }
-    if let Some(id) = session_id_in(request) {
+    if let Some(id) = session_id_in(request).or_else(|| hints.session.clone()) {
         return owner(state, all, online, &id, "session").await;
     }
-    if let Some(id) = pty_id_in(request) {
-        return owner(state, all, online, &id, "pty").await;
-    }
-    if let Some(seg) = project_seg_in(request) {
+    if let Some(seg) = project_seg_in(request).or_else(|| hints.project_seg.clone()) {
         return by_segment(all, &seg)
             .cloned()
             .ok_or_else(|| invalid("Unknown computer"));
@@ -556,11 +629,7 @@ async fn forward(
     }
 
     // Body: JSON is rewritten; anything else streams through.
-    let json_body = request
-        .headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.starts_with("application/json"));
+    let json_body = is_json(&request.headers);
     let has_body = !matches!(request.method, Method::GET | Method::HEAD);
     let body = if !has_body {
         None
@@ -871,10 +940,20 @@ async fn merged_sessions(
     request: &Incoming,
     saved: Option<Value>,
 ) -> Response {
-    let saved: std::collections::HashMap<String, Progress> = saved
-        .and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or_default();
-    let (limit, ascending, base_query) = match &saved_query(&request.query, saved.is_empty()) {
+    let first_page = saved.is_none();
+    // The cursor holds each computer's progress plus the list's query (`_q`).
+    let saved: std::collections::HashMap<String, Progress> = match saved {
+        Some(Value::Object(mut map)) => {
+            map.remove("_q");
+            match serde_json::from_value(Value::Object(map)) {
+                Ok(saved) => saved,
+                Err(_) => return invalid_cursor(),
+            }
+        }
+        Some(_) => return invalid_cursor(),
+        None => Default::default(),
+    };
+    let (limit, ascending, base_query) = match &saved_query(&request.query, first_page) {
         Some(x) => x.clone(),
         None => return invalid_cursor(),
     };

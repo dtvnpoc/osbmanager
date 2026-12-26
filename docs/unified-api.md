@@ -174,6 +174,12 @@ Details:
   are rewritten frame by frame; everything else streams through unchanged.
   Status and the headers `content-type`, `etag`, `cache-control`,
   `content-disposition` pass back; `content-length` only when unchanged.
+- `POST /api/location/reload` unloads the location and with it the OSB
+  plugin carrying the request, so the computer resets the stream instead of
+  answering. The manager then waits (up to 20 s) until `GET /api/location`
+  answers again and replies `204`, as OpenCode does. Plugin 0.2.116+ loads
+  the location again by itself after the reload, so the computer comes back
+  within about 3 s.
 
 Blocked (manager and, independently, plugin): `/api/pair`, `/auth/*`,
 `/api/debug/*`, `/api/rpc/osbplugin*`, `/api/experimental/machine/*`. Other

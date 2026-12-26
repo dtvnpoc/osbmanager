@@ -303,6 +303,8 @@ const BROWSER_SCOPE: &str = "browser";
 /// Desktop holds `experimental.browser/attach` open for as long as its
 /// browser is attached; it answers only when that ends.
 const ATTACH_WAIT: Duration = Duration::from_secs(7 * 24 * 3600);
+/// How long a location reload may take to bring the computer back.
+const RELOAD_WAIT: Duration = Duration::from_secs(20);
 
 /// The WebSocket routes apps may open, as the ticket scope they need:
 /// `pty:<id>`, `persistent-pty:<id>` or `mcp:<name>`.
@@ -674,6 +676,9 @@ async fn dispatch(state: AppState, device: Device, request: Incoming, body: Body
             // (export, import, delete) is "not found" on the old one. Ask again.
             let cached = session_id_in_path(&request)
                 .filter(|id| state.unified.owner(id).as_deref() == Some(computer.id.as_str()));
+            if request.is(Method::POST, &["location", "reload"]) {
+                return reload(&state, &computer, &request, body).await;
+            }
             let response = forward(&state, &computer, &request, body).await;
             if response.status() != StatusCode::NOT_FOUND {
                 return response;
@@ -1054,6 +1059,33 @@ async fn forward(
         return remember_ticket(state, computer, response, scope, &request.device).await;
     }
     answer(state, computer, response, is_session_list).await
+}
+
+/// `POST /api/location/reload`. Reloading tears down the location, which
+/// cancels the request carrying it (and may restart the OSB plugin), so the
+/// answer usually never arrives: the computer resets the stream instead. That
+/// means the reload happened; once the location answers again, reply as
+/// OpenCode does (204).
+async fn reload(state: &AppState, computer: &Computer, request: &Incoming, body: Body) -> Response {
+    let response = forward(state, computer, request, body).await;
+    if response.status() != StatusCode::SERVICE_UNAVAILABLE {
+        return response;
+    }
+    let mut probe = request.clone();
+    probe.method = Method::GET;
+    probe.segments = vec!["location".into()];
+    probe.raw_path = "/location".into();
+    let deadline = tokio::time::Instant::now() + RELOAD_WAIT;
+    while tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let status = forward(state, computer, &probe, Body::empty())
+            .await
+            .status();
+        if status.is_success() {
+            return StatusCode::NO_CONTENT.into_response();
+        }
+    }
+    response
 }
 
 /// A computer issued a socket ticket to this device: remember it, so the

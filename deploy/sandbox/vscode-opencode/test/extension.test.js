@@ -60,7 +60,8 @@ const stub = {
   StatusBarAlignment: { Left: 1, Right: 2 },
   window: {
     createOutputChannel: () => ({ appendLine() {}, show() {}, dispose() {} }),
-    createStatusBarItem: () => ({ show() {}, dispose() {}, text: '', tooltip: '' }),
+    createStatusBarItem: () => ({ show() {}, hide() {}, dispose() {}, text: '', tooltip: '' }),
+    showErrorMessage: async () => undefined,
     registerWebviewViewProvider: (/** @type {string} */ id, /** @type {any} */ provider) => {
       providers.set(id, provider)
       return { dispose() {} }
@@ -78,7 +79,7 @@ const stub = {
     fs: { readFile: async () => Buffer.from('{}'), writeFile: async () => {}, createDirectory: async () => {} },
   },
   extensions: { all: [], onDidChange: () => ({ dispose() {} }) },
-  env: { clipboard: { writeText: async () => {} }, openExternal: async () => true },
+  env: { clipboard: { writeText: async () => {} }, openExternal: async () => true, language: 'en' },
   commands: {
     registerCommand: (/** @type {string} */ id, /** @type {Function} */ fn) => {
       commands.set(id, fn)
@@ -143,6 +144,15 @@ function fakeOpenCode() {
     if (url.pathname === '/api/model') return json({ data: [{ id: 'm', providerID: 'p', name: 'M', type: 'chat', enabled: true }] })
     if (url.pathname === '/api/model/default') return json({ data: { id: 'm', providerID: 'p' } })
     if (url.pathname === '/api/vcs/status') return json({ data: [{ file: 'a.txt', additions: 1, deletions: 0, status: 'modified' }] })
+    if (url.pathname === '/api/session/ses_1' && req.method === 'DELETE') return res.writeHead(204).end()
+    if (url.pathname === '/api/config') {
+      return json({ location: {}, data: [{ type: 'document', path: '/root/.config/opencode/opencode.json', info: { provider: { x: { options: { apiKey: 'sk-secret' } } } } }] })
+    }
+    if (url.pathname === '/api/plugin') {
+      return json({ location: {}, data: [{ id: 'wakacode', source: { type: 'package', target: 'wakacode' }, features: { gui: true }, state: { status: 'active' } }] })
+    }
+    if (url.pathname === '/api/mcp') return json({ location: {}, data: [] })
+    if (url.pathname === '/api/rpc/wakacode/status') return json({ output: { ok: 1, directory: url.searchParams.get('location[directory]'), input: JSON.parse(body).input } })
     res.writeHead(404).end()
   })
   return { server, prompts, requests }
@@ -254,6 +264,49 @@ test('activates, renders the chat and sends prompts with file attachments', asyn
     receive(null)
     receive({ type: 'openFile', path: '../../etc/passwd' })
     receive({ type: 'model', providerID: 'x', id: 'nope' })
+
+    // The plugin view lists plugins and routes RPCs to the plugin's own server, never osbplugin.
+    /** @type {any[]} */
+    const pluginPosts = []
+    /** @type {(message: any) => void} */
+    let pluginReceive = () => {}
+    const pluginView = {
+      webview: { ...webview, postMessage: async (/** @type {any} */ m) => void pluginPosts.push(m), onDidReceiveMessage: (/** @type {any} */ fn) => ((pluginReceive = fn), { dispose() {} }) },
+      onDidDispose: () => ({ dispose() {} }),
+    }
+    providers.get('osbOpencode.plugins').resolveWebviewView(pluginView)
+    const reply = async (/** @type {number} */ id) => {
+      for (let i = 0; i < 200; i++) {
+        const found = pluginPosts.find((m) => m.type === 'reply' && m.id === id)
+        if (found) return found
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      throw new Error(`no reply ${id}`)
+    }
+    pluginReceive({ type: 'list', id: 1 })
+    assert.deepEqual((await reply(1)).value.map((/** @type {any} */ p) => p.id), ['wakacode'])
+    pluginReceive({ type: 'rpc', id: 2, rpcID: 'wakacode', method: 'status', input: { a: 1 }, directory: '/srv/other' })
+    assert.deepEqual((await reply(2)).value, { ok: 1, directory: '/srv/other', input: { a: 1 } })
+    pluginReceive({ type: 'rpc', id: 3, rpcID: 'osbplugin', method: 'authorize' })
+    assert.equal((await reply(3)).ok, false)
+    assert.ok(!requests.some((r) => r.includes('/api/rpc/osbplugin')))
+
+    // Delete asks first; confirming removes the session.
+    stub.window.showWarningMessage = /** @type {any} */ (async () => 'Delete')
+    await commands.get('osbOpencode.deleteSession')()
+    assert.ok(requests.includes('DELETE /api/session/ses_1'))
+
+    // Check Config opens a report with secrets hidden.
+    /** @type {string[]} */
+    const opened = []
+    const anyStub = /** @type {any} */ (stub)
+    anyStub.workspace.openTextDocument = async (/** @type {any} */ doc) => (opened.push(doc.content), doc)
+    anyStub.window.showTextDocument = async () => undefined
+    await commands.get('osbOpencode.checkConfig')()
+    assert.equal(opened.length, 1)
+    assert.match(opened[0], /1 config file, 1 plugin, 0 MCP servers/)
+    assert.match(opened[0], /wakacode.*active \(GUI\)/)
+    assert.doesNotMatch(opened[0], /sk-secret/)
   } finally {
     for (const d of subscriptions) d.dispose?.()
     server.closeAllConnections()

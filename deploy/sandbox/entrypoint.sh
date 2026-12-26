@@ -51,6 +51,7 @@ if [ -n "${TOKEN_FILE}" ] && [ -x /opt/openvscode-server/bin/openvscode-server ]
       '  "chat.disableAIFeatures": true,' \
       '  "workbench.startupEditor": "none",' \
       '  "workbench.welcomePage.walkthroughs.openOnInstall": false,' \
+      '  "workbench.secondarySideBar.defaultVisibility": "visible",' \
       '  "telemetry.telemetryLevel": "off"' \
       '}' > "${SETTINGS}"
   fi

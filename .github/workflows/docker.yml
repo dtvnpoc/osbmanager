@@ -109,6 +109,11 @@ jobs:
           cd deploy/sandbox/osbplugin
           npm ci --omit=dev
           rm -rf .git src/*.test.ts
+          # The VS Code extension's Plugins view (deploy/sandbox/vscode-opencode/media/plugins).
+          cd "$GITHUB_WORKSPACE/ui"
+          npm ci
+          npm run build:vscode
+          test -s ../deploy/sandbox/vscode-opencode/media/plugins/plugins.js
 
       - name: Build sandbox
         id: sandbox

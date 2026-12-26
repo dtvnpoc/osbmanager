@@ -43,6 +43,18 @@ const MAX_LOG = 100
 
 export type LogLine = { level: 'log' | 'warn' | 'error'; text: string; time: number }
 
+/**
+ * Makes one plugin worker. The manager page loads the worker file (main.tsx); the VS Code
+ * webview uses an inline blob worker (vscode/plugins-main.tsx).
+ */
+let makeWorker = (name: string): Worker => {
+  throw new Error(`No plugin worker factory set (${name})`)
+}
+
+export function setWorkerFactory(factory: (name: string) => Worker) {
+  makeWorker = factory
+}
+
 function storageKey(clientId: string, pluginId: string) {
   return `osb.plugin.store:${clientId}:${pluginId}`
 }
@@ -98,10 +110,7 @@ export class PluginRuntime {
 
     let worker: Worker
     try {
-      worker = new Worker(new URL('./runtime.worker.ts', import.meta.url), {
-        type: 'module',
-        name: `plugin:${this.bundle.id}`,
-      })
+      worker = makeWorker(`plugin:${this.bundle.id}`)
     } catch (caught) {
       this.fail(caught instanceof Error ? caught.message : 'Could not start the plugin worker')
       return

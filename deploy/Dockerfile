@@ -21,7 +21,8 @@ WORKDIR /src/ui
 COPY ui/package.json ui/package-lock.json ./
 RUN npm ci
 COPY ui/ ./
-RUN npm run build
+# The second build is the sandbox VS Code extension's Plugins view.
+RUN npm run build && npm run build:vscode
 
 # Built on the same Alpine release as the runtime so the dynamically linked
 # binary finds a matching musl and libstdc++ (used by the bundled DuckDB).
@@ -68,6 +69,7 @@ COPY --from=ui /src/ui/dist /app/ui
 
 # Optional local sandbox build context (set OSB_SANDBOX_IMAGE_CONTEXT explicitly).
 COPY deploy/sandbox /app/sandbox-image
+COPY --from=ui /src/deploy/sandbox/vscode-opencode/media/plugins /app/sandbox-image/vscode-opencode/media/plugins
 COPY --from=plugin /opt/osbplugin /app/sandbox-image/osbplugin
 
 ENV OSB_BIND=0.0.0.0:8080 \

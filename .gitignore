@@ -7,3 +7,5 @@ data/
 *.local
 *.duckdb
 *.duckdb.wal
+# Built by `npm run build:vscode` in ui/ (the sandbox VS Code Plugins view).
+deploy/sandbox/vscode-opencode/media/plugins/

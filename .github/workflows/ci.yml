@@ -41,3 +41,7 @@ jobs:
           cache-dependency-path: ui/package-lock.json
       - run: npm ci
       - run: npm run build
+      - run: npm run build:vscode
+      - name: VS Code extension tests
+        working-directory: deploy/sandbox/vscode-opencode
+        run: npm test

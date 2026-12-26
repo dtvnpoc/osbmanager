@@ -1,0 +1,70 @@
+/* The plugin view inside VS Code: follow the editor theme instead of the manager's colors. */
+
+:root {
+  --bg: var(--vscode-sideBar-background, #181818);
+  --card: var(--vscode-editorWidget-background, #202020);
+  --card-border: var(--vscode-widget-border, #303030);
+  --raise: var(--vscode-editorWidget-background, #202020);
+  --hover: var(--vscode-list-hoverBackground, #2a2a2a);
+  --pill: var(--vscode-badge-background, #2c2c2c);
+  --field: var(--vscode-input-background, #252525);
+  --line: var(--vscode-panel-border, #2b2b2b);
+  --text: var(--vscode-foreground, #cccccc);
+  --muted: var(--vscode-descriptionForeground, #9d9d9d);
+  --faint: var(--vscode-disabledForeground, #8a8a8a);
+  --mono: var(--vscode-editor-font-family, ui-monospace, monospace);
+}
+
+body {
+  background: transparent;
+  font-family: var(--vscode-font-family, system-ui, sans-serif);
+  font-size: var(--vscode-font-size, 13px);
+  overflow: auto;
+}
+
+.osb-vsc-plugins {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px 12px;
+}
+
+.osb-vsc-plugins-slot {
+  flex-direction: column;
+  gap: 6px;
+}
+
+.osb-vsc-plugins-slot .osb-pl-slot-item {
+  min-width: 0;
+}
+
+.osb-vsc-plugins-commands {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.osb-vsc-plugins-command {
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--vscode-button-border, transparent);
+  border-radius: 4px;
+  background: var(--vscode-button-secondaryBackground, #313131);
+  color: var(--vscode-button-secondaryForeground, #cccccc);
+  cursor: pointer;
+}
+
+.osb-vsc-plugins-command:hover {
+  background: var(--vscode-button-secondaryHoverBackground, #3c3c3c);
+}
+
+.osb-vsc-plugins-empty {
+  margin: 0;
+  color: var(--muted);
+}
+
+.osb-vsc-plugins-error {
+  margin: 0;
+  color: var(--vscode-errorForeground, #f87171);
+  overflow-wrap: anywhere;
+}

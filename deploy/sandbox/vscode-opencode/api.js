@@ -56,6 +56,56 @@ class OpenCode {
     return `location[directory]=${encodeURIComponent(this.directory)}`
   }
 
+  /** Projects OpenCode knows, as `{ id, name, directory }`. */
+  async projects() {
+    const page = await this.request('GET', '/api/project')
+    const list = Array.isArray(page) ? page : (page?.data ?? [])
+    return list
+      .filter((p) => p && typeof p.canonical === 'string')
+      .map((p) => ({ id: String(p.id), name: typeof p.name === 'string' && p.name ? p.name : '', directory: p.canonical }))
+  }
+
+  /** @param {string} id */
+  async deleteSession(id) {
+    return this.request('DELETE', `/api/session/${encodeURIComponent(id)}`)
+  }
+
+  /** The resolved config for the workspace. */
+  async config() {
+    const page = await this.request('GET', `/api/config?${this.location()}`)
+    return page && typeof page === 'object' && 'data' in page ? page.data : page
+  }
+
+  /** Server plugins and their state. */
+  async plugins() {
+    const page = await this.request('GET', `/api/plugin?${this.location()}`)
+    return Array.isArray(page) ? page : (page?.data ?? [])
+  }
+
+  /** MCP servers and their state. */
+  async mcp() {
+    const page = await this.request('GET', `/api/mcp?${this.location()}`)
+    return Array.isArray(page) ? page : (page?.data ?? [])
+  }
+
+  /** A GUI plugin's folder (`include=files`). @param {string} id */
+  async pluginGui(id) {
+    const query = new URLSearchParams({ id, include: 'files' })
+    const page = await this.request('GET', `/api/plugin/gui?${this.location()}&${query}`)
+    return page && typeof page === 'object' && 'data' in page ? page.data : page
+  }
+
+  /**
+   * Calls a plugin RPC in `directory` (default: the workspace).
+   * @param {string} rpcID @param {string} method @param {unknown} input @param {string} [directory]
+   */
+  async rpc(rpcID, method, input, directory) {
+    const where = `location[directory]=${encodeURIComponent(directory || this.directory)}`
+    return this.request('POST', `/api/rpc/${encodeURIComponent(rpcID)}/${encodeURIComponent(method)}?${where}`, {
+      input: input ?? {},
+    })
+  }
+
   /** Sessions of the workspace, newest first (top-level only). */
   async sessions() {
     const query = new URLSearchParams({ directory: this.directory, limit: '50', order: 'desc' })

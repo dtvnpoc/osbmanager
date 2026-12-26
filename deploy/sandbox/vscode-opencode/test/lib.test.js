@@ -242,6 +242,64 @@ test('sync never shares this extension own settings', () => {
   assert.deepEqual(lib.extensionChanges(['a.b', 'c.d'], ['A.B', 'e.f'], ['c.d']), { install: ['e.f'], uninstall: ['c.d'] })
 })
 
+test('config check hides secrets but keeps env/file references', () => {
+  const out = /** @type {any} */ (
+    lib.redactConfig({
+      provider: { openai: { options: { apiKey: 'sk-1', baseURL: 'https://x' } } },
+      mcp: { gh: { headers: { Authorization: 'Bearer t' }, environment: { TOKEN: '{env:GH}' } } },
+      model: 'a/b',
+      list: [{ password: 'p' }],
+    })
+  )
+  assert.equal(out.provider.openai.options.apiKey, '•••• (hidden)')
+  assert.equal(out.provider.openai.options.baseURL, 'https://x')
+  assert.equal(out.mcp.gh.headers.Authorization, '•••• (hidden)')
+  assert.equal(out.mcp.gh.environment.TOKEN, '{env:GH}')
+  assert.equal(out.model, 'a/b')
+  assert.equal(out.list[0].password, '•••• (hidden)')
+  const health = lib.configHealth({
+    configs: [{ type: 'document', path: '/a' }, { type: 'directory', path: '/b' }],
+    plugins: [
+      { id: 'x', state: { status: 'failed', error: 'boom' } },
+      { id: 'y', state: { status: 'active' } },
+      { id: 'core', source: { type: 'builtin' }, state: { status: 'failed', error: 'ignored' } },
+    ],
+    mcp: [{ name: 'gh', status: { status: 'needs_auth' } }],
+  })
+  assert.equal(health.summary, '1 config file, 2 plugins, 1 MCP server')
+  assert.deepEqual(health.problems, ['Plugin x failed: boom', 'MCP gh: needs_auth'])
+})
+
+test('GUI plugin bundles are built from OpenCode plugin.gui answers', () => {
+  const toml = 'id = "wakacode"\nname = "WakaCode GUI"\nversion = "0.1.0"\ncontract = "1.22"\nentry = "init.tsx"\ncapabilities = ["server-rpc"]\n# c\n[extra]\nid = "x"\n'
+  assert.deepEqual(lib.parseSimpleToml(toml).capabilities, ['server-rpc'])
+  assert.equal(lib.parseSimpleToml(toml).id, 'wakacode')
+  const bundle = lib.guiBundle('wakacode', {
+    revision: 'r1',
+    directory: '/p/gui',
+    files: [{ path: 'plugin.toml', content: toml }, { path: 'init.tsx', content: 'export default 1' }],
+  })
+  assert.equal(bundle.manifest.entry, 'init.tsx')
+  assert.equal(bundle.manifest.name, 'WakaCode GUI')
+  assert.equal(bundle.files.length, 2)
+  assert.throws(() => lib.guiBundle('w', { files: [{ path: 'plugin.toml', content: toml }] }), /init.tsx is missing/)
+  assert.throws(() => lib.guiBundle('w', { filesError: 'too big' }), /too big/)
+  assert.throws(() => lib.guiBundle('w', { files: [{ path: 'plugin.toml', content: 'id = "Bad Id"' }] }), /Invalid plugin.toml/)
+  const entries = lib.pluginEntries([
+    { id: 'wakacode', source: { type: 'package', target: 'github:x/wakacode' }, features: { gui: true }, state: { status: 'active' } },
+    { id: 'osbplugin', source: { type: 'package', target: 'x' }, features: {}, state: { status: 'active' } },
+    { id: 'core', source: { type: 'builtin' }, features: {}, state: { status: 'active' } },
+    { id: 'bad', source: { type: 'local', path: '/p' }, features: {}, state: { status: 'failed', error: 'e' } },
+  ])
+  assert.deepEqual(
+    entries.map((/** @type {any} */ e) => [e.id, e.target, e.status, e.error]),
+    [
+      ['wakacode', 'github:x/wakacode', 'active', undefined],
+      ['bad', '/p', 'failed', 'e'],
+    ],
+  )
+})
+
 test('snippets join the content key only when present', () => {
   const base = { settings: { a: 1 }, keybindings: [], extensions: ['x.y'] }
   assert.equal(lib.contentKey(base), lib.contentKey({ ...base, snippets: {} }), 'keys saved before snippets still match')

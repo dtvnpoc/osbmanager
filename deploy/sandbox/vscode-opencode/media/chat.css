@@ -887,6 +887,22 @@ button:focus-visible,
   border-top: 1.5px solid currentColor;
   transform: rotate(45deg);
 }
+.i-trash::before {
+  inset: 4px 3px 1px;
+  border: 1.5px solid currentColor;
+  border-top: 0;
+  border-radius: 0 0 2px 2px;
+}
+.i-trash::after {
+  inset: 2px 1px 11px;
+  border-top: 1.5px solid currentColor;
+}
+.workspace-chip {
+  flex: none;
+  max-width: 34%;
+  height: 26px;
+  border-radius: 4px;
+}
 .i-folder::before {
   inset: 3px 1px 2px;
   border: 1.5px solid currentColor;

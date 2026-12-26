@@ -19,7 +19,10 @@ const {
   projectForm,
   checkFormAnswer,
   eventSession,
+  redactConfig,
+  configHealth,
 } = require('./lib')
+const { PluginsView } = require('./plugins')
 
 /** @typedef {{ opencode: { url: string, password: string }, workspace: string, manager?: { url: string, token: string } }} Config */
 
@@ -67,12 +70,19 @@ const DELTA_EVENTS = new Set([
   'session.tool.failed',
 ])
 
+const WORKSPACE_KEY = 'osbOpencode.workspace'
+
 class Chat {
   /** @param {vscode.ExtensionContext} context @param {Config} config */
   constructor(context, config) {
     this.context = context
-    this.config = config
-    this.api = new OpenCode({ url: config.opencode.url, password: config.opencode.password, directory: config.workspace })
+    // A folder picked with "Switch workspace" wins over the sandbox default, per browser.
+    const picked = context.globalState.get(WORKSPACE_KEY)
+    this.config = typeof picked === 'string' && path.isAbsolute(picked) ? { ...config, workspace: picked } : config
+    this.defaultWorkspace = config.workspace
+    this.api = new OpenCode({ url: config.opencode.url, password: config.opencode.password, directory: this.config.workspace })
+    /** @type {vscode.EventEmitter<void>} fires after each state change, for the plugin view */
+    this.changedState = new vscode.EventEmitter()
     /** @type {vscode.WebviewView | undefined} */
     this.view = undefined
     /** @type {string | undefined} */
@@ -320,6 +330,146 @@ class Chat {
     if (this.sessionID) await this.guard(() => this.api.interrupt(/** @type {string} */ (this.sessionID)))
   }
 
+  /** Deletes a session (the current one by default) after a modal confirmation. @param {string} [id] */
+  async deleteSession(id = this.sessionID) {
+    const session = this.sessions.find((s) => s.id === id)
+    if (!id || !session) return void vscode.window.showInformationMessage('No session to delete.')
+    const choice = await vscode.window.showWarningMessage(
+      `Delete the session "${session.title || 'Untitled'}"?`,
+      { modal: true, detail: 'Its messages are removed from OpenCode. This cannot be undone.' },
+      'Delete',
+    )
+    if (choice !== 'Delete') return
+    if (!(await this.guard(() => this.api.deleteSession(id)))) return
+    this.sessions = this.sessions.filter((s) => s.id !== id)
+    if (this.sessionID === id) {
+      this.sessionID = this.sessions[0]?.id
+      this.drafts = []
+      await this.context.workspaceState.update('osbOpencode.session', this.sessionID)
+    }
+    await this.refresh({ sessions: true, messages: true, requests: true })
+  }
+
+  /** Lets the user pick the folder OpenCode works in: a known project, the default, or any folder. */
+  async switchWorkspace() {
+    /** @type {{ label: string, description?: string, detail?: string, directory?: string, browse?: boolean }[]} */
+    const items = []
+    const seen = new Set()
+    const add = (/** @type {string} */ directory, /** @type {string} */ label, /** @type {string} */ detail) => {
+      if (seen.has(directory)) return
+      seen.add(directory)
+      items.push({
+        label: `${directory === this.config.workspace ? '$(check) ' : '$(folder) '}${label}`,
+        description: directory,
+        detail,
+        directory,
+      })
+    }
+    add(this.defaultWorkspace, path.basename(this.defaultWorkspace) || this.defaultWorkspace, 'Sandbox workspace')
+    for (const folder of vscode.workspace.workspaceFolders ?? []) {
+      if (folder.uri.scheme === 'file') add(folder.uri.fsPath, folder.name, 'Open in VS Code')
+    }
+    try {
+      for (const project of await this.api.projects()) {
+        add(project.directory, project.name || path.basename(project.directory) || project.directory, 'OpenCode project')
+      }
+    } catch (error) {
+      this.post({ toast: `Could not list projects: ${describe(error)}` })
+    }
+    items.push({ label: '$(folder-opened) Choose a folder…', browse: true })
+    const pick = await vscode.window.showQuickPick(items, {
+      title: 'OpenCode workspace',
+      placeHolder: `Now: ${this.config.workspace}`,
+      matchOnDescription: true,
+    })
+    if (!pick) return
+    let directory = pick.directory
+    if (pick.browse) {
+      const chosen = await vscode.window.showOpenDialog({
+        canSelectFiles: false,
+        canSelectFolders: true,
+        canSelectMany: false,
+        defaultUri: vscode.Uri.file(this.config.workspace),
+        openLabel: 'Use as workspace',
+      })
+      directory = chosen?.[0]?.scheme === 'file' ? chosen[0].fsPath : undefined
+    }
+    if (!directory || directory === this.config.workspace) return
+    await this.setWorkspace(directory)
+    const open = vscode.workspace.workspaceFolders?.some((f) => f.uri.fsPath === directory)
+    if (!open) {
+      const choice = await vscode.window.showInformationMessage(
+        `OpenCode now works in ${directory}. Open it in VS Code too?`,
+        'Open folder',
+        'Not now',
+      )
+      if (choice === 'Open folder') await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(directory))
+    }
+  }
+
+  /** @param {string} directory */
+  async setWorkspace(directory) {
+    this.config = { ...this.config, workspace: directory }
+    this.api.directory = directory
+    if (this.view) this.view.description = path.basename(directory) || directory
+    await this.context.globalState.update(WORKSPACE_KEY, directory === this.defaultWorkspace ? undefined : directory)
+    this.sessionID = undefined
+    this.sessions = []
+    this.messages = []
+    this.drafts = []
+    this.context_ = []
+    await this.context.workspaceState.update('osbOpencode.session', undefined)
+    await this.refresh({ all: true })
+  }
+
+  /** Opens a report of the workspace's OpenCode config: files, plugins, MCP servers, problems. */
+  async checkConfig() {
+    const [configs, plugins, mcp] = await Promise.all([
+      this.api.config().catch((error) => ({ error: describe(error) })),
+      this.api.plugins().catch((error) => ({ error: describe(error) })),
+      this.api.mcp().catch((error) => ({ error: describe(error) })),
+    ])
+    const list = (/** @type {any} */ value) => (Array.isArray(value) ? value : [])
+    const { summary, problems } = configHealth({ configs: list(configs), plugins: list(plugins), mcp: list(mcp) })
+    const errors = [configs, plugins, mcp].filter((v) => v && !Array.isArray(v) && v.error).map((v) => v.error)
+    const lines = [
+      `# OpenCode config check`,
+      '',
+      `Workspace: \`${this.config.workspace}\``,
+      '',
+      `${summary}.`,
+      '',
+      ...(errors.length || problems.length
+        ? ['## Problems', '', ...[...errors, ...problems].map((p) => `- ${p}`), '']
+        : ['No problems found.', '']),
+      '## Plugins',
+      '',
+      ...list(plugins).filter((p) => p?.source?.type !== 'builtin').map(
+        (p) =>
+          `- \`${p.id || p.source?.target || p.source?.path || p.source?.type}\`: ${p.state?.status ?? '?'}` +
+          `${p.features?.gui ? ' (GUI)' : ''}${p.state?.error ? ` — ${p.state.error}` : ''}`,
+      ),
+      '',
+      '## MCP servers',
+      '',
+      ...(list(mcp).length
+        ? list(mcp).map((m) => `- \`${m.name}\`: ${m.status?.status ?? m.status ?? '?'}${m.status?.error ? ` — ${m.status.error}` : ''}`)
+        : ['None.']),
+      '',
+      '## Config files (lowest to highest priority, secrets hidden)',
+      '',
+    ]
+    for (const entry of list(configs)) {
+      if (entry?.type === 'directory') {
+        lines.push(`### Folder \`${entry.path}\``, '')
+        continue
+      }
+      lines.push(`### ${entry?.path ? `\`${entry.path}\`` : 'Built-in or environment'}`, '', '```json', JSON.stringify(redactConfig(entry?.info ?? {}), null, 2), '```', '')
+    }
+    const doc = await vscode.workspace.openTextDocument({ language: 'markdown', content: lines.join('\n') })
+    await vscode.window.showTextDocument(doc, { preview: true })
+  }
+
   /** The active editor as context: its file, plus the selection when there is one. */
   currentFile() {
     const editor = vscode.window.activeTextEditor
@@ -395,6 +545,7 @@ class Chat {
 
   /** @param {Record<string, unknown>} [extra] */
   post(extra) {
+    this.changedState.fire()
     if (!this.view) return
     const messages = mergeDrafts(this.messages, this.drafts).slice(-200)
     const session = this.sessions.find((s) => s.id === this.sessionID)
@@ -422,6 +573,8 @@ class Chat {
       })),
       currentFile: current?.label ?? '',
       useCurrentFile: this.useCurrentFile,
+      workspace: this.config.workspace,
+      workspaceName: path.basename(this.config.workspace) || this.config.workspace,
       ...extra,
     })
   }
@@ -446,6 +599,12 @@ class Chat {
         return void this.newSession()
       case 'stop':
         return void this.stop()
+      case 'delete':
+        return void this.deleteSession(str(message.sessionID, 128))
+      case 'workspace':
+        return void this.switchWorkspace()
+      case 'checkConfig':
+        return void this.checkConfig().catch((error) => this.post({ toast: describe(error) }))
       case 'send': {
         const text = typeof message.text === 'string' ? message.text : ''
         if (await this.send(text)) this.post({ sent: true })
@@ -536,6 +695,7 @@ class Chat {
   /** @param {vscode.WebviewView} view */
   resolveWebviewView(view) {
     this.view = view
+    view.description = path.basename(this.config.workspace) || this.config.workspace
     const media = vscode.Uri.joinPath(this.context.extensionUri, 'media')
     view.webview.options = { enableScripts: true, localResourceRoots: [media] }
     view.webview.html = html(view.webview, media)
@@ -582,14 +742,21 @@ function html(webview, media) {
 async function activate(context) {
   const config = await loadConfig()
   const chat = new Chat(context, config)
+  const plugins = new PluginsView(context, chat)
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider('osbOpencode.chat', chat, { webviewOptions: { retainContextWhenHidden: true } }),
+    vscode.window.registerWebviewViewProvider('osbOpencode.plugins', plugins, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.commands.registerCommand('osbOpencode.focusChat', () => vscode.commands.executeCommand('osbOpencode.chat.focus')),
     vscode.commands.registerCommand('osbOpencode.newSession', async () => {
       await vscode.commands.executeCommand('osbOpencode.chat.focus')
       await chat.newSession()
     }),
     vscode.commands.registerCommand('osbOpencode.stop', () => chat.stop()),
+    vscode.commands.registerCommand('osbOpencode.deleteSession', () => chat.deleteSession()),
+    vscode.commands.registerCommand('osbOpencode.switchWorkspace', () => chat.switchWorkspace()),
+    vscode.commands.registerCommand('osbOpencode.checkConfig', () =>
+      chat.checkConfig().catch((error) => vscode.window.showErrorMessage(`Config check failed: ${describe(error)}`)),
+    ),
     vscode.commands.registerCommand('osbOpencode.askSelection', async () => {
       const editor = vscode.window.activeTextEditor
       if (!editor || editor.selection.isEmpty) return
@@ -622,6 +789,13 @@ async function activate(context) {
     }),
   )
   chat.start()
+
+  // Open the chat once in each browser, so it takes the right side bar (where Copilot's chat
+  // would be) without the user hunting for it. Later layouts are the user's.
+  if (!context.globalState.get('osbOpencode.shownOnce')) {
+    void context.globalState.update('osbOpencode.shownOnce', true)
+    void vscode.commands.executeCommand('osbOpencode.chat.focus').then(undefined, () => {})
+  }
 
   if (config.manager?.url && config.manager.token) {
     const sync = new SettingsSync(context, config.manager)

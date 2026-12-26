@@ -578,17 +578,32 @@
     if (!state) return
     app.dataset.state = state.connected ? 'ready' : 'offline'
 
-    section('header', [state.sessions, state.sessionID, state.busy], () => {
+    section('header', [state.sessions, state.sessionID, state.busy, state.workspace], () => {
       const sessions = state.sessions.map((/** @type {any} */ s) => ({
         value: s.id,
         label: s.title,
         hint: (s.busy ? 'running · ' : '') + ago(s.updated),
       }))
       ui.header.replaceChildren(
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'chip workspace-chip',
+            title: `OpenCode works in ${state.workspace || 'the workspace'}. Click to switch.`,
+            'aria-label': `Workspace: ${state.workspaceName || ''}. Switch workspace`,
+            onclick: () => post({ type: 'workspace' }),
+          },
+          [icon('folder'), h('span', { class: 'ellipsis', text: state.workspaceName || 'Workspace' })],
+        ),
         sessions.length
           ? picker('Session', state.sessionID, sessions, (id) => post({ type: 'select', sessionID: id }), 'session-picker')
           : h('span', { class: 'muted grow', text: 'No sessions yet' }),
         h('button', { type: 'button', class: 'icon-btn', title: 'New session', 'aria-label': 'New session', onclick: () => post({ type: 'new' }) }, [icon('add')]),
+        state.sessionID
+          ? h('button', { type: 'button', class: 'icon-btn', title: 'Delete this session', 'aria-label': 'Delete this session', onclick: () => post({ type: 'delete', sessionID: state.sessionID }) }, [icon('trash')])
+          : '',
+        h('button', { type: 'button', class: 'icon-btn', title: 'Check OpenCode config', 'aria-label': 'Check OpenCode config', onclick: () => post({ type: 'checkConfig' }) }, [icon('shield')]),
         // replaceChildren would turn null into the text "null".
         state.busy
           ? h('button', { type: 'button', class: 'icon-btn stop', title: 'Stop the agent', 'aria-label': 'Stop the agent', onclick: () => post({ type: 'stop' }) }, [icon('stop')])

@@ -5,9 +5,10 @@ by the manager at `/sandbox/<id>/code/` (see `src/code.rs`). The image also
 ships a built-in extension, `deploy/sandbox/vscode-opencode`, that:
 
 - adds an OpenCode chat to VS Code that talks to the sandbox's own OpenCode
-  server, and
-- keeps VS Code settings, keybindings and extensions the same in every
-  sandbox through the profile below.
+  server,
+- shows the workspace's OpenCode GUI plugins (such as WakaCode), and
+- keeps VS Code settings, keybindings, snippets, extensions and themes the
+  same in every sandbox through the profile below (switchable per sandbox).
 
 The entrypoint writes `/run/osb/vscode.json` (mode 0600) with the OpenCode
 address and password and the manager URL and client token. It then starts VS
@@ -17,11 +18,22 @@ Code terminals don't inherit the secrets.
 
 ## Chat
 
-The **OpenCode** view in the activity bar (Ctrl+Alt+I) works like the
-dashboard's chat, against the same OpenCode server and sessions:
+The **OpenCode** container sits in the secondary (right) side bar, where
+Copilot's chat would be (VS Code 1.106+ `secondarySidebar`). It opens once per
+browser on first start, and the sandbox seeds
+`workbench.secondarySideBar.defaultVisibility: "visible"`; after that the
+user's layout wins. **Chat** (Ctrl+Alt+I) works like the dashboard's chat,
+against the same OpenCode server and sessions:
 
-- Session picker, New session, and Stop while the agent runs. A message sent
-  while it runs steers the agent.
+- Workspace chip: **Switch Workspace** picks the folder OpenCode works in
+  (the sandbox workspace, folders open in VS Code, OpenCode's known projects,
+  or any folder). The choice is kept per browser; the view's subtitle shows it.
+- Session picker, New session, **Delete Session** (with a confirmation), and
+  Stop while the agent runs. A message sent while it runs steers the agent.
+- **Check Config** opens a Markdown report: each config file OpenCode loaded
+  for the workspace (secrets such as API keys, tokens, `env` and `headers`
+  values hidden; `{env:…}` references kept), plugins and MCP servers with
+  their status, and the problems found.
 - A live transcript: Markdown, collapsible thinking and tool output, "Open
   file" on read/edit/write tools, and background shells.
 - Agent and model pickers. Changing one switches the session, as in the
@@ -35,7 +47,23 @@ dashboard's chat, against the same OpenCode server and sessions:
 - A "files changed" button that opens Source Control, and a status bar item
   that spins while the agent runs.
 
-The code is plain CommonJS with no build step. `npm test` runs the unit tests
+### Plugins
+
+The **Plugins** view (collapsed under Chat) runs the workspace's OpenCode GUI
+plugins with the dashboard's plugin runtime (see protocol.md, GUI plugins):
+each plugin runs in its own blob worker without network access, its panels
+(title bar, sidebar, session, home places) render in the view, its commands
+show as buttons, and its title bar text is mirrored in VS Code's status bar,
+the way WakaCode shows its coding time in Desktop's title bar. Plugin RPCs go
+through the extension to `POST /api/rpc/{id}/{method}` on the sandbox's
+OpenCode, scoped to the folder the plugin asks for; `osbplugin*` RPCs are
+refused. Bundles come from `GET /api/plugin/gui?include=files`.
+
+The view is built from `ui/src/vscode/plugins-main.tsx` by `npm run
+build:vscode` in `ui/` into `media/plugins/` (not committed; the image builds
+make it). Without it the view says to update the sandbox.
+
+The chat code is plain CommonJS with no build step. `npm test` runs the unit tests
 and an activation test against a fake server. `OPENCODE_BIN=… npm run
 live-check` drives a real OpenCode with a fake model: attachments, live
 deltas against the stored transcript, agent and model switching, a

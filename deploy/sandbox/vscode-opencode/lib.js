@@ -579,6 +579,163 @@ function syncDecision(local, server, last) {
   return localChanged ? { action: 'conflict' } : { action: 'pull' }
 }
 
+/* ---------- Config check ---------- */
+
+const SECRET_KEY = /(api[_-]?key|apikey|token|secret|password|passwd|authorization|credential|private[_-]?key|cookie)/i
+const SECRET_MAPS = /^(env|environment|headers)$/i
+
+/**
+ * A copy of an OpenCode config value with secrets replaced: values under secret-looking keys,
+ * and every value of `env`/`headers` maps (they usually hold keys). Strings that look like
+ * `{env:NAME}`/`{file:...}` references stay, since they hold no secret themselves.
+ * @param {unknown} value @param {string} [key] @param {number} [depth]
+ * @returns {unknown}
+ */
+function redactConfig(value, key = '', depth = 0) {
+  if (depth > 32) return '[…]'
+  if (Array.isArray(value)) return value.map((v) => redactConfig(v, key, depth + 1))
+  if (value && typeof value === 'object') {
+    const out = /** @type {Record<string, unknown>} */ ({})
+    const secretMap = SECRET_MAPS.test(key)
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = secretMap && (typeof v === 'string' || typeof v === 'number') ? hide(v) : redactConfig(v, k, depth + 1)
+    }
+    return out
+  }
+  if (SECRET_KEY.test(key) && (typeof value === 'string' || typeof value === 'number')) return hide(value)
+  return value
+}
+
+/** @param {string | number} value */
+function hide(value) {
+  const text = String(value)
+  if (/^\{(env|file):[^}]+\}$/.test(text)) return text
+  return text ? '•••• (hidden)' : ''
+}
+
+/**
+ * One-line health summary of plugins and MCP servers, plus the problems found.
+ * @param {{ configs: any[], plugins: any[], mcp: any[] }} report
+ */
+function configHealth(report) {
+  const problems = []
+  const plugins = report.plugins.filter((p) => p?.source?.type !== 'builtin')
+  for (const p of plugins) {
+    if (p?.state?.status === 'failed') problems.push(`Plugin ${p.id || p.source?.target || '?'} failed: ${p.state.error || 'unknown error'}`)
+  }
+  for (const m of report.mcp) {
+    const status = m?.status?.status ?? m?.status
+    if (status === 'failed' || status === 'needs_auth' || status === 'needs_client_registration') {
+      problems.push(`MCP ${m.name || '?'}: ${status}${m.status?.error ? ` (${m.status.error})` : ''}`)
+    }
+  }
+  const files = report.configs.filter((c) => c?.type === 'document' && c.path).length
+  const summary = `${files} config file${files === 1 ? '' : 's'}, ${plugins.length} plugin${plugins.length === 1 ? '' : 's'}, ${report.mcp.length} MCP server${report.mcp.length === 1 ? '' : 's'}`
+  return { summary, problems }
+}
+
+/* ---------- GUI plugins ---------- */
+
+/**
+ * The subset of TOML a GUI `plugin.toml` uses: `key = "string" | 'string' | number | bool |
+ * ["array", "of", "strings"]`, comments and blank lines. Tables are skipped.
+ * @param {string} text
+ */
+function parseSimpleToml(text) {
+  /** @type {Record<string, unknown>} */
+  const out = {}
+  let inTable = false
+  for (const raw of String(text).split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line || line.startsWith('#')) continue
+    if (line.startsWith('[')) {
+      inTable = true
+      continue
+    }
+    if (inTable) continue
+    const m = /^([A-Za-z0-9_-]+)\s*=\s*(.+)$/.exec(line)
+    if (!m) continue
+    out[m[1]] = tomlValue(m[2].trim())
+  }
+  return out
+}
+
+/** @param {string} value */
+function tomlValue(value) {
+  const str = /^"((?:[^"\\]|\\.)*)"|^'([^']*)'/.exec(value)
+  if (str) return str[2] !== undefined ? str[2] : JSON.parse(`"${str[1]}"`)
+  if (value.startsWith('[')) {
+    const items = []
+    const re = /"((?:[^"\\]|\\.)*)"|'([^']*)'/g
+    let m
+    while ((m = re.exec(value))) items.push(m[2] !== undefined ? m[2] : JSON.parse(`"${m[1]}"`))
+    return items
+  }
+  const bare = value.replace(/\s+#.*$/, '')
+  if (bare === 'true' || bare === 'false') return bare === 'true'
+  if (/^-?\d+(\.\d+)?$/.test(bare)) return Number(bare)
+  return bare
+}
+
+/**
+ * A GUI plugin bundle in the shape the plugin runtime expects, from OpenCode's
+ * `GET /api/plugin/gui?include=files` answer. Throws when the manifest is unusable.
+ * @param {string} id @param {any} gui
+ */
+function guiBundle(id, gui) {
+  if (!gui || !Array.isArray(gui.files)) throw new Error(gui?.filesError || 'The plugin GUI has no files')
+  const files = gui.files
+    .filter((f) => f && typeof f.path === 'string' && typeof f.content === 'string')
+    .slice(0, 200)
+  const tomlFile = files.find((f) => f.path === 'plugin.toml')
+  if (!tomlFile) throw new Error('plugin.toml is missing')
+  const raw = parseSimpleToml(tomlFile.content)
+  const text = (/** @type {unknown} */ v) => (typeof v === 'string' && v.length > 0 && v.length <= 256 ? v : undefined)
+  const manifestId = text(raw.id)
+  const name = text(raw.name)
+  const version = text(raw.version)
+  const contract = text(raw.contract)
+  if (!manifestId || !/^[a-z][a-z0-9-]{0,63}$/.test(manifestId) || !name || !version || !contract) throw new Error('Invalid plugin.toml')
+  const entry = text(raw.entry) ?? 'init.js'
+  const app = text(raw.app)
+  for (const module of [entry, app]) {
+    if (module && !/^[A-Za-z0-9_./-]+\.(?:js|jsx|ts|tsx)$/.test(module)) throw new Error('Invalid plugin entry')
+    if (module && !files.some((f) => f.path === module.replace(/^\.\//, ''))) throw new Error(`GUI entry ${module} is missing`)
+  }
+  const capabilities = Array.isArray(raw.capabilities) ? raw.capabilities.filter((c) => typeof c === 'string').slice(0, 32) : []
+  return {
+    id,
+    revision: String(gui.revision ?? ''),
+    directory: String(gui.directory ?? ''),
+    manifest: {
+      id: manifestId,
+      name,
+      version,
+      contract,
+      entry,
+      ...(app ? { app } : {}),
+      ...(text(raw.description) ? { description: text(raw.description) } : {}),
+      capabilities,
+    },
+    files,
+  }
+}
+
+/** OpenCode's plugin list in the plugin host's shape, without built-ins and the OSB plugin itself. @param {any[]} plugins */
+function pluginEntries(plugins) {
+  return plugins
+    .filter((p) => p && p.source?.type !== 'builtin' && p.id !== 'osbplugin')
+    .map((p) => ({
+      id: p.id ?? 'unknown',
+      source: p.source?.type ?? 'unknown',
+      ...(p.source?.target ? { target: p.source.target } : p.source?.path ? { target: p.source.path } : {}),
+      ...(p.source?.version ? { version: p.source.version } : {}),
+      features: p.features ?? {},
+      status: p.state?.status ?? 'unknown',
+      ...(p.state?.status === 'failed' ? { error: p.state.error } : {}),
+    }))
+}
+
 /** Extensions to install and uninstall when applying `server` over the last applied list. */
 function extensionChanges(installed, server, lastApplied) {
   const has = new Set(installed.map((e) => e.toLowerCase()))
@@ -612,4 +769,9 @@ module.exports = {
   snippetFileOk,
   syncDecision,
   extensionChanges,
+  redactConfig,
+  configHealth,
+  parseSimpleToml,
+  guiBundle,
+  pluginEntries,
 }

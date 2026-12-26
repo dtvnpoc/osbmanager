@@ -1,13 +1,13 @@
 {
   "name": "osb-opencode",
   "displayName": "OpenCode (OSB)",
-  "description": "Chat with this sandbox's OpenCode, and keep VS Code settings and extensions the same in every OSB sandbox.",
+  "description": "Chat with this sandbox's OpenCode in the right side bar, see its GUI plugins, and keep VS Code settings, extensions, snippets and themes the same in every OSB sandbox.",
   "version": "0.2.110",
   "publisher": "osb",
   "license": "MIT",
   "private": true,
   "engines": {
-    "vscode": "^1.100.0"
+    "vscode": "^1.106.0"
   },
   "categories": [
     "AI",
@@ -22,7 +22,7 @@
   ],
   "contributes": {
     "viewsContainers": {
-      "activitybar": [
+      "secondarySidebar": [
         {
           "id": "osbOpencode",
           "title": "OpenCode",
@@ -36,6 +36,12 @@
           "id": "osbOpencode.chat",
           "name": "Chat",
           "type": "webview"
+        },
+        {
+          "id": "osbOpencode.plugins",
+          "name": "Plugins",
+          "type": "webview",
+          "visibility": "collapsed"
         }
       ]
     },
@@ -77,6 +83,24 @@
         "command": "osbOpencode.syncLog",
         "title": "Show Settings Sync Log",
         "category": "OSB"
+      },
+      {
+        "command": "osbOpencode.switchWorkspace",
+        "title": "Switch Workspace",
+        "category": "OpenCode",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "osbOpencode.deleteSession",
+        "title": "Delete Session",
+        "category": "OpenCode",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "osbOpencode.checkConfig",
+        "title": "Check Config",
+        "category": "OpenCode",
+        "icon": "$(checklist)"
       }
     ],
     "keybindings": [
@@ -117,6 +141,31 @@
           "command": "osbOpencode.stop",
           "when": "view == osbOpencode.chat && osbOpencode.busy",
           "group": "navigation@2"
+        },
+        {
+          "command": "osbOpencode.switchWorkspace",
+          "when": "view == osbOpencode.chat",
+          "group": "navigation@3"
+        },
+        {
+          "command": "osbOpencode.deleteSession",
+          "when": "view == osbOpencode.chat",
+          "group": "1_session@1"
+        },
+        {
+          "command": "osbOpencode.checkConfig",
+          "when": "view == osbOpencode.chat",
+          "group": "1_session@2"
+        },
+        {
+          "command": "osbOpencode.syncNow",
+          "when": "view == osbOpencode.chat",
+          "group": "2_sync@1"
+        },
+        {
+          "command": "osbOpencode.syncLog",
+          "when": "view == osbOpencode.chat",
+          "group": "2_sync@2"
         }
       ]
     },

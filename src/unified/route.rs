@@ -146,6 +146,7 @@ fn query_get<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
 
 /* ---------- the request ---------- */
 
+#[derive(Clone)]
 struct Incoming {
     method: Method,
     /// Decoded path segments after `/api`.
@@ -315,13 +316,50 @@ async fn dispatch(state: AppState, device: Device, request: Incoming, body: Body
     if request.is(Method::GET, &["project"]) {
         return merge_arrays(&state, &online, &request).await;
     }
-    if request.is(Method::GET, &["fs", "list"]) && directory.as_deref().is_some_and(|d| d == "/") {
-        return virtual_root(&all);
-    }
+    // Folder browsing (Desktop's Open project dialog): an absolute `path`
+    // decides, so the dialog can walk up from one computer to the root and
+    // into another computer.
+    let (request, directory) = if request.is(Method::GET, &["fs", "list"]) {
+        let browsed = query_get(&request.query, "path")
+            .filter(|p| p.starts_with('/'))
+            .map(str::to_owned);
+        match browsed.or_else(|| directory.clone()) {
+            Some(dir) => {
+                let trimmed = dir.trim_end_matches('/');
+                if trimmed.is_empty() {
+                    return virtual_root(&all);
+                }
+                if let Some((seg, "")) = paths::split_virtual(trimmed) {
+                    if let Some(computer) = by_segment(&all, seg) {
+                        if computer.platform == Platform::Windows {
+                            return windows_root(computer);
+                        }
+                    }
+                }
+                let mut request = request.clone();
+                request
+                    .query
+                    .retain(|(k, _)| k != "location[directory]" && k != "directory");
+                request
+                    .query
+                    .push(("location[directory]".into(), trimmed.to_owned()));
+                (request, Some(trimmed.to_owned()))
+            }
+            None => (request, directory),
+        }
+    } else {
+        (request, directory)
+    };
     if request.is(Method::GET, &["location"]) && directory.is_none() {
         return match online.first() {
             Some(primary) => forward(&state, primary, &request, body).await,
-            None => offline("No computer"),
+            // Nothing to work in yet: the root, so folder pickers still open
+            // on the list of computers.
+            None => Json(json!({
+                "directory": "/",
+                "project": { "id": "global", "directory": "/", "canonical": "/" },
+            }))
+            .into_response(),
         };
     }
 
@@ -413,12 +451,31 @@ fn info(state: &AppState) -> Response {
     .into_response()
 }
 
+/// `/`: one folder per computer the apps can reach (online, with a plugin
+/// that has the tunnel).
 fn virtual_root(all: &[(Computer, bool)]) -> Response {
     let data: Vec<Value> = all
         .iter()
-        .map(|(c, _)| json!({ "path": c.seg, "type": "directory" }))
+        .filter(|(_, online)| *online)
+        .map(|(c, _)| json!({ "path": format!("{}/", c.seg), "type": "directory" }))
         .collect();
     Json(json!({ "location": { "directory": "/" }, "data": data })).into_response()
+}
+
+/// `/<seg>` of a Windows computer: its drive. Entries are relative to `/`,
+/// because clients read a bare `C:` as a drive of their own.
+fn windows_root(computer: &Computer) -> Response {
+    let drive = computer
+        .home
+        .get(..2)
+        .filter(|d| d.as_bytes()[0].is_ascii_alphabetic() && d.as_bytes()[1] == b':')
+        .unwrap_or("C:")
+        .to_ascii_uppercase();
+    Json(json!({
+        "location": { "directory": "/" },
+        "data": [{ "path": format!("{}/{drive}/", computer.seg), "type": "directory" }],
+    }))
+    .into_response()
 }
 
 /* ---------- choosing the computer ---------- */

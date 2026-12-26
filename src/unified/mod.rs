@@ -73,6 +73,8 @@ pub(crate) struct Computer {
     pub id: String,
     pub seg: String,
     pub platform: Platform,
+    /// The client's location (its OpenCode home), real path.
+    pub home: String,
 }
 
 impl Computer {
@@ -128,6 +130,7 @@ pub(crate) fn computers(state: &AppState) -> crate::Result<Vec<(Computer, bool)>
         out.push((
             Computer {
                 platform: paths::platform_of(&client.location),
+                home: client.location,
                 id: client.id,
                 seg,
             },

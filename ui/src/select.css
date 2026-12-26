@@ -51,6 +51,8 @@
 .osb-select [data-part="value-text"] {
   display: block;
   min-width: 0;
+  /* Chakra caps it at 80% of the trigger; the indicator already has padding. */
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

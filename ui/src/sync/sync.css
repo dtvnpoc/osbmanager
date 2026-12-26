@@ -118,6 +118,19 @@
   flex-shrink: 0;
   accent-color: var(--text);
 }
+/* Chakra fields stack in a column: a flex basis there would set the height. */
+.sync [data-scope='field'][data-part='root'] > input,
+.sync [data-scope='field'][data-part='root'] > textarea {
+  flex: none;
+}
+.sync [data-scope='field'][data-part='root'] > input {
+  height: 32px;
+}
+/* Form dropdowns take the field's width, like the inputs beside them. */
+.sync [data-scope='field'][data-part='root'] > .osb-select {
+  width: 100%;
+  max-width: 420px;
+}
 .sync textarea,
 .sync pre,
 .sync code {

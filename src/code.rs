@@ -65,6 +65,14 @@ pub fn routes() -> Router<AppState> {
         .route("/sandbox/{id}/code", any(add_slash))
         .route("/sandbox/{id}/code/", any(proxy))
         .route("/sandbox/{id}/code/{*rest}", any(proxy))
+        // openvscode-server sends its ~14 MB workbench uncompressed; over a
+        // remote link that is most of the first load. Event streams, images
+        // and small answers are left alone (the default predicate).
+        .layer(
+            tower_http::compression::CompressionLayer::new()
+                .gzip(true)
+                .br(true),
+        )
 }
 
 /// The base path VS Code is configured with in a sandbox.

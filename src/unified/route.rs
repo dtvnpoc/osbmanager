@@ -1753,11 +1753,15 @@ fn events(state: AppState, device: Device, query: Vec<(String, String)>) -> Resp
             task.abort();
         }
     });
-    let body = Body::from_stream(stream::unfold(rx, |mut rx| async move {
-        rx.recv()
-            .await
-            .map(|bytes| (Ok::<_, Infallible>(bytes), rx))
-    }));
+    // Fused: polling an ended `unfold` again panics.
+    let body = Body::from_stream(
+        stream::unfold(rx, |mut rx| async move {
+            rx.recv()
+                .await
+                .map(|bytes| (Ok::<_, Infallible>(bytes), rx))
+        })
+        .fuse(),
+    );
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/event-stream")

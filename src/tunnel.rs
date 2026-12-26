@@ -758,25 +758,29 @@ pub async fn request_within(
 
 /// The response body: chunks as they arrive, crediting the plugin as they are read.
 fn body_of(reader: Reader) -> Body {
-    let stream = futures_util::stream::unfold(reader, |mut reader| async move {
+    // `unfold` panics when polled again after it ended, and some layers
+    // (compression) do poll once more; this stream keeps answering "ended".
+    let stream = futures_util::stream::unfold(Some(reader), |state| async move {
+        let mut reader = state?;
         match reader.rx.recv().await {
             Some(Ok(bytes)) => {
                 reader.buffered.fetch_sub(bytes.len(), Ordering::SeqCst);
                 let credit = frame(reader.id, CREDIT, &(bytes.len() as u32).to_be_bytes());
                 if reader.tunnel.out.send(credit).await.is_err() {
                     reader.done = true;
-                    return Some((Err(closed_error()), reader));
+                    return Some((Err(closed_error()), None));
                 }
-                Some((Ok(bytes), reader))
+                Some((Ok(bytes), Some(reader)))
             }
             Some(Err(error)) => {
                 reader.done = true;
-                Some((Err(error), reader))
+                Some((Err(error), None))
             }
             // END or a reset already removed the stream; dropping is a no-op.
             None => None,
         }
-    });
+    })
+    .fuse();
     Body::from_stream(stream)
 }
 

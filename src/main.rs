@@ -78,7 +78,16 @@ async fn run() -> Result<(), BoxError> {
     // while API clients and missing assets see the error.
     let index = ServeFile::new(ui_dir.join("index.html"));
     let spa = ServeDir::new(&ui_dir).not_found_service(index.clone());
-    let mut app = routes::router().route("/health", get(|| async { "ok" }));
+    // Vite names built assets by content hash, so a browser may keep them for
+    // good; index.html (no-store, below) points at the current ones.
+    let assets = tower_http::set_header::SetResponseHeader::overriding(
+        ServeDir::new(ui_dir.join("assets")),
+        HeaderName::from_static("cache-control"),
+        HeaderValue::from_static("public, max-age=31536000, immutable"),
+    );
+    let mut app = routes::router()
+        .route("/health", get(|| async { "ok" }))
+        .nest_service("/assets", assets);
     for page in [
         "/devices",
         "/settings",
@@ -97,7 +106,14 @@ async fn run() -> Result<(), BoxError> {
             HeaderValue::from_static("no-store"),
         ))
         .layer(header("x-content-type-options", "nosniff"))
-        .layer(header("referrer-policy", "no-referrer"));
+        .layer(header("referrer-policy", "no-referrer"))
+        // The UI bundle and JSON answers shrink 3-5x; event streams and
+        // WebSockets are not compressed (tower-http's default predicate).
+        .layer(
+            tower_http::compression::CompressionLayer::new()
+                .gzip(true)
+                .br(true),
+        );
 
     // Without TCP_NODELAY, small WebSocket frames (VS Code, terminals, events)
     // wait for Nagle and delayed ACKs, tens of milliseconds each way.

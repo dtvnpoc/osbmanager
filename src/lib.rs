@@ -1,3 +1,4 @@
+pub mod apps;
 pub mod auth;
 pub mod bridge;
 mod code;
@@ -14,6 +15,8 @@ mod skills;
 pub mod state;
 mod streams;
 mod sync;
+pub mod tunnel;
+pub mod unified;
 mod vault;
 mod vscode_profile;
 pub mod webhooks;

@@ -83,6 +83,8 @@ impl Database {
         let connection = Connection::open(path)?;
         connection.execute_batch(SCHEMA)?;
         connection.execute_batch(crate::webhooks::SCHEMA)?;
+        connection.execute_batch(crate::apps::SCHEMA)?;
+        connection.execute_batch(crate::unified::SCHEMA)?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
         })

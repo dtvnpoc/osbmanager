@@ -54,6 +54,10 @@ pub fn router() -> Router<AppState> {
         .merge(crate::sandbox::routes())
         .merge(crate::code::routes())
         .merge(crate::vscode_profile::routes())
+        .merge(crate::apps::routes())
+        .merge(crate::tunnel::routes())
+        // Last: every other /api path is the unified OpenCode API.
+        .merge(crate::unified::routes())
 }
 
 #[derive(Deserialize)]
@@ -425,6 +429,7 @@ async fn client_socket(
         compression: codec.map(Codec::name),
         access: sync && headers.get("x-osb-access").is_some_and(|h| h == "1"),
         events: headers.get("x-osb-events").is_some_and(|h| h == "1"),
+        tunnel: headers.get("x-osb-tunnel").is_some_and(|h| h == "1"),
     };
     let mut response = upgrade
         .max_message_size(compression::MAX_MESSAGE_BYTES)
@@ -644,6 +649,7 @@ async fn run_client_socket(
 
     state.bridge.unregister(&client_id, &generation);
     state.live.client_offline(&client_id, &generation);
+    state.tunnels.client_offline(&client_id, &generation);
 }
 
 /// On-demand session events from a client (docs/events.md).

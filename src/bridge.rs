@@ -36,6 +36,8 @@ pub struct Capabilities {
     pub access: bool,
     /// The plugin sends a status feed and opens an events socket on demand.
     pub events: bool,
+    /// The plugin carries unified-API traffic over `/ws/client/tunnel`.
+    pub tunnel: bool,
 }
 
 struct PendingRequest {

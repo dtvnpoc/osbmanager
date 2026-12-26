@@ -1,5 +1,5 @@
 use axum::{
-    http::{HeaderName, HeaderValue, StatusCode},
+    http::{HeaderName, HeaderValue},
     routing::get,
 };
 use osbmanager::{
@@ -63,7 +63,6 @@ async fn main() -> Result<(), BoxError> {
     let spa = ServeDir::new(&ui_dir).not_found_service(ServeFile::new(ui_dir.join("index.html")));
     let app = routes::router()
         .route("/health", get(|| async { "ok" }))
-        .route("/api/{*path}", get(|| async { StatusCode::NOT_FOUND }))
         .fallback_service(spa)
         .with_state(state)
         // VS Code's assets set their own caching (code.rs); everything else is not cached.
@@ -76,7 +75,12 @@ async fn main() -> Result<(), BoxError> {
 
     let listener = tokio::net::TcpListener::bind(bind).await?;
     eprintln!("Manager listening on http://{bind}");
-    axum::serve(listener, app).await?;
+    // The peer address keys rate limits for app credentials (apps.rs).
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }
 

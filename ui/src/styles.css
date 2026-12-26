@@ -1619,6 +1619,30 @@ button {
   color: var(--osb-muted, #9aa0a6);
 }
 
+.osb-sandbox-docker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.osb-sandbox-docker-warn {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 560px;
+  padding: 8px 10px;
+  border: 1px solid #5a3a12;
+  border-radius: 8px;
+  background: #22180b;
+  color: #f3d9b1;
+  font-size: 12px;
+}
+
+.osb-sandbox-docker-warn p {
+  margin: 0;
+}
+
 .osb-sandbox-note {
   margin: 10px 2px 0;
   font-size: 12px;

@@ -17,7 +17,7 @@ use bollard::{
     query_parameters::{
         BuildImageOptionsBuilder, CreateContainerOptionsBuilder, CreateImageOptionsBuilder,
         InspectImageOptions, ListContainersOptionsBuilder, LogsOptionsBuilder,
-        RemoveContainerOptionsBuilder, StopContainerOptionsBuilder,
+        RemoveContainerOptionsBuilder, RemoveVolumeOptionsBuilder, StopContainerOptionsBuilder,
         UploadToContainerOptionsBuilder,
     },
     Docker, API_DEFAULT_VERSION,
@@ -29,6 +29,8 @@ use std::{collections::HashMap, path::Path};
 pub const LABEL_MANAGED: &str = "osb.managed";
 pub const LABEL_SANDBOX: &str = "osb.sandbox";
 pub const LABEL_CLIENT: &str = "osb.client";
+/// Set on Docker-in-Docker sandboxes, so `sandbox_states` can report it.
+pub const LABEL_DOCKER: &str = "osb.docker";
 
 /// Image label: the image has openvscode-server.
 pub const LABEL_CODE: &str = "osb.code";
@@ -223,6 +225,14 @@ pub struct SandboxSpec {
     pub env: Vec<String>,
     pub extra_hosts: Vec<String>,
     pub network: Option<String>,
+    /// Docker-in-Docker: privileged, with its own Docker data volume. Never the
+    /// host's Docker socket.
+    pub docker: bool,
+}
+
+/// The volume holding a Docker-in-Docker sandbox's own images and containers.
+pub fn docker_volume(sandbox: &str) -> String {
+    format!("osb-sandbox-docker-{sandbox}")
 }
 
 #[derive(Clone)]
@@ -544,6 +554,23 @@ impl Engine {
             .map_err(engine_error)
     }
 
+    /// Removes a Docker-in-Docker sandbox's data volume. Only names this
+    /// manager gives (`docker_volume`); a missing volume is fine.
+    pub async fn remove_docker_volume(&self, sandbox: &str) -> Result<()> {
+        let options = RemoveVolumeOptionsBuilder::new().force(true).build();
+        match self
+            .docker
+            .remove_volume(&docker_volume(sandbox), Some(options))
+            .await
+        {
+            Ok(()) => Ok(()),
+            Err(DockerError::DockerResponseServerError {
+                status_code: 404, ..
+            }) => Ok(()),
+            Err(error) => Err(engine_error(error)),
+        }
+    }
+
     /// Force-removes a container. A container that is already gone is fine.
     pub async fn remove(&self, container: &str) -> Result<()> {
         let options = RemoveContainerOptionsBuilder::new().force(true).build();
@@ -728,15 +755,31 @@ fn sandbox_body(spec: &SandboxSpec) -> ContainerCreateBody {
     // does not offer VS Code.
     labels.insert(LABEL_CODE_PORT.into(), CODE_PORT.to_string());
 
+    let mut mounts = vec![
+        bind(format!("{directory}/workspace"), &spec.home),
+        shared,
+        bind(
+            format!("{directory}/data"),
+            &format!("{}/.local/share/opencode", spec.home),
+        ),
+    ];
+    if spec.docker {
+        // Its own dockerd keeps images and containers here, apart from the host's.
+        mounts.push(Mount {
+            typ: Some(MountType::VOLUME),
+            source: Some(docker_volume(&spec.id)),
+            target: Some("/var/lib/docker".to_owned()),
+            read_only: Some(false),
+            ..Default::default()
+        });
+        labels.insert(LABEL_DOCKER.into(), "true".into());
+    }
     let host_config = HostConfig {
-        mounts: Some(vec![
-            bind(format!("{directory}/workspace"), &spec.home),
-            shared,
-            bind(
-                format!("{directory}/data"),
-                &format!("{}/.local/share/opencode", spec.home),
-            ),
-        ]),
+        mounts: Some(mounts),
+        // Docker-in-Docker needs a privileged container (and so may gain new
+        // privileges); everything else keeps `no-new-privileges`.
+        privileged: spec.docker.then_some(true),
+        security_opt: (!spec.docker).then(|| vec!["no-new-privileges".to_owned()]),
         restart_policy: Some(RestartPolicy {
             name: Some(RestartPolicyNameEnum::UNLESS_STOPPED),
             maximum_retry_count: None,
@@ -744,7 +787,6 @@ fn sandbox_body(spec: &SandboxSpec) -> ContainerCreateBody {
         memory: Some(MEMORY_BYTES),
         nano_cpus: Some(NANO_CPUS),
         pids_limit: Some(PIDS_LIMIT),
-        security_opt: Some(vec!["no-new-privileges".to_owned()]),
         extra_hosts: (!spec.extra_hosts.is_empty()).then(|| spec.extra_hosts.clone()),
         network_mode: spec.network.clone(),
         init: Some(true),
@@ -805,7 +847,56 @@ mod tests {
             env: vec!["OSB_WORKSPACE=/workspace".into()],
             extra_hosts: vec![],
             network: Some("osb-sandboxes".into()),
+            docker: false,
         }
+    }
+
+    #[test]
+    fn docker_in_docker_is_privileged_with_its_own_volume_and_no_host_socket() {
+        let plain = sandbox_body(&spec());
+        let host = plain.host_config.unwrap();
+        assert_eq!(host.privileged, None);
+        assert_eq!(host.security_opt.unwrap(), ["no-new-privileges"]);
+        assert!(host
+            .mounts
+            .unwrap()
+            .iter()
+            .all(|m| m.typ == Some(MountType::BIND)));
+
+        let dind = sandbox_body(&SandboxSpec {
+            docker: true,
+            ..spec()
+        });
+        assert_eq!(
+            dind.labels.unwrap().get(LABEL_DOCKER).map(String::as_str),
+            Some("true")
+        );
+        let host = dind.host_config.unwrap();
+        assert_eq!(host.privileged, Some(true));
+        assert_eq!(host.security_opt, None);
+        let mounts = host.mounts.unwrap();
+        let volume = mounts
+            .iter()
+            .find(|m| m.typ == Some(MountType::VOLUME))
+            .unwrap();
+        assert_eq!(volume.target.as_deref(), Some("/var/lib/docker"));
+        assert_eq!(
+            volume.source.as_deref(),
+            Some("osb-sandbox-docker-2f1d1e0a-7c9b-4a43-a7f4-0e8b8c6d5a10")
+        );
+        // Never the host's Docker: no socket, no host /var/lib/docker, no /run.
+        for m in &mounts {
+            let source = m.source.as_deref().unwrap_or("");
+            let target = m.target.as_deref().unwrap_or("");
+            assert!(!source.contains("docker.sock") && !target.contains("docker.sock"));
+            assert!(!source.starts_with("/var/lib/docker") && !source.starts_with("/run"));
+        }
+        assert!(host.binds.is_none());
+        assert!(!dind
+            .env
+            .unwrap()
+            .iter()
+            .any(|e| e.starts_with("DOCKER_HOST=")));
     }
 
     #[test]

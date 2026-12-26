@@ -318,6 +318,17 @@ whenever the manager can reach the engine socket.
   variables without the device flow.
 - New workers run as root with Docker default capabilities and
   `no-new-privileges`, publish no ports, and never see a Docker socket.
+- Docker-in-Docker is off by default. `PUT /api/sandboxes/{id}/docker
+  {enabled}` (the **Docker (privileged)** switch on a sandbox card) recreates
+  the container like Update and answers like `recreate`. With it on, the
+  container is privileged (and so not `no-new-privileges`) and gets its own
+  Docker volume `osb-sandbox-docker-<id>` at `/var/lib/docker`. The image
+  ships no Docker: an agent installs it (for example `apt-get install
+  docker.io`, then `dockerd &`) and runs its own daemon. The host's Docker
+  socket is never mounted, so the sandbox can't see or drive the host's
+  containers through Docker, but a privileged container can reach the host
+  kernel and devices, so only enable it for trusted work. Turning it off keeps
+  the volume; deleting the sandbox removes it.
 - Revoking a sandbox's client (`DELETE /api/clients/{id}`) also stops its
   container, so its OpenCode and VS Code don't keep running. The workspace and
   sandbox stay; Start answers 409 until **Update** (`recreate`) gives the

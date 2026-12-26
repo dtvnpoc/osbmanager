@@ -81,6 +81,8 @@ export type Sandbox = {
   code?: boolean
   /** Its VS Code follows the shared VS Code profile (settings sync). */
   vscode_sync?: boolean
+  /** Docker-in-Docker: privileged, with its own Docker data (never the host's Docker). */
+  docker?: boolean
 }
 
 export type SandboxAction =
@@ -91,6 +93,8 @@ export type SandboxAction =
   | 'code'
   | 'sync-on'
   | 'sync-off'
+  | 'docker-on'
+  | 'docker-off'
 export type Project = { id: string; name: string; directory: string }
 export type AddProjectResult = { project: Project } | { error: string }
 export type Permission = { id: string; action: string; resources: string[] }

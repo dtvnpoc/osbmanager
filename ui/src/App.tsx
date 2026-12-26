@@ -1549,6 +1549,14 @@ export default function App() {
             }, 'Opening VS Code in a new tab')
             return
           }
+          if (action === 'docker-on' || action === 'docker-off') {
+            const enabled = action === 'docker-on'
+            void perform(async () => {
+              await api(`${path}/docker`, 'PUT', { enabled })
+              await refresh(token)
+            }, enabled ? 'Restarting the sandbox with its own Docker' : 'Restarting the sandbox without Docker')
+            return
+          }
           if (action === 'sync-on' || action === 'sync-off') {
             const enabled = action === 'sync-on'
             void perform(async () => {

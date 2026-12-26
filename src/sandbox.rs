@@ -45,7 +45,7 @@ pub(crate) async fn stop_revoked(state: &AppState, client: &str) -> Result<()> {
     let row = {
         let conn = state.db.lock()?;
         conn.query_row(
-            "SELECT id, name, client_id, container_name, host_root, coalesce(vscode_sync, TRUE)
+            "SELECT id, name, client_id, container_name, host_root, coalesce(vscode_sync, TRUE), coalesce(docker, FALSE)
              FROM sandboxes WHERE client_id = ?1",
             [client],
             stored_row,
@@ -132,6 +132,8 @@ pub struct SandboxSummary {
     pub code: bool,
     /// Its VS Code takes part in the shared settings sync.
     pub vscode_sync: bool,
+    /// Docker-in-Docker: privileged, with its own Docker (docs/protocol.md).
+    pub docker: bool,
 }
 
 /// A sandbox being created or recreated in the background, or one whose
@@ -171,6 +173,7 @@ fn pending_summaries(state: &AppState, stored: &[StoredSandbox]) -> Result<Vec<S
             error: p.error.clone(),
             code: false,
             vscode_sync: true,
+            docker: false,
         })
         .collect())
 }
@@ -225,6 +228,46 @@ pub fn routes() -> Router<AppState> {
             "/api/sandboxes/{id}/vscode-sync",
             axum::routing::put(set_vscode_sync),
         )
+        .route("/api/sandboxes/{id}/docker", axum::routing::put(set_docker))
+}
+
+#[derive(Deserialize)]
+struct DockerMode {
+    enabled: bool,
+}
+
+/// `PUT /api/sandboxes/{id}/docker` `{ enabled }`: Docker-in-Docker for one
+/// sandbox. The container is recreated (like Update) as privileged with its
+/// own `/var/lib/docker` volume, or back to the default. Answers like
+/// `recreate`. The host's Docker socket is never mounted either way; turning
+/// it off keeps the volume until the sandbox is deleted.
+async fn set_docker(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(request): Json<DockerMode>,
+) -> Result<(StatusCode, Json<SandboxSummary>)> {
+    state.authorize_admin(&headers)?;
+    let id = validate_id(&id)?.to_owned();
+    {
+        let busy = pending_list(&state)?
+            .iter()
+            .any(|p| p.id == id && p.error.is_none());
+        if busy {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "Sandbox is already being updated",
+            ));
+        }
+    }
+    let changed = state.db.lock()?.execute(
+        "UPDATE sandboxes SET docker = ?2 WHERE id = ?1",
+        params![id, request.enabled],
+    )?;
+    if changed == 0 {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Sandbox not found"));
+    }
+    recreate_sandbox(State(state), headers, Path(id)).await
 }
 
 #[derive(Deserialize)]
@@ -286,6 +329,7 @@ async fn list_sandboxes(
             error: job.and_then(|p| p.error.clone()),
             code: current.is_some_and(|s| s.code),
             vscode_sync: row.vscode_sync,
+            docker: row.docker,
         }
     }));
     Ok(Json(sandboxes))
@@ -335,6 +379,7 @@ async fn create_sandbox(
             error: None,
             code: false,
             vscode_sync: true,
+            docker: false,
         }),
     ))
 }
@@ -377,6 +422,7 @@ async fn recreate_sandbox(
         error: None,
         code: false,
         vscode_sync: row.vscode_sync,
+        docker: row.docker,
     };
     tokio::spawn({
         let state = state.clone();
@@ -425,7 +471,8 @@ async fn replace_container(state: &AppState, engine: &Engine, row: &StoredSandbo
     }
     // The old container's token goes with it; a revoked client comes back.
     let token = state.reissue_client(client, &format!("sandbox: {}", row.name), CONTAINER_HOME)?;
-    let spec = sandbox_spec(state, &row.id, &row.container_name, client, &token);
+    let mut spec = sandbox_spec(state, &row.id, &row.container_name, client, &token);
+    spec.docker = row.docker;
     engine.create_sandbox(&spec).await
 }
 
@@ -565,6 +612,7 @@ async fn change_state(
         error: None,
         code,
         vscode_sync: row.vscode_sync,
+        docker: row.docker,
     }))
 }
 
@@ -586,6 +634,8 @@ async fn delete_sandbox(
     if let Some(container) = engine.managed_id(&row.container_name, &id, client).await? {
         engine.remove(&container).await?;
     }
+    // Its own Docker's images and containers (Docker-in-Docker), if it ever had them.
+    engine.remove_docker_volume(&row.id).await?;
     state.revoke_client(client)?;
     engine
         .detach(&network_name(&state, &id), &id, client)
@@ -638,6 +688,7 @@ struct StoredSandbox {
     container_name: String,
     host_root: Option<String>,
     vscode_sync: bool,
+    docker: bool,
 }
 
 impl StoredSandbox {
@@ -667,7 +718,7 @@ impl StoredSandbox {
 fn stored_sandboxes(state: &AppState) -> Result<Vec<StoredSandbox>> {
     let conn = state.db.lock()?;
     let mut statement = conn.prepare(
-        "SELECT id, name, client_id, container_name, host_root, coalesce(vscode_sync, TRUE)
+        "SELECT id, name, client_id, container_name, host_root, coalesce(vscode_sync, TRUE), coalesce(docker, FALSE)
          FROM sandboxes ORDER BY created_at DESC",
     )?;
     let rows = statement.query_map([], stored_row)?;
@@ -678,7 +729,7 @@ fn find_sandbox(state: &AppState, id: &str) -> Result<StoredSandbox> {
     let id = validate_id(id)?;
     let conn = state.db.lock()?;
     conn.query_row(
-        "SELECT id, name, client_id, container_name, host_root, coalesce(vscode_sync, TRUE)
+        "SELECT id, name, client_id, container_name, host_root, coalesce(vscode_sync, TRUE), coalesce(docker, FALSE)
          FROM sandboxes WHERE id = ?1",
         [id],
         stored_row,
@@ -695,6 +746,7 @@ fn stored_row(row: &duckdb::Row<'_>) -> duckdb::Result<StoredSandbox> {
         container_name: row.get(3)?,
         host_root: row.get(4)?,
         vscode_sync: row.get(5)?,
+        docker: row.get(6)?,
     })
 }
 
@@ -793,6 +845,7 @@ fn sandbox_spec(
             .manager_container
             .as_ref()
             .map(|_| network_name(state, id)),
+        docker: false,
     }
 }
 
@@ -973,6 +1026,7 @@ mod tests {
             container_name: container_name(bad),
             host_root: Some("/srv/osb".into()),
             vscode_sync: true,
+            docker: false,
         };
         assert!(pending_summaries(&state, &[stored]).unwrap().is_empty());
 

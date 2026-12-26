@@ -7,7 +7,7 @@ import { PluginSlot } from './plugins/PluginViews'
 import { SessionBadge } from './LiveBadges'
 import { VscodeProfileCard } from './VscodeProfile'
 import { GitProfileCard } from './GitProfile'
-import type { Device, ManagerViewProps } from './types'
+import type { Device, ManagerViewProps, Sandbox } from './types'
 import {
   Block,
   Btn,
@@ -21,6 +21,72 @@ import {
   StatusDot,
   Tag,
 } from './ui'
+
+/**
+ * Docker-in-Docker for one sandbox. Turning it on restarts the container privileged, so it
+ * asks first: a privileged container can reach the host.
+ */
+function DockerSwitch({
+  sandbox,
+  disabled,
+  onChange,
+}: {
+  sandbox: Sandbox
+  disabled: boolean
+  onChange: (on: boolean) => void
+}) {
+  const [asking, setAsking] = useState(false)
+  const on = !!sandbox.docker
+  return (
+    <div className="osb-sandbox-docker">
+      <Switch.Root
+        className="osb-sandbox-sync"
+        size="sm"
+        colorPalette="orange"
+        checked={on || asking}
+        disabled={disabled}
+        onCheckedChange={(d) => {
+          if (d.checked) setAsking(true)
+          else {
+            setAsking(false)
+            onChange(false)
+          }
+        }}
+      >
+        <Switch.HiddenInput />
+        <Switch.Control>
+          <Switch.Thumb />
+        </Switch.Control>
+        <Switch.Label>Docker (privileged)</Switch.Label>
+      </Switch.Root>
+      {asking && !on ? (
+        <div className="osb-sandbox-docker-warn" role="alert">
+          <p className="osb-wrap">
+            The sandbox restarts <strong>privileged</strong> with its own Docker, so agents can run
+            containers. Docker isn't preinstalled: the agent installs it. The host's Docker is never
+            shared, but a privileged container can break out to the host, so only turn this on for
+            agents and code you trust. The workspace is kept.
+          </p>
+          <div className="osb-item-actions">
+            <Btn size="xs" variant="ghost" onClick={() => setAsking(false)}>
+              Cancel
+            </Btn>
+            <Btn
+              size="xs"
+              variant="primary"
+              onClick={() => {
+                setAsking(false)
+                onChange(true)
+              }}
+            >
+              Restart with Docker
+            </Btn>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  )
+}
 
 /* ---------- Connect guide ---------- */
 
@@ -255,16 +321,15 @@ export function HomePage({
               >
                 Sync now
               </Btn>
-              <ConfirmButton
-                label="Revoke"
-                confirmLabel={
-                  sandboxes.some((s) => s.client_id === client.id)
-                    ? 'Revoke and stop sandbox'
-                    : 'Confirm revoke'
-                }
-                disabled={busy}
-                onConfirm={() => onRevoke(client.id)}
-              />
+              {/* A sandbox's client is managed from the Sandboxes page (stop, update, delete). */}
+              {sandboxes.some((s) => s.client_id === client.id) ? null : (
+                <ConfirmButton
+                  label="Revoke"
+                  confirmLabel="Confirm revoke"
+                  disabled={busy}
+                  onConfirm={() => onRevoke(client.id)}
+                />
+              )}
             </div>
           </section>
         ) : null}
@@ -602,6 +667,11 @@ export function SandboxesPage({
                     </Switch.Control>
                     <Switch.Label>VS Code settings sync</Switch.Label>
                   </Switch.Root>
+                  <DockerSwitch
+                    sandbox={s}
+                    disabled={busy || revoked || s.status === 'creating'}
+                    onChange={(on) => onSandboxAction(s.id, on ? 'docker-on' : 'docker-off')}
+                  />
                 </div>
                 <div className="osb-item-actions osb-sandbox-actions">
                   {running && s.code ? (

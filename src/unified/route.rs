@@ -52,6 +52,11 @@ const FORWARD_HEADERS: &[&str] = &[
     "content-type",
     "x-opencode-capabilities",
     "x-opencode-ticket",
+    // Desktop's live browser tunnel (single-use ticket bound to one attachment).
+    "x-opencode-browser-ticket",
+    "x-opencode-browser-session",
+    "x-opencode-browser-connection",
+    "x-opencode-browser-protocol",
     "last-event-id",
     "if-none-match",
     "if-match",
@@ -225,7 +230,17 @@ pub(super) async fn handle(
         .filter(|_| wants_socket)
         .and_then(|s| socket_scope(s, &pairs));
     let ticket = scope.as_deref().and_then(|scope| {
-        let ticket = query_get(&pairs, "ticket")?;
+        // The browser tunnel carries its ticket only in a header, never the URL.
+        let ticket = if scope == BROWSER_SCOPE {
+            parts
+                .headers
+                .get("x-opencode-browser-ticket")?
+                .to_str()
+                .ok()?
+                .trim()
+        } else {
+            query_get(&pairs, "ticket")?
+        };
         state.unified.take_ticket(ticket, scope)
     });
     let (device, ticket_client) = match ticket {
@@ -267,8 +282,27 @@ pub(super) async fn handle(
         return socket(state, device, incoming, ticket_client, upgrade).await;
     }
     let revoked = device.revoked.clone();
-    end_on_revoke(dispatch(state, device, incoming, body).await, revoked)
+    // A request still waiting for its answer (Desktop's browser attach is
+    // held open until the browser goes away) also ends on revoke.
+    let mut waiting = device.revoked.clone();
+    tokio::select! {
+        response = dispatch(state, device, incoming, body) => end_on_revoke(response, revoked),
+        _ = waiting.wait_for(|revoked| *revoked) => {
+            error(StatusCode::UNAUTHORIZED, "UnauthorizedError", "Device revoked")
+        }
+    }
 }
+
+fn is_browser_rpc(segments: &[String]) -> bool {
+    segments.len() == 3 && segments[0] == "rpc" && segments[1] == "experimental.browser"
+}
+
+/// Ticket scope of Desktop's live browser tunnel.
+const BROWSER_SCOPE: &str = "browser";
+
+/// Desktop holds `experimental.browser/attach` open for as long as its
+/// browser is attached; it answers only when that ends.
+const ATTACH_WAIT: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// The WebSocket routes apps may open, as the ticket scope they need:
 /// `pty:<id>`, `persistent-pty:<id>` or `mcp:<name>`.
@@ -283,6 +317,7 @@ fn socket_scope(segments: &[String], query: &[(String, String)]) -> Option<Strin
             "mcp:{}",
             query_get(query, "name").unwrap_or_default()
         )),
+        ["experimental", "browser", "tunnel"] => Some(BROWSER_SCOPE.into()),
         _ => None,
     }
 }
@@ -299,6 +334,7 @@ fn ticket_scope(segments: &[String], query: &[(String, String)]) -> Option<Strin
             "mcp:{}",
             query_get(query, "name").unwrap_or_default()
         )),
+        ["rpc", "experimental.browser", "tunnel.ticket"] => Some(BROWSER_SCOPE.into()),
         _ => None,
     }
 }
@@ -945,10 +981,16 @@ async fn forward(
             let Ok(mut value) = serde_json::from_slice::<Value>(&bytes) else {
                 return invalid("Invalid JSON body");
             };
-            if let Err(e) = rewrite::to_real(&c, &mut value) {
-                return rewrite_error(e);
+            let original = value.clone();
+            match rewrite::to_real(&c, &mut value) {
+                Ok(()) => Some(Body::from(value.to_string())),
+                // Desktop's browser reports carry page data (addresses, tab
+                // paths), not only this manager's paths: sent as they are.
+                Err(_) if is_browser_rpc(&request.segments) => {
+                    Some(Body::from(original.to_string()))
+                }
+                Err(e) => return rewrite_error(e),
             }
-            Some(Body::from(value.to_string()))
         }
     } else {
         Some(body)
@@ -962,7 +1004,8 @@ async fn forward(
     let issues_ticket = (request.method == Method::POST)
         .then(|| ticket_scope(&segments, &request.query))
         .flatten();
-    let response = match tunnel::request(
+    let held = segments == ["rpc", "experimental.browser", "attach"];
+    let response = match tunnel::request_within(
         state,
         &computer.id,
         TunnelRequest {
@@ -970,6 +1013,11 @@ async fn forward(
             path,
             headers,
             body,
+        },
+        if held {
+            ATTACH_WAIT
+        } else {
+            tunnel::HEAD_TIMEOUT
         },
     )
     .await
@@ -995,6 +1043,7 @@ async fn remember_ticket(
     scope: String,
     device: &Device,
 ) -> Response {
+    let browser = scope == BROWSER_SCOPE;
     let Ok(bytes) = axum::body::to_bytes(response.body, 1 << 20).await else {
         return error(
             StatusCode::BAD_GATEWAY,
@@ -1005,6 +1054,8 @@ async fn remember_ticket(
     if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
         let ticket = value
             .pointer("/data/ticket")
+            // Plugin RPC answers (`experimental.browser/tunnel.ticket`).
+            .or_else(|| value.pointer("/output/ticket"))
             .or_else(|| value.get("ticket"))
             .and_then(Value::as_str);
         if let Some(ticket) = ticket {
@@ -1018,7 +1069,26 @@ async fn remember_ticket(
         headers: response.headers,
         body: Body::from(bytes),
     };
+    if browser {
+        // Passed through as is: its `path` is the tunnel route, not a file,
+        // and Desktop refuses any other value.
+        return answer_raw(response);
+    }
     answer(state, computer, response, false).await
+}
+
+/// A computer's answer with nothing rewritten.
+fn answer_raw(response: TunnelResponse) -> Response {
+    let mut builder = Response::builder().status(response.status);
+    for (name, value) in &response.headers {
+        let lower = name.to_ascii_lowercase();
+        if RETURN_HEADERS.contains(&lower.as_str()) || lower.starts_with("x-opencode-") {
+            if let Ok(value) = HeaderValue::from_str(value) {
+                builder = builder.header(lower, value);
+            }
+        }
+    }
+    builder.body(response.body).unwrap_or_else(|_| not_found())
 }
 
 /// The request in the computer's own terms: path with query, and headers.
@@ -1729,6 +1799,21 @@ mod tests {
             ticket_scope(&s("/experimental/client-mcp/token"), &q("x")).as_deref(),
             Some("mcp:x")
         );
+        // Desktop's live browser: the ticket comes from a plugin RPC.
+        assert_eq!(
+            socket_scope(&s("/experimental/browser/tunnel"), &[]).as_deref(),
+            Some(BROWSER_SCOPE)
+        );
+        assert_eq!(
+            ticket_scope(&s("/rpc/experimental.browser/tunnel.ticket"), &[]).as_deref(),
+            Some(BROWSER_SCOPE)
+        );
+        assert_eq!(
+            ticket_scope(&s("/rpc/experimental.browser/attach"), &[]),
+            None
+        );
+        assert!(is_browser_rpc(&s("/rpc/experimental.browser/state")));
+        assert!(!is_browser_rpc(&s("/rpc/osbplugin/state")));
         // Anything else is not a socket an app may open here.
         for other in [
             "/event",

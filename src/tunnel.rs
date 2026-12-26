@@ -42,7 +42,7 @@ const MAX_MESSAGE: usize = (1 << 20) + 5;
 const MAX_STREAMS: usize = 64;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 const TICKET_TTL: Duration = Duration::from_secs(12);
-const HEAD_TIMEOUT: Duration = Duration::from_secs(60);
+pub const HEAD_TIMEOUT: Duration = Duration::from_secs(60);
 const PING: Duration = Duration::from_secs(15);
 const SILENCE: Duration = Duration::from_secs(45);
 const IDLE: Duration = Duration::from_secs(600);
@@ -662,6 +662,17 @@ pub async fn request(
     client_id: &str,
     request: TunnelRequest,
 ) -> Result<TunnelResponse> {
+    request_within(state, client_id, request, HEAD_TIMEOUT).await
+}
+
+/// [`request`] with its own limit on waiting for the answer's head, for
+/// long polls that answer only when something happens (the browser attach).
+pub async fn request_within(
+    state: &AppState,
+    client_id: &str,
+    request: TunnelRequest,
+    head_timeout: Duration,
+) -> Result<TunnelResponse> {
     let tunnel = tunnel_for(state, client_id).await?;
     // IDs are never reused: after 2^32 - 1 streams the tunnel is replaced.
     let id = tunnel.next.fetch_add(1, Ordering::SeqCst);
@@ -721,7 +732,7 @@ pub async fn request(
     if let Some(body) = request.body {
         tokio::spawn(upload(tunnel.clone(), id, body, window));
     }
-    let (status, headers) = match time::timeout(HEAD_TIMEOUT, head_rx).await {
+    let (status, headers) = match time::timeout(head_timeout, head_rx).await {
         Ok(Ok(Ok(head))) => head,
         Ok(Ok(Err(reason))) => {
             reader.done = true;

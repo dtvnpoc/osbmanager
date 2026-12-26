@@ -181,6 +181,7 @@ carried to its computer as one tunnel stream (`upgrade: true`):
 | `GET /api/pty/{id}/connect` | `POST /api/pty/{id}/connect-token` | the terminal's owner |
 | `GET /api/experimental/persistent-pty/{id}/connect` | `POST …/persistent-pty/{id}/connect-token` | the terminal's owner |
 | `GET /api/experimental/client-mcp?name=` | `POST /api/experimental/client-mcp/token?name=` | the directory |
+| `GET /api/experimental/browser/tunnel` (plugin 0.2.114+) | `POST /api/rpc/experimental.browser/tunnel.ticket` | the computer that issued the ticket |
 
 - Credentials: Basic `opencode:<token>` (native apps), or only `?ticket=`
   (browsers cannot set headers on a socket). The manager remembers each
@@ -197,8 +198,26 @@ carried to its computer as one tunnel stream (`upgrade: true`):
   Close codes pass through (reserved ones become 1000); the computer going
   away closes the app's socket with 1011; revoking the device closes it with
   4401.
-- Other upgrade requests (`/api/event`, the machine link, the browser tunnel)
-  get 404. Voice uses plain HTTP routes and needs nothing special.
+- Other upgrade requests (`/api/event`, the machine link) get 404.
+
+#### Desktop's live browser
+
+Desktop attaches its browser with plugin RPCs on
+`/api/rpc/experimental.browser/*`, which go to the directory's computer
+like any request, with three differences:
+
+- `attach` is held open for as long as the browser is attached, so the
+  manager waits for its answer without the usual 60 s limit. Revoking the
+  device ends it (401) along with every other request still waiting.
+- Request bodies are passed unchanged when they hold paths that are not the
+  manager's (page addresses, tab files); the computer checks them itself.
+- The `tunnel.ticket` answer passes unchanged (its `path` is the tunnel
+  route). Its ticket travels only in `x-opencode-browser-ticket` (with
+  `x-opencode-browser-session`, `-connection` and `-protocol`), never in the
+  URL, and works only on the computer that issued it. The computer's egress
+  policy still decides which hosts and ports the browser may reach.
+
+Voice (`/api/experimental/voice/*`) is plain HTTP and needs nothing special.
 
 Cross-site browser requests are rejected like OpenCode does
 (`server/src/request-site.ts`): `Sec-Fetch-Site` `cross-site`/`same-site` on

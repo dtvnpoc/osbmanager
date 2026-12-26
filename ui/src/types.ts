@@ -79,9 +79,18 @@ export type Sandbox = {
   error?: string
   /** The container has VS Code (openvscode-server), reachable at /sandbox/<id>/code/. */
   code?: boolean
+  /** Its VS Code follows the shared VS Code profile (settings sync). */
+  vscode_sync?: boolean
 }
 
-export type SandboxAction = 'start' | 'stop' | 'delete' | 'recreate' | 'code'
+export type SandboxAction =
+  | 'start'
+  | 'stop'
+  | 'delete'
+  | 'recreate'
+  | 'code'
+  | 'sync-on'
+  | 'sync-off'
 export type Project = { id: string; name: string; directory: string }
 export type AddProjectResult = { project: Project } | { error: string }
 export type Permission = { id: string; action: string; resources: string[] }

@@ -241,3 +241,12 @@ test('sync never shares this extension own settings', () => {
   assert.deepEqual(lib.syncableSettings({ 'osbOpencode.password': 'x', 'editor.tabSize': 2 }), { 'editor.tabSize': 2 })
   assert.deepEqual(lib.extensionChanges(['a.b', 'c.d'], ['A.B', 'e.f'], ['c.d']), { install: ['e.f'], uninstall: ['c.d'] })
 })
+
+test('snippets join the content key only when present', () => {
+  const base = { settings: { a: 1 }, keybindings: [], extensions: ['x.y'] }
+  assert.equal(lib.contentKey(base), lib.contentKey({ ...base, snippets: {} }), 'keys saved before snippets still match')
+  assert.notEqual(lib.contentKey(base), lib.contentKey({ ...base, snippets: { 'rust.json': '{}' } }))
+  assert.ok(lib.snippetFileOk('rust.json'))
+  assert.ok(lib.snippetFileOk('my global.code-snippets'))
+  for (const bad of ['../x.json', 'a/b.json', '.x.json', 'x.txt', '', 'x\\y.json']) assert.ok(!lib.snippetFileOk(bad), bad)
+})

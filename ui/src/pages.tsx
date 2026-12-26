@@ -1,6 +1,6 @@
 export { SettingsPage } from './sync/SettingsPage'
 import { useMemo, useState, type RefObject } from 'react'
-import { Checkbox } from '@chakra-ui/react'
+import { Checkbox, Switch } from '@chakra-ui/react'
 import { LuArchive, LuCode, LuPlus, LuSearch, LuUpload, LuX } from 'react-icons/lu'
 import { letterOf, projectFor, projectLabel, shortId, syncErrorText, timeAgo, inProject } from './format'
 import { PluginSlot } from './plugins/PluginViews'
@@ -575,6 +575,20 @@ export function SandboxesPage({
                         ? shortId(s.client_id)
                         : 'not connected'}
                   </div>
+                  <Switch.Root
+                    className="osb-sandbox-sync"
+                    size="sm"
+                    colorPalette="green"
+                    checked={s.vscode_sync !== false}
+                    disabled={busy}
+                    onCheckedChange={(d) => onSandboxAction(s.id, d.checked ? 'sync-on' : 'sync-off')}
+                  >
+                    <Switch.HiddenInput />
+                    <Switch.Control>
+                      <Switch.Thumb />
+                    </Switch.Control>
+                    <Switch.Label>VS Code settings sync</Switch.Label>
+                  </Switch.Root>
                 </div>
                 <div className="osb-item-actions osb-sandbox-actions">
                   {running && s.code ? (

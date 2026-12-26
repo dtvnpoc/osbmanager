@@ -37,8 +37,26 @@ class Uri {
   }
 }
 
+class EventEmitter {
+  constructor() {
+    /** @type {Function[]} */
+    this.listeners = []
+    this.event = (/** @type {Function} */ fn) => {
+      this.listeners.push(fn)
+      return { dispose: () => (this.listeners = this.listeners.filter((l) => l !== fn)) }
+    }
+  }
+  /** @param {any} [value] */
+  fire(value) {
+    for (const fn of this.listeners) fn(value)
+  }
+  dispose() {}
+}
+
 const stub = {
   Uri,
+  EventEmitter,
+  FileType: { File: 1, Directory: 2 },
   StatusBarAlignment: { Left: 1, Right: 2 },
   window: {
     createOutputChannel: () => ({ appendLine() {}, show() {}, dispose() {} }),

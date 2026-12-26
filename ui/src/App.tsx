@@ -38,7 +38,7 @@ import {
 } from './views'
 
 type Decision = 'once' | 'always' | 'reject'
-type SandboxAction = 'start' | 'stop' | 'delete' | 'recreate' | 'code'
+type SandboxAction = import('./types').SandboxAction
 
 const TOKEN_KEY = 'osb_session'
 
@@ -1538,6 +1538,14 @@ export default function App() {
                 throw caught
               }
             }, 'Opening VS Code in a new tab')
+            return
+          }
+          if (action === 'sync-on' || action === 'sync-off') {
+            const enabled = action === 'sync-on'
+            void perform(async () => {
+              await api(`${path}/vscode-sync`, 'PUT', { enabled })
+              await refresh(token)
+            }, enabled ? 'VS Code settings sync on for this sandbox' : 'VS Code settings sync off for this sandbox')
             return
           }
           void perform(async () => {

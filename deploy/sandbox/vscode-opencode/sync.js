@@ -1,19 +1,21 @@
 // @ts-check
-// Keeps VS Code settings, keybindings and extensions the same in every sandbox through the
-// manager's shared profile (docs/vscode.md in osbmanager).
+// Keeps VS Code settings, keybindings, snippets, extensions and themes (a theme is an
+// extension plus `workbench.colorTheme`/`iconTheme`) the same in every sandbox through the
+// manager's shared profile (docs/vscode.md in osbmanager). Each sandbox can be switched off.
 'use strict'
 
 const vscode = require('vscode')
 const os = require('node:os')
 const path = require('node:path')
-const { parseJsonc, syncableSettings, contentKey, syncDecision, extensionChanges } = require('./lib')
+const { parseJsonc, syncableSettings, contentKey, snippetFileOk, syncDecision, extensionChanges } = require('./lib')
 
 const POLL_MS = 30_000
 const PUSH_DELAY_MS = 2_000
 const SELF = 'osb.osb-opencode'
 const STATE = 'osbSync.v1'
+const MAX_SNIPPET_BYTES = 128 * 1024
 
-/** @typedef {{ settings: Record<string, unknown>, keybindings: unknown[], extensions: string[] }} Content */
+/** @typedef {{ settings: Record<string, unknown>, keybindings: unknown[], snippets: Record<string, string>, extensions: string[] }} Content */
 
 /** A settings or keybindings file with JSON errors: sync waits until it is fixed. */
 class InvalidFile extends Error {
@@ -41,11 +43,23 @@ class SettingsSync {
     this.applying = false
     this.running = false
     this.disabled = false
+    /** Sync is switched off for this sandbox in the manager (423); polling continues. */
+    this.paused = false
     this.lastError = ''
     /** @type {NodeJS.Timeout | undefined} */
     this.pushTimer = undefined
-    /** @type {{ settings: vscode.Uri, keybindings: vscode.Uri | null, where: string } | undefined} */
+    /** @type {{ settings: vscode.Uri, keybindings: vscode.Uri | null, snippets: vscode.Uri, where: string } | undefined} */
     this.files = undefined
+    /** @type {vscode.EventEmitter<void>} */
+    this.changed = new vscode.EventEmitter()
+  }
+
+  /** One line for the status bar and the chat panel. */
+  status() {
+    if (this.disabled) return 'Settings sync unavailable'
+    if (this.paused) return 'Settings sync off for this sandbox'
+    if (this.lastError) return `Settings sync: ${this.lastError}`
+    return this.last.revision ? `Settings synced (revision ${this.last.revision})` : 'Settings sync waiting'
   }
 
   /** @param {string} message */
@@ -68,7 +82,7 @@ class SettingsSync {
   }
 
   schedule() {
-    if (this.applying || this.disabled) return
+    if (this.applying || this.disabled || this.paused) return
     clearTimeout(this.pushTimer)
     this.pushTimer = setTimeout(() => void this.tick(), PUSH_DELAY_MS)
   }
@@ -95,6 +109,7 @@ class SettingsSync {
       this.files = {
         settings,
         keybindings: vscode.Uri.from({ scheme: 'vscode-userdata', path: '/User/keybindings.json' }),
+        snippets: vscode.Uri.from({ scheme: 'vscode-userdata', path: '/User/snippets' }),
         where: 'browser user settings',
       }
     } else {
@@ -103,6 +118,7 @@ class SettingsSync {
       this.files = {
         settings: vscode.Uri.file(path.join(user, 'settings.json')),
         keybindings: vscode.Uri.file(path.join(user, 'keybindings.json')),
+        snippets: vscode.Uri.file(path.join(user, 'snippets')),
         where: `server user settings in ${user}`,
       }
     }
@@ -141,6 +157,33 @@ class SettingsSync {
       .sort()
   }
 
+  /**
+   * User snippet files as text (kept verbatim, comments included). Files the manager would
+   * refuse, and anything past the size limit, are left out.
+   * @param {vscode.Uri} dir
+   * @returns {Promise<Record<string, string>>}
+   */
+  async readSnippets(dir) {
+    /** @type {[string, vscode.FileType][]} */
+    let entries = []
+    try {
+      entries = await vscode.workspace.fs.readDirectory(dir)
+    } catch {
+      return {}
+    }
+    /** @type {Record<string, string>} */
+    const out = {}
+    let total = 0
+    for (const [name, type] of entries.sort(([a], [b]) => a.localeCompare(b))) {
+      if (type !== vscode.FileType.File || !snippetFileOk(name)) continue
+      const text = Buffer.from(await vscode.workspace.fs.readFile(vscode.Uri.joinPath(dir, name))).toString('utf8')
+      total += name.length + text.length
+      if (total > MAX_SNIPPET_BYTES || Object.keys(out).length >= 100) break
+      out[name] = text
+    }
+    return out
+  }
+
   /** @returns {Promise<Content>} */
   async local() {
     const files = await this.locate()
@@ -148,7 +191,25 @@ class SettingsSync {
     const keybindings = files.keybindings ? await this.readJson(files.keybindings, []) : []
     if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw new InvalidFile(files.settings)
     if (!Array.isArray(keybindings)) throw new InvalidFile(/** @type {vscode.Uri} */ (files.keybindings))
-    return { settings: syncableSettings(settings), keybindings, extensions: this.installed() }
+    const snippets = await this.readSnippets(files.snippets)
+    return { settings: syncableSettings(settings), keybindings, snippets, extensions: this.installed() }
+  }
+
+  /**
+   * Makes the snippets folder match `wanted`: writes changed files and removes synced ones
+   * that are gone from the profile.
+   * @param {vscode.Uri} dir @param {Record<string, string>} wanted
+   */
+  async writeSnippets(dir, wanted) {
+    const current = await this.readSnippets(dir)
+    if (Object.keys(wanted).length) await vscode.workspace.fs.createDirectory(dir)
+    for (const [name, text] of Object.entries(wanted)) {
+      if (!snippetFileOk(name) || current[name] === text) continue
+      await vscode.workspace.fs.writeFile(vscode.Uri.joinPath(dir, name), Buffer.from(text))
+    }
+    for (const name of Object.keys(current)) {
+      if (!(name in wanted)) await vscode.workspace.fs.delete(vscode.Uri.joinPath(dir, name)).then(undefined, () => {})
+    }
   }
 
   /**
@@ -199,6 +260,8 @@ class SettingsSync {
           files.keybindings,
           Buffer.from(JSON.stringify(profile.keybindings ?? [], null, 2) + '\n'),
         )
+      // Older managers send no snippets: leave the folder alone.
+      if (profile.snippets && typeof profile.snippets === 'object') await this.writeSnippets(files.snippets, profile.snippets)
       const changes = extensionChanges(this.installed(), profile.extensions ?? [], this.last.extensions ?? [])
       for (const id of changes.install) {
         try {
@@ -247,8 +310,20 @@ class SettingsSync {
         this.note(`Settings sync is not available here (manager answered ${got.status}).`)
         return
       }
+      if (got.status === 423) {
+        if (!this.paused) this.note('Settings sync is off for this sandbox; local settings stay as they are.')
+        this.paused = true
+        return
+      }
       if (got.status !== 200) throw new Error(`Manager answered ${got.status}`)
+      if (this.paused) {
+        this.note('Settings sync is on again for this sandbox.')
+        this.paused = false
+        // Back on: the shared profile wins over what changed here meanwhile (kept as a backup).
+        await this.remember({ revision: 0, key: '' })
+      }
       const server = got.data
+      if (!server.snippets) server.snippets = {}
       const local = await this.local() // also loads the saved state on the first round
       const decision = syncDecision(local, server, this.last)
       if (decision.action === 'none') {
@@ -273,8 +348,10 @@ class SettingsSync {
       return
     } finally {
       this.running = false
+      this.changed.fire()
     }
     this.lastError = ''
+    this.changed.fire()
   }
 }
 

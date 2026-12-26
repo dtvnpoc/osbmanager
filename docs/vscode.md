@@ -48,7 +48,8 @@ permission, a question form, steering and Stop.
   "revision": 3,
   "settings": { "editor.fontSize": 14 },
   "keybindings": [{ "key": "ctrl+k ctrl+t", "command": "workbench.action.selectTheme" }],
-  "extensions": ["esbenp.prettier-vscode"],
+  "snippets": { "rust.json": "{ \"main\": { \"prefix\": \"main\", \"body\": \"fn main() {}\" } }" },
+  "extensions": ["esbenp.prettier-vscode", "dracula-theme.theme-dracula"],
   "updated_at": 1798190000,
   "updated_by": "sandbox: DongDongAI"
 }
@@ -63,9 +64,22 @@ are `null`.
 | `PUT /api/vscode/profile` | admin session | Saves `{ base_revision, settings, keybindings, extensions }`. |
 | `GET /api/client/vscode/profile` | sandbox client token | The profile. |
 | `PUT /api/client/vscode/profile` | sandbox client token | Same body; `updated_by` is the client name. |
+| `PUT /api/sandboxes/{id}/vscode-sync` | admin session | `{ enabled }`: whether this sandbox takes part. 204. |
+
+Themes sync as what they are: the theme's extension plus the
+`workbench.colorTheme`, `workbench.iconTheme` and `workbench.productIconTheme`
+settings. `snippets` maps user snippet file names (`name.json` or
+`name.code-snippets`) to their text. A `PUT` without `snippets` (older
+sandbox extensions, and the dashboard editor) keeps the stored ones; `{}`
+clears them.
 
 Only clients that belong to a sandbox may use the `/api/client/...` routes.
-Other clients get 403, and a missing or unknown token gets 401.
+Other clients get 403, and a missing or unknown token gets 401. While sync is
+off for the sandbox (the switch on its card, `vscode_sync: false` in
+`GET /api/sandboxes`), its client gets 423: its VS Code keeps its own
+settings and checks again every 30 s. When sync is turned back on, the
+shared profile is applied and the local settings are first saved as a
+backup.
 
 A `PUT` must name the revision it was based on: when another writer saved
 first, the answer is 409 and nothing changes. Saving the same content again
@@ -75,6 +89,7 @@ Limits:
 
 - `settings` must be an object of at most 256 KiB.
 - `keybindings` must be an array of at most 128 KiB.
+- `snippets` holds at most 100 files and 128 KiB.
 - `extensions` holds at most 300 ids of the form `publisher.name`; ids are
   deduplicated without regard to case.
 - The whole request body may be at most 512 KiB.
@@ -95,10 +110,12 @@ sharing a broken file.
 At startup and then every 30 s, the extension compares the server revision
 with the last one it applied:
 
-- When the server is newer, it writes the settings and keybindings, installs
+- When the server is newer, it writes the settings, keybindings and snippet
+  files (removing synced snippet files that left the profile), installs
   missing extensions, and uninstalls only extensions that were removed from
   the server list since they were last applied.
-- Local changes (settings, keybindings, installed extensions) are sent back
+- Local changes (settings, keybindings, snippets, installed extensions and
+  themes) are sent back
   after a 2 s pause.
 - On a conflict the server wins, and the local file is first saved to
   `~/.openvscode-server/osb-sync-backup-<time>.json`. A sandbox that never

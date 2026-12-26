@@ -533,13 +533,30 @@ function stableJson(value) {
   return JSON.stringify(value)
 }
 
-/** @param {{ settings: any, keybindings: any[], extensions: string[] }} content */
+/**
+ * Snippets join the key only when there are some, so keys saved before snippets synced
+ * still match.
+ * @param {{ settings: any, keybindings: any[], snippets?: Record<string, string>, extensions: string[] }} content
+ */
 function contentKey(content) {
+  const snippets = content.snippets && typeof content.snippets === 'object' ? content.snippets : {}
   return stableJson({
     settings: syncableSettings(content.settings),
     keybindings: content.keybindings || [],
+    ...(Object.keys(snippets).length ? { snippets } : {}),
     extensions: [...(content.extensions || [])].map((e) => e.toLowerCase()).sort(),
   })
+}
+
+/** A snippet file name the manager accepts (`name.json` / `name.code-snippets`). */
+function snippetFileOk(name) {
+  return (
+    typeof name === 'string' &&
+    name.length <= 128 &&
+    !name.startsWith('.') &&
+    /\.(json|code-snippets)$/.test(name) &&
+    /^[A-Za-z0-9._ -]+$/.test(name)
+  )
 }
 
 /**
@@ -592,6 +609,7 @@ module.exports = {
   checkFormAnswer,
   syncableSettings,
   contentKey,
+  snippetFileOk,
   syncDecision,
   extensionChanges,
 }

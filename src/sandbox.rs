@@ -103,6 +103,8 @@ pub struct SandboxSummary {
     pub error: Option<String>,
     /// The container has VS Code (see `code.rs`).
     pub code: bool,
+    /// Its VS Code takes part in the shared settings sync.
+    pub vscode_sync: bool,
 }
 
 /// A sandbox being created or recreated in the background, or one whose
@@ -141,6 +143,7 @@ fn pending_summaries(state: &AppState, stored: &[StoredSandbox]) -> Result<Vec<S
             .into(),
             error: p.error.clone(),
             code: false,
+            vscode_sync: true,
         })
         .collect())
 }
@@ -191,6 +194,33 @@ pub fn routes() -> Router<AppState> {
         .route("/api/sandboxes/{id}/start", post(start_sandbox))
         .route("/api/sandboxes/{id}/stop", post(stop_sandbox))
         .route("/api/sandboxes/{id}/recreate", post(recreate_sandbox))
+        .route(
+            "/api/sandboxes/{id}/vscode-sync",
+            axum::routing::put(set_vscode_sync),
+        )
+}
+
+#[derive(Deserialize)]
+struct VscodeSync {
+    enabled: bool,
+}
+
+/// `PUT /api/sandboxes/{id}/vscode-sync` `{ enabled }`: whether this
+/// sandbox's VS Code follows the shared profile. Its extension notices
+/// within 30 s; turning it back on applies the current profile.
+async fn set_vscode_sync(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(request): Json<VscodeSync>,
+) -> Result<StatusCode> {
+    state.authorize_admin(&headers)?;
+    let id = validate_id(&id)?;
+    crate::vscode_profile::set_sandbox_sync(&state, id, request.enabled)?;
+    state
+        .live
+        .vscode_profile_changed(crate::vscode_profile::load(&state)?.revision);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn list_sandboxes(
@@ -228,6 +258,7 @@ async fn list_sandboxes(
             status,
             error: job.and_then(|p| p.error.clone()),
             code: current.is_some_and(|s| s.code),
+            vscode_sync: row.vscode_sync,
         }
     }));
     Ok(Json(sandboxes))
@@ -276,6 +307,7 @@ async fn create_sandbox(
             status: "creating".into(),
             error: None,
             code: false,
+            vscode_sync: true,
         }),
     ))
 }
@@ -317,6 +349,7 @@ async fn recreate_sandbox(
         status: "creating".into(),
         error: None,
         code: false,
+        vscode_sync: row.vscode_sync,
     };
     tokio::spawn({
         let state = state.clone();
@@ -498,6 +531,7 @@ async fn change_state(
         status,
         error: None,
         code,
+        vscode_sync: row.vscode_sync,
     }))
 }
 
@@ -570,6 +604,7 @@ struct StoredSandbox {
     client_id: Option<String>,
     container_name: String,
     host_root: Option<String>,
+    vscode_sync: bool,
 }
 
 impl StoredSandbox {
@@ -599,17 +634,10 @@ impl StoredSandbox {
 fn stored_sandboxes(state: &AppState) -> Result<Vec<StoredSandbox>> {
     let conn = state.db.lock()?;
     let mut statement = conn.prepare(
-        "SELECT id, name, client_id, container_name,host_root FROM sandboxes ORDER BY created_at DESC",
+        "SELECT id, name, client_id, container_name, host_root, coalesce(vscode_sync, TRUE)
+         FROM sandboxes ORDER BY created_at DESC",
     )?;
-    let rows = statement.query_map([], |row| {
-        Ok(StoredSandbox {
-            id: row.get(0)?,
-            name: row.get(1)?,
-            client_id: row.get(2)?,
-            container_name: row.get(3)?,
-            host_root: row.get(4)?,
-        })
-    })?;
+    let rows = statement.query_map([], stored_row)?;
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
 }
 
@@ -617,20 +645,24 @@ fn find_sandbox(state: &AppState, id: &str) -> Result<StoredSandbox> {
     let id = validate_id(id)?;
     let conn = state.db.lock()?;
     conn.query_row(
-        "SELECT id, name, client_id, container_name,host_root FROM sandboxes WHERE id = ?1",
+        "SELECT id, name, client_id, container_name, host_root, coalesce(vscode_sync, TRUE)
+         FROM sandboxes WHERE id = ?1",
         [id],
-        |row| {
-            Ok(StoredSandbox {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                client_id: row.get(2)?,
-                container_name: row.get(3)?,
-                host_root: row.get(4)?,
-            })
-        },
+        stored_row,
     )
     .optional()?
     .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Sandbox not found"))
+}
+
+fn stored_row(row: &duckdb::Row<'_>) -> duckdb::Result<StoredSandbox> {
+    Ok(StoredSandbox {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        client_id: row.get(2)?,
+        container_name: row.get(3)?,
+        host_root: row.get(4)?,
+        vscode_sync: row.get(5)?,
+    })
 }
 
 /// Sandboxes are available whenever the Docker socket is reachable.
@@ -843,6 +875,7 @@ mod tests {
             client_id: None,
             container_name: container_name(bad),
             host_root: Some("/srv/osb".into()),
+            vscode_sync: true,
         };
         assert!(pending_summaries(&state, &[stored]).unwrap().is_empty());
 

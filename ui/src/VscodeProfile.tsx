@@ -12,6 +12,8 @@ export type VscodeProfile = {
   revision: number
   settings: Record<string, unknown>
   keybindings: unknown[]
+  /** Snippet file name to text; edited in VS Code, kept by admin saves. */
+  snippets?: Record<string, string>
   extensions: string[]
   updated_at: number | null
   updated_by: string | null
@@ -210,8 +212,9 @@ export function VscodeProfileCard({ api }: { api: SyncApi }) {
       </div>
 
       <p className="osb-vsc-copy">
-        Every sandbox's built-in OpenCode extension applies this profile and sends back changes made in
-        VS Code. Sandboxes made from older images need <strong>Update</strong> first.
+        Every sandbox's built-in OpenCode extension applies this profile (settings, keybindings,
+        snippets, extensions and themes) and sends back changes made in VS Code. Turn sync off per
+        sandbox above. Sandboxes made from older images need <strong>Update</strong> first.
       </p>
 
       {loadError ? (
@@ -227,6 +230,7 @@ export function VscodeProfileCard({ api }: { api: SyncApi }) {
           <span>{plural(settingsCount, 'setting')}</span>
           <span>{plural(keyCount, 'keybinding')}</span>
           <span>{plural(extCount, 'extension')}</span>
+          <span>{plural(Object.keys(profile.snippets ?? {}).length, 'snippet file')}</span>
           <span className="osb-vsc-who">
             {profile.updated_at
               ? `Updated ${timeAgo(profile.updated_at) === 'now' ? 'just now' : timeAgo(profile.updated_at) + ' ago'}${profile.updated_by ? ` by ${profile.updated_by}` : ''}`

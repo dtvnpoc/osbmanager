@@ -1611,6 +1611,12 @@ button {
   display: inline-flex;
 }
 
+.osb-sandbox-sync {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--osb-muted, #9aa0a6);
+}
+
 .osb-sandbox-note {
   margin: 10px 2px 0;
   font-size: 12px;

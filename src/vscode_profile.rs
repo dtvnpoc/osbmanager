@@ -1,6 +1,7 @@
-//! One VS Code profile (settings, keybindings, extensions) shared by every
-//! sandbox's VS Code (docs/vscode.md). The built-in OSB extension in each
-//! sandbox pulls it and sends back what the user changed there.
+//! One VS Code profile (settings, keybindings, snippets, extensions; themes
+//! are an extension plus `workbench.colorTheme`) shared by every sandbox's
+//! VS Code (docs/vscode.md). The built-in OSB extension in each sandbox pulls
+//! it and sends back what the user changed there. Each sandbox can opt out.
 
 use crate::{auth, ApiError, AppState, Result};
 use axum::{
@@ -13,12 +14,15 @@ use axum::{
 use duckdb::{params, OptionalExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 
 const MAX_BODY: usize = 512 * 1024;
 const MAX_SETTINGS: usize = 256 * 1024;
 const MAX_KEYBINDINGS: usize = 128 * 1024;
 const MAX_EXTENSIONS: usize = 300;
 const MAX_EXTENSION_ID: usize = 128;
+const MAX_SNIPPETS: usize = 128 * 1024;
+const MAX_SNIPPET_FILES: usize = 100;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -34,6 +38,8 @@ pub struct Profile {
     pub revision: i64,
     pub settings: Map<String, Value>,
     pub keybindings: Vec<Value>,
+    /// User snippet files (`snippets/<name>`), file name to text.
+    pub snippets: BTreeMap<String, String>,
     pub extensions: Vec<String>,
     pub updated_at: Option<i64>,
     pub updated_by: Option<String>,
@@ -44,6 +50,9 @@ struct Update {
     base_revision: i64,
     settings: Value,
     keybindings: Value,
+    /// Absent from older sandbox extensions: the stored snippets stay.
+    #[serde(default)]
+    snippets: Option<BTreeMap<String, String>>,
     extensions: Vec<String>,
 }
 
@@ -52,7 +61,19 @@ struct Update {
 struct Content {
     settings: Map<String, Value>,
     keybindings: Vec<Value>,
+    #[serde(default)]
+    snippets: BTreeMap<String, String>,
     extensions: Vec<String>,
+}
+
+/// `name.json` or `name.code-snippets`, a plain file name.
+fn snippet_name_ok(name: &str) -> bool {
+    name.len() <= 128
+        && (name.ends_with(".json") || name.ends_with(".code-snippets"))
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ' '))
 }
 
 fn extension_id_ok(id: &str) -> bool {
@@ -71,7 +92,30 @@ fn extension_id_ok(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-fn validate(update: Update) -> Result<(i64, Content)> {
+fn validate_snippets(snippets: &BTreeMap<String, String>) -> Result<()> {
+    if snippets.len() > MAX_SNIPPET_FILES {
+        return Err(ApiError::bad_request("At most 100 snippet files"));
+    }
+    if let Some(bad) = snippets.keys().find(|name| !snippet_name_ok(name)) {
+        return Err(ApiError::bad_request(format!(
+            "Invalid snippet file name: {}",
+            bad.chars().take(128).collect::<String>()
+        )));
+    }
+    if snippets
+        .iter()
+        .map(|(k, v)| k.len() + v.len())
+        .sum::<usize>()
+        > MAX_SNIPPETS
+    {
+        return Err(ApiError::bad_request("snippets exceed 128 KiB"));
+    }
+    Ok(())
+}
+
+/// The update's content; `None` snippets (an older extension) are filled in
+/// from the stored profile by `save`.
+fn validate(update: Update) -> Result<(i64, Content, bool)> {
     let Value::Object(settings) = update.settings else {
         return Err(ApiError::bad_request("settings must be a JSON object"));
     };
@@ -99,13 +143,18 @@ fn validate(update: Update) -> Result<(i64, Content)> {
             extensions.push(id);
         }
     }
+    let has_snippets = update.snippets.is_some();
+    let snippets = update.snippets.unwrap_or_default();
+    validate_snippets(&snippets)?;
     Ok((
         update.base_revision,
         Content {
             settings,
             keybindings,
+            snippets,
             extensions,
         },
+        has_snippets,
     ))
 }
 
@@ -141,6 +190,7 @@ fn read(conn: &duckdb::Connection) -> Result<Profile> {
             revision: 0,
             settings: Map::new(),
             keybindings: Vec::new(),
+            snippets: BTreeMap::new(),
             extensions: Vec::new(),
             updated_at: None,
             updated_by: None,
@@ -152,6 +202,7 @@ fn read(conn: &duckdb::Connection) -> Result<Profile> {
         revision,
         settings: content.settings,
         keybindings: content.keybindings,
+        snippets: content.snippets,
         extensions: content.extensions,
         updated_at: Some(updated_at),
         updated_by: Some(updated_by),
@@ -161,7 +212,7 @@ fn read(conn: &duckdb::Connection) -> Result<Profile> {
 /// Compare-and-set under one database lock, so two writers on the same base
 /// cannot both win.
 pub(crate) fn save(state: &AppState, body: &Bytes, author: &str) -> Result<Profile> {
-    let (base, content) = validate(parse(body)?)?;
+    let (base, mut content, has_snippets) = validate(parse(body)?)?;
     let saved = {
         let conn = state.db.lock()?;
         let current = read(&conn)?;
@@ -171,8 +222,12 @@ pub(crate) fn save(state: &AppState, body: &Bytes, author: &str) -> Result<Profi
                 "The VS Code profile changed; fetch the latest revision",
             ));
         }
+        if !has_snippets {
+            content.snippets = current.snippets.clone();
+        }
         let unchanged = current.settings == content.settings
             && current.keybindings == content.keybindings
+            && current.snippets == content.snippets
             && current.extensions == content.extensions;
         if unchanged {
             return Ok(current);
@@ -192,6 +247,7 @@ pub(crate) fn save(state: &AppState, body: &Bytes, author: &str) -> Result<Profi
             revision,
             settings: content.settings,
             keybindings: content.keybindings,
+            snippets: content.snippets,
             extensions: content.extensions,
             updated_at: Some(now),
             updated_by: Some(author.to_owned()),
@@ -201,24 +257,42 @@ pub(crate) fn save(state: &AppState, body: &Bytes, author: &str) -> Result<Profi
     Ok(saved)
 }
 
-/// A client may use the profile only when it is a sandbox's own client.
+/// A client may use the profile only when it is a sandbox's own client and
+/// sync is on for that sandbox (423 while it is off, so its VS Code waits).
 fn sandbox_client(state: &AppState, headers: &HeaderMap) -> Result<String> {
     let (client_id, _) = state.client_for(headers)?;
-    let owned: bool = {
+    let enabled: Option<bool> = {
         let conn = state.db.lock()?;
         conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM sandboxes WHERE client_id = ?1)",
+            "SELECT coalesce(vscode_sync, TRUE) FROM sandboxes WHERE client_id = ?1",
             [&client_id],
             |r| r.get(0),
-        )?
+        )
+        .optional()?
     };
-    if !owned {
-        return Err(ApiError::new(
+    match enabled {
+        None => Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "Only sandbox clients use the shared VS Code profile",
-        ));
+        )),
+        Some(false) => Err(ApiError::new(
+            StatusCode::LOCKED,
+            "VS Code settings sync is off for this sandbox",
+        )),
+        Some(true) => state.client_name(&client_id),
     }
-    state.client_name(&client_id)
+}
+
+/// Turns VS Code settings sync on or off for one sandbox.
+pub(crate) fn set_sandbox_sync(state: &AppState, sandbox: &str, enabled: bool) -> Result<()> {
+    let changed = state.db.lock()?.execute(
+        "UPDATE sandboxes SET vscode_sync = ?2 WHERE id = ?1",
+        params![sandbox, enabled],
+    )?;
+    if changed == 0 {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Sandbox not found"));
+    }
+    Ok(())
 }
 
 async fn admin_get(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Profile>> {
@@ -426,5 +500,71 @@ mod tests {
             "sandbox: one"
         );
         assert_ne!(laptop, worker);
+
+        // Sync off for this sandbox: locked until it is turned back on.
+        set_sandbox_sync(&state, "s1", false).unwrap();
+        assert_eq!(
+            sandbox_client(&state, &bearer(&worker_token))
+                .unwrap_err()
+                .status(),
+            StatusCode::LOCKED
+        );
+        set_sandbox_sync(&state, "s1", true).unwrap();
+        assert!(sandbox_client(&state, &bearer(&worker_token)).is_ok());
+        assert_eq!(
+            set_sandbox_sync(&state, "nope", true).unwrap_err().status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[test]
+    fn snippets_are_validated_and_kept_when_omitted() {
+        let (_dir, state) = state();
+        let saved = save(
+            &state,
+            &body(json!({
+                "base_revision": 0,
+                "settings": {},
+                "keybindings": [],
+                "snippets": {"rust.json": "{}", "global.code-snippets": "{\"a\":{}}"},
+                "extensions": [],
+            })),
+            "admin",
+        )
+        .unwrap();
+        assert_eq!(saved.snippets.len(), 2);
+        // An older extension sends no snippets: they stay.
+        let kept = save(
+            &state,
+            &body(json!({"base_revision": 1, "settings": {"x": 1}, "keybindings": [], "extensions": []})),
+            "old",
+        )
+        .unwrap();
+        assert_eq!(kept.revision, 2);
+        assert_eq!(kept.snippets, saved.snippets);
+        // An empty map clears them.
+        let cleared = save(
+            &state,
+            &body(json!({"base_revision": 2, "settings": {"x": 1}, "keybindings": [], "snippets": {}, "extensions": []})),
+            "admin",
+        )
+        .unwrap();
+        assert!(cleared.snippets.is_empty());
+        for name in ["../x.json", "a/b.json", ".hidden.json", "x.txt", ""] {
+            let err = save(
+                &state,
+                &body(json!({"base_revision": 3, "settings": {}, "keybindings": [], "snippets": {name: "{}"}, "extensions": []})),
+                "admin",
+            )
+            .unwrap_err();
+            assert_eq!(err.status(), StatusCode::BAD_REQUEST, "{name}");
+        }
+        let big = save(
+            &state,
+            &body(json!({"base_revision": 3, "settings": {}, "keybindings": [], "snippets": {"a.json": "x".repeat(MAX_SNIPPETS)}, "extensions": []})),
+            "admin",
+        )
+        .unwrap_err();
+        assert_eq!(big.status(), StatusCode::BAD_REQUEST);
     }
 }

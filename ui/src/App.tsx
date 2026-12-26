@@ -17,6 +17,7 @@ import type { PromptExtra } from './types'
 import type { PluginBundle } from './plugins/host'
 import { PluginHost, type PluginApi, type PluginListEntry } from './plugins/PluginHost'
 import type { HostState, RpcReply } from './plugins/protocol'
+import { parseRoute } from './routes'
 import {
   type AddProjectResult,
   LoginView,
@@ -124,8 +125,13 @@ export default function App() {
   const [forms, setForms] = useState<PendingForm[]>([])
   const [catalog, setCatalog] = useState<Catalog | null>(null)
   const [sessionInfo, setSessionInfo] = useState<SessionInfo | null>(null)
-  const [selectedClient, setSelectedClient] = useState('')
-  const [selectedSession, setSelectedSession] = useState('')
+  // A shared or reloaded link (/c/<client>/s/<session>) opens that client and session.
+  const [selectedClient, setSelectedClient] = useState(
+    () => parseRoute(window.location.pathname)?.clientId ?? '',
+  )
+  const [selectedSession, setSelectedSession] = useState(
+    () => parseRoute(window.location.pathname)?.sessionId ?? '',
+  )
   const [catalogTick, setCatalogTick] = useState(0)
   // Which page and project filter the shell shows. Only GUI plugins read it (for their route).
   const [navigation, setNavigation] = useState<{ view: string; projectId: string }>({
@@ -147,7 +153,10 @@ export default function App() {
   sessionsRef.current = sessions
   messagesRef.current = messages
 
-  const approvalCode = new URLSearchParams(window.location.search).get('user_code') ?? ''
+  // Read once: the Devices page drops the query from the address.
+  const [approvalCode] = useState(
+    () => new URLSearchParams(window.location.search).get('user_code') ?? '',
+  )
   const devicesRef = useRef(0)
   devicesRef.current = devices.length
   const selectedOnline = clients.some((client) => client.id === selectedClient && client.online)

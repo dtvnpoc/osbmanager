@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Field, Input } from '@chakra-ui/react'
+import { Link, useLocation, useNavigate } from 'react-router'
+import { parseRoute, routePath, type View } from './routes'
 import {
   LuMonitorSmartphone,
   LuBraces,
@@ -225,7 +227,6 @@ export function LoginView({ busy, error, onLogin }: LoginViewProps) {
 
 /* ---------- Manager shell ---------- */
 
-type View = 'home' | 'session' | 'archives' | 'import' | 'devices' | 'settings' | 'sandboxes' | 'connect' | 'plugins' | 'api' | 'workspace'
 
 /** An opened session, pinned at the top of the sidebar's Recent list until it is closed. */
 type Tab = { id: string; clientId: string; title: string; where: string }
@@ -276,7 +277,27 @@ export function ManagerView(props: ManagerViewProps) {
   } = props
 
   const plugins = usePlugins()
-  const [view, setView] = useState<View>(approvalCode ? 'devices' : 'home')
+  // The address is the page: /c/<client>/s/<session>, /devices, ... (routes.ts).
+  const location = useLocation()
+  // useNavigate() changes identity with the path; effects must not re-run because of that.
+  const routerNavigate = useNavigate()
+  const navigateRef = useRef(routerNavigate)
+  navigateRef.current = routerNavigate
+  const navigate = useCallback((to: string, options?: { replace?: boolean }) => navigateRef.current(to, options), [])
+  const route = useMemo(() => parseRoute(location.pathname), [location.pathname])
+  const view: View = route?.view ?? 'home'
+  const selection = useRef({ client: selectedClient, session: selectedSession })
+  selection.current = { client: selectedClient, session: selectedSession }
+  /** Opens a page for the current client (and session); `replace` keeps history clean. */
+  const setView = useCallback(
+    (next: View, options: { client?: string; session?: string; replace?: boolean } = {}) => {
+      const client = options.client ?? selection.current.client
+      const session = next === 'session' ? (options.session ?? selection.current.session) : ''
+      const path = routePath(next, client, session)
+      if (path !== window.location.pathname) navigate(path, { replace: options.replace })
+    },
+    [navigate],
+  )
   const [rawEventsClient, setRawEventsClient] = useState('')
   const [navOpen, setNavOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -305,23 +326,70 @@ export function ManagerView(props: ManagerViewProps) {
   )
   const apiSpec = useCallback<ApiConsoleProps['spec']>(() => clientRpc!('api.spec'), [clientRpc])
 
+  // A device link (?user_code=...) opens Devices, once.
   useEffect(() => {
-    if (approvalCode) setView('devices')
-  }, [approvalCode])
+    if (approvalCode) navigate(`/devices${window.location.search}`, { replace: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Unknown paths go home.
+  useEffect(() => {
+    if (!route) navigate('/', { replace: true })
+  }, [route, navigate])
+
+  // The address picks the client and session (links, reload, back and forward).
+  useEffect(() => {
+    if (!route) return
+    if (route.clientId && route.clientId !== selection.current.client) {
+      onSelectClient(route.clientId)
+      selection.current.client = route.clientId
+    }
+    if (route.view === 'session' && route.sessionId && route.sessionId !== selection.current.session) {
+      setComposeKey((key) => key + 1)
+      onSelectSession(route.sessionId)
+    }
+    if (route.view === 'session' && route.draft) {
+      if (selection.current.session) onSelectSession('')
+      setDraftDir((dir) => dir ?? defaultDraftDir())
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [route])
+
+  // Pages of a client show it in the address (/ becomes /c/<client> once one is picked).
+  useEffect(() => {
+    if (!route || !selectedClient || route.clientId === selectedClient) return
+    if (route.clientId) return // the address wins; the effect above switches the client
+    if (['devices', 'settings', 'sandboxes', 'connect'].includes(route.view)) return
+    setView(route.view, { replace: true })
+  }, [route, selectedClient, setView])
+
+  // A session page whose session was opened from inside the app (a new session, a
+  // subagent) gets its id in the address.
+  // Only a change of selection counts: on Back/Forward the address changes first.
+  const lastSession = useRef(selectedSession)
+  useEffect(() => {
+    const changed = lastSession.current !== selectedSession
+    lastSession.current = selectedSession
+    if (!changed || view !== 'session' || !selectedSession || route?.sessionId === selectedSession) return
+    setView('session', { session: selectedSession, replace: !!route?.draft })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedSession])
 
   // GUI plugins follow the route (page, project, session).
-  const navigateRef = useRef(onNavigate)
-  navigateRef.current = onNavigate
+  const pluginNavigateRef = useRef(onNavigate)
+  pluginNavigateRef.current = onNavigate
   useEffect(() => {
-    navigateRef.current?.(view, projectId)
+    pluginNavigateRef.current?.(view, projectId)
   }, [view, projectId])
 
   // Always keep one client selected so the left column and home page have something to show.
   useEffect(() => {
     if (clients.length > 0 && !clients.some((c) => c.id === selectedClient)) {
       onSelectClient(clients[0].id)
+      // A link to a client that no longer exists opens the first one instead.
+      if (route?.clientId) setView(route.view === 'session' ? 'home' : route.view, { client: clients[0].id, replace: true })
     }
-  }, [clients, selectedClient, onSelectClient])
+  }, [clients, selectedClient, onSelectClient, route, setView])
 
   useEffect(() => {
     setProjectId('')
@@ -346,7 +414,7 @@ export function ManagerView(props: ManagerViewProps) {
         },
       ]
     })
-    setView('session')
+    setView('session', { session: id })
   }
 
   const openSession = (id: string) => {
@@ -396,7 +464,7 @@ export function ManagerView(props: ManagerViewProps) {
     setComposeKey((key) => key + 1)
     setDraftDir(directory ?? defaultDraftDir())
     onSelectSession('')
-    setView('session')
+    setView('session', { session: '' })
     setNavOpen(false)
   }
   const createSession = (_title: string) => startDraft()
@@ -417,7 +485,7 @@ export function ManagerView(props: ManagerViewProps) {
     if (tab.clientId !== selectedClient) onSelectClient(tab.clientId)
     if (tab.id !== selectedSession) setComposeKey((key) => key + 1)
     onSelectSession(tab.id)
-    setView('session')
+    setView('session', { client: tab.clientId, session: tab.id })
   }
 
   const currentSession = useRef({ clientId: selectedClient, sessionId: selectedSession, view })
@@ -606,7 +674,7 @@ export function ManagerView(props: ManagerViewProps) {
         <div className="osb-topbar-right">
           <LiveIndicator connection={props.liveConnection} capable={props.liveCapable} />
           <PluginSlot name="titlebar.end" className="osb-pl-titlebar" />
-          {busy ? <span className="osb-busy">Working…</span> : null}
+          {busy ? <span className="osb-busy">Workingâ€¦</span> : null}
           <span className="osb-email osb-desk" title={email}>
             {email}
           </span>
@@ -665,7 +733,9 @@ export function ManagerView(props: ManagerViewProps) {
           onPickClient={(id) => {
             onSelectClient(id)
             setProjectId('')
-            go('home')
+            setRawEventsClient('')
+            setView('home', { client: id })
+            setNavOpen(false)
           }}
           onNewSession={() => startDraft()}
           onNavigate={go}
@@ -970,6 +1040,38 @@ export function AddProjectForm({
   )
 }
 
+/** A sidebar page link: a real link (new tab, copy address) that opens in place on a plain click. */
+function NavItem({
+  view,
+  current,
+  clientId,
+  onNavigate,
+  className = '',
+  children,
+}: {
+  view: View
+  current: View
+  clientId: string
+  onNavigate: (view: View) => void
+  className?: string
+  children: React.ReactNode
+}) {
+  return (
+    <Link
+      to={routePath(view, clientId)}
+      className={'osb-side-item ' + className + (current === view ? ' is-active' : '')}
+      aria-current={current === view ? 'page' : undefined}
+      onClick={(event) => {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+        event.preventDefault()
+        onNavigate(view)
+      }}
+    >
+      {children}
+    </Link>
+  )
+}
+
 function Sidebar({
   open,
   view,
@@ -1102,14 +1204,10 @@ function Sidebar({
             <LuSquarePen {...ICON_SMALL} />
           </button>
         </div>
-        <button
-          type="button"
-          className={'osb-side-item osb-side-all' + (view === 'home' ? ' is-active' : '')}
-          onClick={() => onNavigate('home')}
-        >
+        <NavItem view="home" current={view} clientId={selectedClient} onNavigate={onNavigate} className="osb-side-all">
           <LuMessageSquare {...ICON_SMALL} />
           <span className="osb-ellipsis">All sessions</span>
-        </button>
+        </NavItem>
         {tabs.length ? (
           <ul className="osb-recent">
             {tabs.map((tab) => {
@@ -1138,63 +1236,35 @@ function Sidebar({
 
         <div className="osb-side-divider" />
 
-        <button
-          type="button"
-          className={'osb-side-item' + (view === 'devices' ? ' is-active' : '')}
-          onClick={() => onNavigate('devices')}
-        >
+        <NavItem view="devices" current={view} clientId={selectedClient} onNavigate={onNavigate}>
           <LuMonitorSmartphone {...ICON} />
           <span className="osb-ellipsis">Devices</span>
           {deviceCount ? <Count value={deviceCount} tone="alert" /> : null}
-        </button>
-        <button
-          type="button"
-          className={'osb-side-item' + (view === 'settings' ? ' is-active' : '')}
-          onClick={() => onNavigate('settings')}
-        >
+        </NavItem>
+        <NavItem view="settings" current={view} clientId={selectedClient} onNavigate={onNavigate}>
           <LuSettings {...ICON} />
           <span className="osb-ellipsis">Settings sync</span>
-        </button>
-        <button
-          type="button"
-          className={'osb-side-item' + (view === 'sandboxes' ? ' is-active' : '')}
-          onClick={() => onNavigate('sandboxes')}
-        >
+        </NavItem>
+        <NavItem view="sandboxes" current={view} clientId={selectedClient} onNavigate={onNavigate}>
           <LuBox {...ICON} />
           <span className="osb-ellipsis">Sandboxes</span>
-        </button>
-        <button
-          type="button"
-          className={'osb-side-item' + (view === 'plugins' ? ' is-active' : '')}
-          onClick={() => onNavigate('plugins')}
-        >
+        </NavItem>
+        <NavItem view="plugins" current={view} clientId={selectedClient} onNavigate={onNavigate}>
           <LuPuzzle {...ICON} />
           <span className="osb-ellipsis">Plugins</span>
-        </button>
-        <button
-          type="button"
-          className={'osb-side-item' + (view === 'workspace' ? ' is-active' : '')}
-          onClick={() => onNavigate('workspace')}
-        >
+        </NavItem>
+        <NavItem view="workspace" current={view} clientId={selectedClient} onNavigate={onNavigate}>
           <LuWrench {...ICON} />
           <span className="osb-ellipsis">Workspace</span>
-        </button>
-        <button
-          type="button"
-          className={'osb-side-item' + (view === 'api' ? ' is-active' : '')}
-          onClick={() => onNavigate('api')}
-        >
+        </NavItem>
+        <NavItem view="api" current={view} clientId={selectedClient} onNavigate={onNavigate}>
           <LuBraces {...ICON} />
           <span className="osb-ellipsis">OpenCode API</span>
-        </button>
-        <button
-          type="button"
-          className={'osb-side-item' + (view === 'connect' ? ' is-active' : '')}
-          onClick={() => onNavigate('connect')}
-        >
+        </NavItem>
+        <NavItem view="connect" current={view} clientId={selectedClient} onNavigate={onNavigate}>
           <LuPlug {...ICON} />
           <span className="osb-ellipsis">Connect a client</span>
-        </button>
+        </NavItem>
 
         <PluginSlot name="sidebar.section" />
       </div>

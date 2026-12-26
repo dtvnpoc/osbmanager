@@ -60,9 +60,22 @@ async fn main() -> Result<(), BoxError> {
         async move { prepare_docker(&state).await }
     });
 
-    let spa = ServeDir::new(&ui_dir).not_found_service(ServeFile::new(ui_dir.join("index.html")));
-    let app = routes::router()
-        .route("/health", get(|| async { "ok" }))
+    // The UI's page addresses (ui/src/routes.ts) get index.html with 200. Any other
+    // unknown path still gets index.html, but as a 404, so the UI can send it home
+    // while API clients and missing assets see the error.
+    let index = ServeFile::new(ui_dir.join("index.html"));
+    let spa = ServeDir::new(&ui_dir).not_found_service(index.clone());
+    let mut app = routes::router().route("/health", get(|| async { "ok" }));
+    for page in [
+        "/devices",
+        "/settings",
+        "/sandboxes",
+        "/connect",
+        "/c/{*page}",
+    ] {
+        app = app.route_service(page, index.clone());
+    }
+    let app = app
         .fallback_service(spa)
         .with_state(state)
         // VS Code's assets set their own caching (code.rs); everything else is not cached.

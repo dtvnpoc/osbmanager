@@ -1198,6 +1198,7 @@ button {
 }
 
 .osb-dock {
+  position: relative;
   display: flex;
   flex: none;
   flex-direction: column;
@@ -1206,6 +1207,31 @@ button {
   max-width: 752px;
   margin: 0 auto;
   padding: 8px 16px 12px;
+}
+
+/* Jump back to the latest message: floats just above the composer, centred. */
+.osb-to-end {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 50%;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #1d1d1d;
+  color: var(--text);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  transform: translateX(-50%);
+  cursor: pointer;
+}
+
+.osb-to-end:hover {
+  background: #262626;
 }
 
 .osb-perms {
@@ -2067,7 +2093,77 @@ button {
 }
 
 .osb-chip-model {
-  max-width: 200px;
+  max-width: 320px;
+}
+
+.osb-chip-provider {
+  flex: 0 3 auto;
+  min-width: 0;
+  color: var(--faint);
+}
+
+.osb-chip-provider::after {
+  content: ' /';
+}
+
+.osb-model-variant {
+  flex: none;
+  color: var(--faint);
+  font-weight: 500;
+}
+
+@media (max-width: 600px) {
+  .osb-chip-model {
+    max-width: 210px;
+  }
+  .osb-chip-provider {
+    display: none;
+  }
+}
+
+/* Model picker: name + variant, provider faint; the variant bar sits under the list. */
+.osb-model-picker {
+  width: min(460px, 100%);
+}
+
+.osb-model-opt {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.osb-variant-bar {
+  display: flex;
+  flex: none;
+  gap: 4px;
+  padding: 6px;
+  border-top: 1px solid var(--line);
+  overflow-x: auto;
+}
+
+.osb-variant {
+  flex: 1 0 auto;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.osb-variant:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.osb-variant.is-on {
+  background: var(--pill);
+  color: var(--text);
+  font-weight: 600;
 }
 
 .osb-chip-client {

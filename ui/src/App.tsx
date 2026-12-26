@@ -18,6 +18,7 @@ import type { PluginBundle } from './plugins/host'
 import { PluginHost, type PluginApi, type PluginListEntry } from './plugins/PluginHost'
 import type { HostState, RpcReply } from './plugins/protocol'
 import { parseRoute } from './routes'
+import { transferSession } from './sessionTransfer'
 import {
   type AddProjectResult,
   LoginView,
@@ -868,6 +869,32 @@ export default function App() {
     }
   }
 
+  /** An action on any session by id (context menu); drops it from the list when it is gone. */
+  async function sessionOp(
+    clientId: string,
+    sessionID: string,
+    done: string,
+    fn: () => Promise<unknown>,
+  ): Promise<boolean> {
+    const requestToken = tokenRef.current
+    setError('')
+    try {
+      await fn()
+      if (tokenRef.current !== requestToken) return true
+      if (clientRef.current === clientId) {
+        loadedPages.current = loadedPages.current.filter((session) => session.id !== sessionID)
+        setSessions((current) => current.filter((session) => session.id !== sessionID))
+        if (sessionRef.current === sessionID) selectSession('')
+        refreshSessionLists((n) => n + 1)
+      }
+      setNotice(done)
+      return true
+    } catch (caught) {
+      handleError(caught, requestToken)
+      return false
+    }
+  }
+
   /** Refreshes the open session right after an action instead of waiting for the next poll. */
   async function refreshSession() {
     await loadDetail({ messages: true, info: true, forms: true })
@@ -1432,6 +1459,51 @@ export default function App() {
             refreshSessionLists((n) => n + 1)
           }
         }}
+        onSessionDelete={(clientId, sessionID) =>
+          sessionOp(clientId, sessionID, 'Session deleted', () =>
+            rpc(clientId, 'sessions.delete', { sessionID }),
+          )
+        }
+        onSessionArchive={(clientId, sessionID) =>
+          sessionOp(clientId, sessionID, 'Session archived', async () => {
+            const result = await rpc<{ status: number }>(clientId, 'api.request', {
+              method: 'PATCH', path: `/api/session/${encodeURIComponent(sessionID)}`, body: { archived: true },
+            })
+            if (result.status !== 204) throw new Error(`Could not archive session (HTTP ${result.status}).`)
+          })
+        }
+        onSessionMove={async (clientId, sessionID, directory) => {
+          const requestToken = tokenRef.current
+          setError('')
+          try {
+            await rpc(clientId, 'sessions.move', { sessionID, directory })
+            if (tokenRef.current !== requestToken) return true
+            setNotice('Session moved')
+            if (clientRef.current === clientId) {
+              if (sessionRef.current === sessionID) void refreshSession()
+              refreshSessionLists((n) => n + 1)
+            }
+            return true
+          } catch (caught) {
+            handleError(caught, requestToken)
+            return false
+          }
+        }}
+        onSessionTransfer={async (from, sessionID, to, directory) => {
+          const requestToken = tokenRef.current
+          const id = await transferSession(rpc, from, sessionID, to, directory)
+          if (tokenRef.current === requestToken) {
+            setNotice('Session moved')
+            if (clientRef.current === from) {
+              loadedPages.current = loadedPages.current.filter((session) => session.id !== sessionID)
+              setSessions((current) => current.filter((session) => session.id !== sessionID))
+              if (sessionRef.current === sessionID) selectSession('')
+            }
+            refreshSessionLists((n) => n + 1)
+          }
+          return id
+        }}
+        onClientProjects={(clientId) => rpc<Project[]>(clientId, 'projects.list')}
         onSessionRestored={() => {
           setNotice('Session restored')
           refreshSessionLists((n) => n + 1)

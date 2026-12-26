@@ -191,6 +191,7 @@ export function HomePage({
   projectId,
   onClearProject,
   onOpenSession,
+  bindSession,
   onNewSession,
   onOpenArchives,
   onOpenImport,
@@ -206,6 +207,8 @@ export function HomePage({
   projectId: string
   onClearProject: () => void
   onOpenSession: (id: string) => void
+  /** Right-click / hold menu props for a session row. */
+  bindSession?: (session: { id: string; clientId: string; title: string; directory?: string }) => Record<string, unknown>
   onNewSession: (title: string) => void
   onOpenArchives?: () => void
   onOpenImport?: () => void
@@ -396,7 +399,13 @@ export function HomePage({
                         <li key={session.id}>
                           <button
                             type="button"
-                            className="osb-row"
+                            {...bindSession?.({
+                              id: session.id,
+                              clientId: selectedClient,
+                              title: session.title,
+                              directory: session.directory,
+                            })}
+                            className="osb-row osb-hold"
                             title={
                               session.directory
                                 ? `${session.title}\n${session.directory}`

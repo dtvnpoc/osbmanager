@@ -28,7 +28,13 @@ import {
   LuX,
   LuListOrdered,
   LuCodeXml,
+  LuArrowDown,
+  LuCopy,
+  LuSendHorizontal,
+  LuFolderInput,
+  LuArrowRightLeft,
 } from 'react-icons/lu'
+import { useContextMenu, type MenuItem } from './ContextMenu'
 import { addFiles, mentionOffsets, releasePreviews, type Pending } from './attachments'
 import { buildCommands, parseSlash, type SlashCommand } from './commands'
 import { Composer } from './Composer'
@@ -45,6 +51,9 @@ import {
   projectLabel,
   shortId,
   atLeast,
+  recentModelList,
+  rememberModelFor,
+  variantLabel,
 } from './format'
 import { usePlugins } from './plugins/PluginHost'
 import { PluginSlot } from './plugins/PluginViews'
@@ -293,6 +302,9 @@ export function SessionPage(
     onGlobalCommand: (name: string, arg: string) => void
     onDeleted: () => void
     onArchived: (clientID: string, sessionID: string) => void
+    /** Opens the shared move dialogs (another project / another client) for this session. */
+    onMoveDialog?: (kind: 'project' | 'client') => void
+    canMoveToClient?: boolean
     /** Opens a session (by id) as the current tab. Used after a fork. */
     onOpenSession?: (id: string) => void
     /** Set while composing a new session that does not exist yet. */
@@ -350,6 +362,61 @@ export function SessionPage(
     await fn()
     const next = await props.onInboxList?.()
     if (next) setInboxItems(next)
+  }
+  const contextMenu = useContextMenu()
+  /** Right-click / hold menu for a steering or queued message. */
+  const inboxMenu = (item: InboxItem): MenuItem[] => {
+    const steering = item.delivery === 'steer'
+    const canChange = !!props.onInboxUpdate && !!props.onInboxCancel
+    return [
+      steering
+        ? {
+            id: 'queue',
+            label: 'Move to queue',
+            icon: <LuListOrdered {...ICON_SMALL} />,
+            disabled: !canChange,
+            onSelect: () => void inboxAction(() => props.onInboxUpdate!(item.id, 'queue')),
+          }
+        : {
+            id: 'steer',
+            label: 'Steer now',
+            icon: <LuSendHorizontal {...ICON_SMALL} />,
+            disabled: !canChange,
+            onSelect: () => void inboxAction(() => props.onInboxUpdate!(item.id, 'steer')),
+          },
+      {
+        id: 'edit',
+        label: 'Edit',
+        icon: <LuPencil {...ICON_SMALL} />,
+        disabled: !canChange,
+        // Back into the composer: removed from the inbox, sent again when edited.
+        onSelect: () =>
+          void inboxAction(async () => {
+            const ok = await props.onInboxCancel!(item.id)
+            if (ok) {
+              setText((current) => (current.trim() ? `${current}\n${item.text ?? ''}` : (item.text ?? '')))
+              areaRef.current?.focus()
+            }
+            return ok
+          }),
+      },
+      {
+        id: 'copy',
+        label: 'Copy text',
+        icon: <LuCopy {...ICON_SMALL} />,
+        disabled: !item.text,
+        onSelect: () => void navigator.clipboard?.writeText(item.text ?? '').catch(() => {}),
+      },
+      { id: 'sep', separator: true },
+      {
+        id: 'delete',
+        label: 'Delete',
+        icon: <LuTrash2 {...ICON_SMALL} />,
+        danger: true,
+        disabled: !canChange,
+        onSelect: () => void inboxAction(() => props.onInboxCancel!(item.id)),
+      },
+    ]
   }
   const [mcpServers, setMcpServers] = useState<any[]>([])
   const [mcpOpen, setMcpOpen] = useState(false)
@@ -432,6 +499,8 @@ export function SessionPage(
     if (popup === 'model') refreshCatalogRef.current?.(10_000)
   }, [popup])
   const [variantFor, setVariantFor] = useState<CatalogModel | null>(null)
+  /** The transcript is scrolled well above its end (shows the jump-to-end button). */
+  const [awayFromEnd, setAwayFromEnd] = useState(false)
   const [cards, setCards] = useState<CardState[]>([])
   const [assetRevision, setAssetRevision] = useState(0)
   const assetsOpen = !offline && cards.some((card) => card.kind === 'assets' &&
@@ -590,7 +659,10 @@ export function SessionPage(
   const agentId = info?.agent ?? agents[0]?.id ?? ''
   const agentName = agents.find((agent) => agent.id === agentId)?.name ?? agentId
 
-  const modelRef: ModelWithVariant | null = info?.model ?? catalog?.defaultModel ?? null
+  const rawModel: ModelWithVariant | null = info?.model ?? catalog?.defaultModel ?? null
+  // OpenCode reports the default variant as "default": treat it as no variant.
+  const modelRef: ModelWithVariant | null =
+    rawModel && rawModel.variant === 'default' ? { providerID: rawModel.providerID, id: rawModel.id } : rawModel
   const modelEntry = findModel(catalog, modelRef)
   const modelLabel = modelEntry ? displayModelName(modelEntry.name) : (modelRef?.id ?? '')
   const modelFree = modelRef ? isFreeModel({ id: modelRef.id, name: modelEntry?.name }) : false
@@ -930,24 +1002,63 @@ export function SessionPage(
     },
   }))
 
-  // One section per provider, in the order providers first appear, so a provider's
-  // models are never split across several headers.
-  const modelItems: PickItem[] = groupByProvider(catalog?.models ?? []).map((model) => ({
-    id: `${model.providerID}/${model.id}`,
+  const rememberModel = (ref: ModelWithVariant) => rememberModelFor(selectedClient, ref)
+  // Picking a model keeps the chosen variant when the new model has it, like Desktop.
+  const chooseModel = (model: CatalogModel, variant?: string) => {
+    const keep = variant ?? (modelRef?.variant && model.variants.includes(modelRef.variant) ? modelRef.variant : undefined)
+    closePopup()
+    rememberModel({ providerID: model.providerID, id: model.id, variant: keep })
+    void onModel(model.providerID, model.id, keep)
+  }
+  const modelRow = (model: CatalogModel, group: string, variant?: string): PickItem => ({
+    id: `${group}:${model.providerID}/${model.id}`,
     label: `${model.name} ${model.providerID} ${model.id}`,
-    title: displayModelName(model.name),
-    group: model.providerID,
+    title: (
+      <span className="osb-model-opt">
+        <span className="osb-ellipsis">{displayModelName(model.name)}</span>
+        {variant ? <span className="osb-model-variant">{variantLabel(variant)}</span> : null}
+      </span>
+    ),
+    description: model.providerID,
+    group,
     active: modelRef?.providerID === model.providerID && modelRef.id === model.id,
     right: isFreeModel(model) ? <span className="osb-chip-free">Free</span> : undefined,
-    onSelect: () => {
-      if (model.variants.length > 0) {
-        setVariantFor(model)
-        return
-      }
-      closePopup()
-      void onModel(model.providerID, model.id)
-    },
-  }))
+    onSelect: () => chooseModel(model, variant),
+  })
+  const recentModels = recentModelList(selectedClient)
+    .map((ref) => ({ ref, model: findModel(catalog, ref) }))
+    .filter((entry): entry is { ref: ModelWithVariant; model: CatalogModel } => !!entry.model)
+    .slice(0, 5)
+  // Recent first, then one section per provider in the order providers first appear,
+  // so a provider's models are never split across several headers.
+  const modelItems: PickItem[] = [
+    ...recentModels.map(({ ref, model }) =>
+      modelRow(model, 'Recent', ref.variant && model.variants.includes(ref.variant) ? ref.variant : undefined),
+    ),
+    ...groupByProvider(catalog?.models ?? []).map((model) => modelRow(model, model.providerID)),
+  ]
+  // The variant bar under the model list: the current model's variants, one click each.
+  const variantBar =
+    modelEntry && modelEntry.variants.length > 0 ? (
+      <div className="osb-variant-bar" role="radiogroup" aria-label={`${displayModelName(modelEntry.name)} variant`}>
+        {['', ...modelEntry.variants].map((variant) => {
+          const on = (modelRef?.variant ?? '') === variant
+          return (
+            <button
+              key={variant || 'default'}
+              type="button"
+              role="radio"
+              aria-checked={on}
+              className={'osb-variant' + (on ? ' is-on' : '')}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => chooseModel(modelEntry, variant || undefined)}
+            >
+              {variant ? variantLabel(variant) : 'Default'}
+            </button>
+          )
+        })}
+      </div>
+    ) : null
 
   const variantItems: PickItem[] = variantFor
     ? [
@@ -1152,6 +1263,15 @@ export function SessionPage(
         void work('Compacting the session…', onCompact, false)
       },
     },
+    ...(hasSession && client?.online && props.onMoveDialog ? [{
+      id: 'move-project', label: 'Move to project', title: 'Move to project…', icon: <LuFolderInput {...ICON_SMALL} />,
+      onSelect: () => { closePopup(); props.onMoveDialog!('project') },
+    }] : []),
+    ...(hasSession && props.canMoveToClient && props.onMoveDialog ? [{
+      id: 'move-client', label: 'Move to another client', title: 'Move to another client…',
+      icon: <LuArrowRightLeft {...ICON_SMALL} />,
+      onSelect: () => { closePopup(); props.onMoveDialog!('client') },
+    }] : []),
     ...(hasSession && client?.online && !running && !sending && atLeast(clientVersion, '0.2.104') && props.onArchive ? [{
       id: 'archive', label: 'Archive session', icon: <LuArchive {...ICON_SMALL} />,
       onSelect: () => {
@@ -1207,6 +1327,8 @@ export function SessionPage(
           items={modelItems}
           placeholder="Search models"
           empty="No models reported by this client"
+          className="osb-model-picker"
+          footer={variantBar}
           onClose={closePopup}
         />
       ) : null}
@@ -1475,7 +1597,11 @@ export function SessionPage(
         ref={listRef}
         onScroll={(event) => {
           const el = event.currentTarget
-          stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+          const fromEnd = el.scrollHeight - el.scrollTop - el.clientHeight
+          stickRef.current = fromEnd < 80
+          // Far enough up that the end is out of sight: offer the jump back.
+          const far = fromEnd > Math.max(240, el.clientHeight * 0.6)
+          setAwayFromEnd((current) => (current === far ? current : far))
         }}
       >
         <div className="osb-thread">
@@ -1502,6 +1628,11 @@ export function SessionPage(
                 message={message}
                 reverted={stagedIndex >= 0 && index >= stagedIndex}
                 attachments={attachmentSource}
+                menu={(() => {
+                  if (message.delivery !== 'steer' || !message.id.startsWith('inbox-')) return undefined
+                  const item = steered.find((entry) => 'inbox-' + entry.id === message.id)
+                  return item ? contextMenu.bind(() => inboxMenu(item), 'Steering message') : undefined
+                })()}
                 actions={
                   message.role === 'user' && !message.delivery && !message.id.startsWith('draft')
                     ? actionsFor(message.id)
@@ -1535,6 +1666,23 @@ export function SessionPage(
         </Suspense>
       ) : null}
       <div className={'osb-dock' + (drafting ? ' osb-draft-center' : '')}>
+        {contextMenu.menu}
+        {awayFromEnd && !drafting && hasSession ? (
+          <button
+            type="button"
+            className="osb-to-end"
+            aria-label="Scroll to the latest message"
+            title="Scroll to the latest message"
+            onClick={() => {
+              const el = listRef.current
+              stickRef.current = true
+              setAwayFromEnd(false)
+              el?.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+            }}
+          >
+            <LuArrowDown {...ICON} />
+          </button>
+        ) : null}
         {staged ? (
           <div className="osb-revert-bar" role="status">
             <LuUndo2 {...ICON_SMALL} />
@@ -1592,7 +1740,12 @@ export function SessionPage(
             </div>
             <ul className="osb-queue-list">
               {queued.map((item) => (
-                <li key={item.id} className="osb-queue-item">
+                <li
+                  key={item.id}
+                  className="osb-queue-item osb-hold"
+                  tabIndex={0}
+                  {...contextMenu.bind(() => inboxMenu(item), 'Queued message')}
+                >
                   <span className="osb-queue-text">{item.text || '(empty message)'}</span>
                   <button
                     type="button"
@@ -1745,6 +1898,8 @@ export function SessionPage(
           onPlus={() => setPopup(popup === 'plus' ? null : 'plus')}
           agentLabel={agentName}
           modelLabel={modelLabel}
+          modelVariant={modelRef?.variant ? variantLabel(modelRef.variant) : ''}
+          modelProvider={modelRef?.providerID ?? ''}
           modelFree={modelFree}
           clientName={client ? client.name || shortId(client.id) : ''}
           clientOnline={!!client?.online}

@@ -28,6 +28,10 @@ import {
 } from 'react-icons/lu'
 import type { Message, ToolCall } from './types'
 import { ICON, ICON_SMALL, Spinner } from './ui'
+import type { useContextMenu } from './ContextMenu'
+
+/** Props from `useContextMenu().bind(...)` for a row that opens a menu. */
+export type MenuBinding = ReturnType<ReturnType<typeof useContextMenu>['bind']>
 
 /* ---------- rich text ---------- */
 
@@ -557,11 +561,14 @@ function UserMessage({
   actions,
   reverted,
   attachments,
+  menu,
 }: {
   message: Message
   actions?: MessageAction[]
   reverted?: boolean
   attachments?: AttachmentSource
+  /** Right-click / long-press handlers (steering and queued messages). */
+  menu?: MenuBinding
 }) {
   const { text, files } = useMemo(() => splitUserText(message), [message.text, message.files])
   const [failed, setFailed] = useState<ReadonlySet<number>>(() => new Set())
@@ -579,7 +586,11 @@ function UserMessage({
   const showTools = !pseudo && !reverted && (!!text || !!actions?.length)
 
   return (
-    <div className={'osb-msg-user-wrap' + (reverted ? ' is-reverted' : '') + (showTools ? ' has-tools' : '')}>
+    <div
+      className={'osb-msg-user-wrap' + (reverted ? ' is-reverted' : '') + (showTools ? ' has-tools' : '') + (menu ? ' osb-hold' : '')}
+      {...(menu ?? {})}
+      tabIndex={menu ? 0 : undefined}
+    >
       {thumbs.length ? (
         <div className="osb-thumbs" aria-label="Attached images">
           {thumbs.map((file) => (
@@ -624,6 +635,7 @@ export function MessageView({
   actions,
   reverted,
   attachments,
+  menu,
 }: {
   message: Message
   actions?: MessageAction[]
@@ -631,6 +643,7 @@ export function MessageView({
   reverted?: boolean
   /** Loads image attachments of user messages for thumbnails; omit to show chips only. */
   attachments?: AttachmentSource
+  menu?: MenuBinding
 }) {
   const prefs = usePrefs()
   const { role } = message
@@ -646,7 +659,7 @@ export function MessageView({
   }
 
   if (role === 'user') {
-    return <UserMessage message={message} actions={actions} reverted={reverted} attachments={attachments} />
+    return <UserMessage message={message} actions={actions} reverted={reverted} attachments={attachments} menu={menu} />
   }
 
   // Automated notes (goal kickoffs, system notes): one muted line, like OpenCode's "ⓘ Goal: …".

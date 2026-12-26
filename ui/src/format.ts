@@ -98,6 +98,39 @@ export function findModel(catalog: Catalog | null, ref: ModelRef | null | undefi
   )
 }
 
+/** `high` → `High`, `xhigh` → `XHigh`, like OpenCode Desktop's variant names. */
+export function variantLabel(variant: string) {
+  if (/^x+high$/i.test(variant)) return variant.slice(0, -4).toUpperCase() + 'High'
+  return variant.charAt(0).toUpperCase() + variant.slice(1)
+}
+
+const RECENT_MODELS = 'osb.recentModels'
+
+/** Models picked last on a client, newest first (this browser only). */
+export function recentModelList(clientId: string): ModelRef[] {
+  try {
+    const all = JSON.parse(localStorage.getItem(RECENT_MODELS) || '{}') as Record<string, ModelRef[]>
+    const list = all[clientId]
+    return Array.isArray(list)
+      ? list.filter((m) => m && typeof m.providerID === 'string' && typeof m.id === 'string')
+      : []
+  } catch {
+    return []
+  }
+}
+
+export function rememberModelFor(clientId: string, ref: ModelRef) {
+  if (!clientId) return
+  try {
+    const all = JSON.parse(localStorage.getItem(RECENT_MODELS) || '{}') as Record<string, ModelRef[]>
+    const rest = recentModelList(clientId).filter((m) => m.providerID !== ref.providerID || m.id !== ref.id)
+    all[clientId] = [{ providerID: ref.providerID, id: ref.id, ...(ref.variant ? { variant: ref.variant } : {}) }, ...rest].slice(0, 8)
+    localStorage.setItem(RECENT_MODELS, JSON.stringify(all))
+  } catch {
+    // Storage full or blocked: recents are a convenience.
+  }
+}
+
 export function isTouchDevice() {
   return typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches
 }

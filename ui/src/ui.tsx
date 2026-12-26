@@ -379,6 +379,7 @@ export function Picker({
   placeholder = 'Search…',
   empty,
   className,
+  footer,
   onClose,
 }: {
   title: string
@@ -388,6 +389,8 @@ export function Picker({
   placeholder?: string
   empty?: string
   className?: string
+  /** Shown under the list (the model picker's variant bar). */
+  footer?: ReactNode
   onClose: () => void
 }) {
   const [query, setQuery] = useState('')
@@ -452,6 +455,7 @@ export function Picker({
           onPick={pick}
           empty={empty}
         />
+        {footer}
       </div>
     </Popup>
   )

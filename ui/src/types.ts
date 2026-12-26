@@ -350,6 +350,18 @@ export type ManagerViewProps = {
   onBackground?: () => Promise<boolean>
   onSessionRestored?: () => void
   onImportSession?: (body: Record<string, unknown>) => Promise<void>
+  /* ----- any session, by id (right-click / hold menu); each resolves to true on success ----- */
+  onSessionDelete?: (clientId: string, sessionID: string) => Promise<boolean>
+  onSessionArchive?: (clientId: string, sessionID: string) => Promise<boolean>
+  /** Same client, another project folder (`sessions.move`). */
+  onSessionMove?: (clientId: string, sessionID: string, directory: string) => Promise<boolean>
+  /**
+   * Another client: export (with child sessions), import there, then delete the original.
+   * Resolves to the new session's id on the target. Rejects with a readable message.
+   */
+  onSessionTransfer?: (from: string, sessionID: string, to: string, directory: string) => Promise<string>
+  /** A client's projects, for picking where a moved session goes. */
+  onClientProjects?: (clientId: string) => Promise<Project[]>
   onFormReply: (formID: string, answer: FormAnswer) => Promise<boolean>
   onFormCancel: (formID: string) => Promise<boolean>
   onReload: () => Promise<boolean>

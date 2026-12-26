@@ -1,0 +1,126 @@
+/* Right-click / long-press menu (ContextMenu.tsx). */
+
+.osb-cmenu {
+  position: fixed;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  min-width: 190px;
+  max-width: min(300px, calc(100vw - 12px));
+  max-height: calc(100dvh - 12px);
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid #333;
+  border-radius: 10px;
+  background: #1b1b1b;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.osb-cmenu-title {
+  padding: 6px 10px 4px;
+  color: var(--faint);
+  font-size: 11.5px;
+}
+
+.osb-cmenu-sep {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--line);
+}
+
+.osb-cmenu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+}
+
+.osb-cmenu-item:hover,
+.osb-cmenu-item:focus-visible,
+.osb-cmenu-item:focus {
+  background: #2a2a2a;
+}
+
+.osb-cmenu-item:disabled {
+  color: var(--faint);
+  cursor: default;
+}
+
+.osb-cmenu-item.is-danger {
+  color: #f87171;
+}
+
+.osb-cmenu-icon {
+  display: inline-flex;
+  flex: none;
+  width: 16px;
+  justify-content: center;
+  color: var(--muted);
+}
+
+.osb-cmenu-item.is-danger .osb-cmenu-icon {
+  color: inherit;
+}
+
+.osb-cmenu-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.osb-cmenu-hint {
+  flex: 0 1 auto;
+  max-width: 45%;
+  color: var(--faint);
+  font-size: 12px;
+}
+
+/* Session menu dialogs (SessionMenu.tsx): delete confirm, progress, errors. */
+.osb-smenu-dialog {
+  width: min(440px, calc(100vw - 24px));
+}
+
+.osb-smenu-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 10px 12px 12px;
+  font-size: 13px;
+}
+
+.osb-smenu-body p {
+  margin: 0;
+}
+
+.osb-smenu-body .osb-item-actions {
+  justify-content: flex-end;
+}
+
+.osb-smenu-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Touch: bigger targets, and holding a row doesn't select its text or open the OS callout. */
+@media (pointer: coarse) {
+  .osb-cmenu-item {
+    min-height: 42px;
+  }
+  .osb-hold {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}

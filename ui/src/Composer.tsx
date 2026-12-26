@@ -41,6 +41,9 @@ export type ComposerProps = {
   onPlus: () => void
   agentLabel: string
   modelLabel: string
+  /** The chosen variant's label (`High`), empty for the default. */
+  modelVariant?: string
+  modelProvider?: string
   modelFree: boolean
   clientName: string
   clientOnline: boolean
@@ -79,6 +82,8 @@ export function Composer(props: ComposerProps) {
     onPlus,
     agentLabel,
     modelLabel,
+    modelVariant = '',
+    modelProvider = '',
     modelFree,
     clientName,
     clientOnline,
@@ -503,11 +508,13 @@ export function Composer(props: ComposerProps) {
               <button
                 type="button"
                 className="osb-chip osb-chip-btn osb-chip-model"
-                title="Model"
+                title={`Model: ${modelProvider ? `${modelProvider} / ` : ''}${modelLabel}${modelVariant ? ` (${modelVariant})` : ''}`}
                 disabled={disabled}
                 onClick={onModelChip}
               >
+                {modelProvider ? <span className="osb-chip-provider osb-ellipsis">{modelProvider}</span> : null}
                 <span className="osb-ellipsis">{modelLabel}</span>
+                {modelVariant ? <span className="osb-model-variant">{modelVariant}</span> : null}
                 {modelFree ? <span className="osb-chip-free">Free</span> : null}
                 <LuChevronDown {...ICON_SMALL} />
               </button>

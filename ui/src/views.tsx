@@ -32,6 +32,7 @@ import { ImportSession } from './ImportSession'
 import { ApiConsolePage, type ApiConsoleProps } from './ApiConsole'
 import { WorkspaceTools } from './WorkspaceTools'
 import { ClientLiveSummary, LiveIndicator, SessionBadge } from './LiveBadges'
+import { useSessionMenu, type MenuSession } from './SessionMenu'
 import type {
   AddProjectResult,
   Client,
@@ -504,6 +505,34 @@ export function ManagerView(props: ManagerViewProps) {
     if (clientId === selectedClient && id === selectedSession && view === 'session') setView('home')
   }
 
+  const sessionMenu = useSessionMenu({
+    clients,
+    projects,
+    selectedClient,
+    onSessionDelete: props.onSessionDelete,
+    onSessionArchive: props.onSessionArchive,
+    onSessionMove: props.onSessionMove,
+    onSessionTransfer: props.onSessionTransfer,
+    onClientProjects: props.onClientProjects,
+    onOpen: (session) => {
+      openTab({ id: session.id, clientId: session.clientId, title: session.title, where: '' })
+      setNavOpen(false)
+    },
+    onGone: (session) => closeArchivedTab(session.clientId, session.id),
+    onMoved: (session, to, id) => {
+      // Keep the moved session's tab, now on its new client.
+      setTabs((current) =>
+        current.map((tab) =>
+          tab.clientId === session.clientId && tab.id === session.id ? { ...tab, clientId: to, id } : tab,
+        ),
+      )
+      const current = currentSession.current
+      if (current.clientId === session.clientId && current.sessionId === session.id && current.view === 'session') {
+        openTab({ id, clientId: to, title: session.title, where: '' })
+      }
+    },
+  })
+
   const focusSearch = () => {
     setView('home')
     setNavOpen(false)
@@ -725,6 +754,7 @@ export function ManagerView(props: ManagerViewProps) {
             setNavOpen(false)
           }}
           onCloseTab={(tab) => closeTab(tab.clientId, tab.id)}
+          bindSession={sessionMenu.bind}
           deviceCount={devices.length}
           email={email}
           busy={busy}
@@ -740,6 +770,7 @@ export function ManagerView(props: ManagerViewProps) {
           onNewSession={() => startDraft()}
           onNavigate={go}
         />
+        {sessionMenu.element}
         {navOpen ? (
           <button
             type="button"
@@ -770,6 +801,7 @@ export function ManagerView(props: ManagerViewProps) {
               projectId={projectId}
               onClearProject={() => setProjectId('')}
               onOpenSession={openSession}
+              bindSession={sessionMenu.bind}
               onNewSession={createSession}
               onOpenArchives={canBrowseArchives ? () => go('archives') : undefined}
               onOpenImport={canImport ? () => go('import') : undefined}
@@ -808,6 +840,15 @@ export function ManagerView(props: ManagerViewProps) {
               onIntentHandled={() => setIntent(null)}
               onGlobalCommand={runGlobal}
               onOpenSession={openSession}
+              onMoveDialog={(kind) =>
+                sessionMenu.start(kind, {
+                  id: selectedSession,
+                  clientId: selectedClient,
+                  title: activeSession?.title || props.sessionInfo?.title || selectedTab?.title || '',
+                  directory: activeSession?.directory ?? props.sessionInfo?.directory,
+                })
+              }
+              canMoveToClient={sessionMenu.canMoveToClient(selectedClient)}
               onCreateAndPrompt={createAndPrompt}
               draft={
                 drafting
@@ -1092,6 +1133,7 @@ function Sidebar({
   onPickClient,
   onNewSession,
   onNavigate,
+  bindSession,
 }: {
   open: boolean
   view: View
@@ -1112,6 +1154,8 @@ function Sidebar({
   onPickClient: (id: string) => void
   onNewSession: () => void
   onNavigate: (view: View) => void
+  /** Right-click / hold menu props for a session row. */
+  bindSession: (session: MenuSession) => Record<string, unknown>
 }) {
   const client = clients.find((c) => c.id === selectedClient)
   const clientName = (id: string) => {
@@ -1128,11 +1172,13 @@ function Sidebar({
     onOpen: () => void,
     onClose?: () => void,
     directory?: string,
+    menu?: Record<string, unknown>,
   ) => (
     <li key={key} className={'osb-recent-item' + (onClose ? ' is-pinned' : '')}>
       <button
         type="button"
-        className={'osb-recent-row' + (current ? ' is-current' : '')}
+        {...menu}
+        className={'osb-recent-row osb-hold' + (current ? ' is-current' : '')}
         title={directory ? `${item.title}\n${directory}` : item.title}
         aria-current={current ? 'page' : undefined}
         onClick={onOpen}
@@ -1229,6 +1275,12 @@ function Sidebar({
                 () => onOpenTab(tab),
                 () => onCloseTab(tab),
                 live?.directory,
+                bindSession({
+                  id: tab.id,
+                  clientId: tab.clientId,
+                  title: live ? live.title : tab.title,
+                  directory: live?.directory,
+                }),
               )
             })}
           </ul>

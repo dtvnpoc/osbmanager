@@ -19,6 +19,7 @@ import { CONFIG_PATH, canonicalPath, strictObject, canonicalConfig } from './con
 import { syncErrorText } from '../format'
 import { Select } from '../Select'
 import { WebhooksSettings } from '../Webhooks'
+import { OpenCodeApps } from '../OpenCodeApps'
 import { AppearanceSettings } from '../Appearance'
 import './sync.css'
 
@@ -38,6 +39,7 @@ const tabs = [
   'Logins',
   'Files',
   'Webhooks',
+  'OpenCode apps',
   'Appearance',
 ] as const
 type Tab = (typeof tabs)[number]
@@ -169,6 +171,9 @@ export function SettingsPage({
             </Tabs.Content>
             <Tabs.Content value="Webhooks">
               <WebhooksSettings api={api} clients={clients} />
+            </Tabs.Content>
+            <Tabs.Content value="OpenCode apps">
+              <OpenCodeApps api={api} />
             </Tabs.Content>
             <Tabs.Content value="Appearance">
               <AppearanceSettings />

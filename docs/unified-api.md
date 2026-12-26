@@ -72,6 +72,33 @@ code. Status: design under review; nothing below is implemented yet.
   and message text are left alone. Requests get the inverse on the same
   keys, the directory header and query, and `path` of `fs/write`.
 
+## Rewriting rules (pass 1)
+
+Response direction (one computer's real values → virtual), applied to JSON
+bodies and to each `data:` frame of event streams:
+- Keys `directory`, `canonical`, `cwd`, `worktree`, `root`, `from`, `path`,
+  `file` holding an absolute path for that computer's platform, and every
+  string in `sandboxes`: real → virtual.
+- `uri` strings `file://…` whose decoded path is absolute: the path part
+  real → virtual, percent-encoded per segment again.
+- `projectID`, and `previous`/`adopted[]` next to a `projectID`: `<seg>~<id>`.
+- Objects with `id` and `canonical` (Project, `location.project`,
+  `project.updated` data): `id` → `<seg>~<id>`; when the object also has
+  `time` (a full Project), `name` → `<seg>-<name or basename(canonical)>`.
+- Strings elsewhere (titles, message text, tool output) are never touched.
+
+Request direction (virtual → real) uses the same keys on JSON bodies, plus the
+`location[directory]`, `directory`, `projectID` and `path` query parameters,
+the `x-opencode-directory` header, and `{projectID}` path segments. A project
+`name` in `PATCH /api/project/{id}` loses its `<seg>-` prefix. Every virtual
+path in one request must name the target computer; otherwise 400
+`InvalidRequestError` ("Path is on another computer"). `auth_token` is
+removed from the forwarded query.
+
+Uploads: `/api/info` reports `paths.tmp` as `/.osb-tmp`. A `path` under
+`/.osb-tmp/` in `POST /api/experimental/fs/write` becomes the target
+computer's own temp folder, read from its `/api/info` and cached.
+
 ## Routing
 
 A request goes to one client, chosen in order by:
@@ -89,6 +116,33 @@ Merged (fan-out) routes: `GET /api/session` without a directory or
 `fs/list` of virtual folders. The merged session list sorts by
 `time.updated desc, id desc` and returns an opaque cursor holding, per
 client, its upstream cursor and how many of that page were already used.
+
+Details:
+- Computers taking part: clients that are online and whose plugin supports
+  the tunnel. Others are left out of merged answers silently and answer 503
+  `ServiceUnavailableError` ("<seg> is offline") when addressed directly.
+- Primary computer: the first such computer by segment name.
+- Merged session list: every computer gets the same query (without
+  `cursor`) and the request's `limit` (default 100). The cursor is
+  base64url JSON `{"v":1,"c":{<client id>:{"cursor":<upstream cursor or
+  null>,"skip":<items of that page already returned>,"done":<bool>}}}`;
+  `cursor.next` is null once every computer is done, `cursor.previous` is
+  always null. `order=asc` sorts the other way.
+- `/api/session/active`: union of every computer's `data`.
+- `/api/project`: concatenation, rewritten.
+- `/api/event`: our own first frame
+  `{"id":"evt_…","type":"server.connected","data":{"stream":<uuid>}}`; the
+  computers' `server.connected` frames are dropped; heartbeat every 15 s;
+  computers coming online join within 5 s; a computer's stream that ends is
+  retried with backoff. Owners of sessions and terminals are learned from
+  events. The stream ends when the device is revoked.
+- `/api/info` (local): `{version:"2.6.7", pid:0, hostname:"OSB Manager",
+  urls:[public_url], paths:{tmp:"/.osb-tmp"}, capabilities:{persistentPty:false}}`.
+- `fs/list` with directory `/`: one directory entry per computer segment.
+- Responses: JSON is buffered (at most 64 MiB) and rewritten; event streams
+  are rewritten frame by frame; everything else streams through unchanged.
+  Status and the headers `content-type`, `etag`, `cache-control`,
+  `content-disposition` pass back; `content-length` only when unchanged.
 
 Blocked (manager and, independently, plugin): `/api/pair`, `/auth/*`,
 `/api/debug/*`, `/api/rpc/osbplugin*`, `/api/experimental/machine/*`. Other

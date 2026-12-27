@@ -392,7 +392,14 @@ export type ManagerViewProps = {
   /** Moves the running reply's tools to the background so the session can take new prompts. */
   onBackground?: () => Promise<boolean>
   onSessionRestored?: () => void
-  onImportSession?: (body: Record<string, unknown>) => Promise<void>
+  /** Imports an export file (any size with plugin 0.2.120+) or a parsed export into `directory`. */
+  onImportSession?: (
+    source: File | Record<string, unknown>,
+    directory: string,
+    onProgress?: (done: number, total: number) => void,
+  ) => Promise<void>
+  /** Largest export file the selected client accepts, or null for no limit. */
+  importLimit?: number | null
   /* ----- any session, by id (right-click / hold menu); each resolves to true on success ----- */
   onSessionDelete?: (clientId: string, sessionID: string) => Promise<boolean>
   onSessionArchive?: (clientId: string, sessionID: string) => Promise<boolean>

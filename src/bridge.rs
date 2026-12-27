@@ -323,7 +323,8 @@ pub fn rpc_timeout(method: &str) -> Duration {
     match method {
         "sessions.btw" | "sessions.rename" | "sync.scan" | "sync.read" | "sync.credentials"
         | "config.reload" | "mcp.connect" | "sessions.shell" | "sessions.fork" | "fs.read"
-        | "sessions.diff" | "vcs.diff" | "api.request" | "api.spec" => LONG_RPC_TIMEOUT,
+        | "sessions.diff" | "vcs.diff" | "api.request" | "api.spec" | "transfer.export"
+        | "transfer.import" => LONG_RPC_TIMEOUT,
         _ => RPC_TIMEOUT,
     }
 }
@@ -336,6 +337,10 @@ const PROMPT: usize = 64 * 1024;
 const MAX_ATTACHMENT_DATA: usize = 1900 * 1024;
 const _: () =
     assert!(crate::compression::MAX_MESSAGE_BYTES > MAX_ATTACHMENT_DATA + PROMPT + 64 * 1024);
+
+/// One base64 piece of a session transfer (768 KiB of data).
+const TRANSFER_PIECE: usize = 1024 * 1024 + 4;
+const _: () = assert!(crate::compression::MAX_MESSAGE_BYTES > TRANSFER_PIECE + 64 * 1024);
 
 /// Checks an RPC against the fixed allowlist. Every method declares exactly
 /// which keys it accepts; unknown keys or methods are rejected before
@@ -512,6 +517,25 @@ pub fn validate_rpc(method: &str, params: &Value) -> Result<()> {
         "sessions.move" => {
             rules.only(&["sessionID", "directory"])
                 && rules.session()
+                && rules.text("directory", 4096)
+        }
+        // Whole session exports in pieces (plugin 0.2.120+): any size can be
+        // downloaded, uploaded or moved between computers.
+        "transfer.export" => rules.only(&["sessionID"]) && rules.session(),
+        "transfer.read" => {
+            rules.only(&["transferID", "offset"])
+                && rules.text("transferID", 64)
+                && rules.params.get("offset").is_some_and(Value::is_u64)
+        }
+        "transfer.write" => {
+            rules.only(&["transferID", "offset", "data"])
+                && rules.optional_text("transferID", 64)
+                && rules.params.get("offset").is_some_and(Value::is_u64)
+                && rules.text("data", TRANSFER_PIECE)
+        }
+        "transfer.import" => {
+            rules.only(&["transferID", "directory"])
+                && rules.text("transferID", 64)
                 && rules.text("directory", 4096)
         }
         "sessions.autoApprove" => {
@@ -741,6 +765,26 @@ mod tests {
         assert!(validate_rpc("sessions.prompt", &json!({"sessionID": "s", "text": "hi"})).is_ok());
         assert!(validate_rpc("shell.exec", &json!({})).is_err());
         assert!(validate_rpc("sessions.list", &json!({"directory": "/"})).is_err());
+        let ok = |m: &str, p: Value| validate_rpc(m, &p).is_ok();
+        assert!(ok("transfer.export", json!({"sessionID": "s"})));
+        assert!(ok("transfer.read", json!({"transferID": "t", "offset": 0})));
+        assert!(!ok(
+            "transfer.read",
+            json!({"transferID": "t", "offset": -1})
+        ));
+        assert!(ok("transfer.write", json!({"offset": 0, "data": "AAAA"})));
+        assert!(!ok(
+            "transfer.write",
+            json!({"offset": 0, "data": "A".repeat(TRANSFER_PIECE + 1)})
+        ));
+        assert!(ok(
+            "transfer.import",
+            json!({"transferID": "t", "directory": "/w"})
+        ));
+        assert!(!ok(
+            "transfer.import",
+            json!({"transferID": "t", "directory": "/w", "x": 1})
+        ));
         assert!(validate_rpc(
             "sessions.autoApprove",
             &json!({"sessionID": "s", "on": true})

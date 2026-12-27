@@ -3,7 +3,12 @@
  * export it (and its child sessions) on the source, import it on the target at the
  * chosen folder, and only then delete the original. A failed import removes what
  * was already imported on the target, so a session is never lost or duplicated.
+ *
+ * With plugin 0.2.120+ on both clients each session goes over as a whole export
+ * in pieces (`transferChunks`), so there is no size limit. Older plugins relay at
+ * most 1.5 MiB per session.
  */
+import { copySession, type ImportResult } from './transferChunks'
 
 type Rpc = <T>(clientId: string, method: string, params?: Record<string, unknown>) => Promise<T>
 type ApiResult = { status: number; data?: any; truncated?: boolean }
@@ -52,7 +57,7 @@ async function exportOne(rpc: Rpc, clientId: string, sessionID: string): Promise
   })
   if (result.truncated) {
     throw new Error(
-      'This session is too large to move between clients (over 1.5 MiB). Export it as JSON instead.',
+      'This session is over 1.5 MiB. Update OSB on both computers (plugin 0.2.120 or later) to move it.',
     )
   }
   if (result.status === 404) throw new Error('The session no longer exists on the source client.')
@@ -67,9 +72,13 @@ async function exportOne(rpc: Rpc, clientId: string, sessionID: string): Promise
   return data as Transcript
 }
 
-/** Every descendant of `rootID`, parents before children. */
-async function descendants(rpc: Rpc, clientId: string, rootID: string): Promise<string[]> {
-  const found: string[] = []
+/** Every descendant of `rootID` with its parent, parents before children. */
+async function descendants(
+  rpc: Rpc,
+  clientId: string,
+  rootID: string,
+): Promise<{ id: string; parentID: string }[]> {
+  const found: { id: string; parentID: string }[] = []
   const queue = [rootID]
   const seen = new Set<string>([rootID])
   while (queue.length) {
@@ -88,7 +97,7 @@ async function descendants(rpc: Rpc, clientId: string, rootID: string): Promise<
       for (const child of result.data.data as { id?: unknown }[]) {
         if (typeof child.id !== 'string' || seen.has(child.id)) continue
         seen.add(child.id)
-        found.push(child.id)
+        found.push({ id: child.id, parentID })
         queue.push(child.id)
         if (found.length + 1 > MAX_SESSIONS) {
           throw new Error(
@@ -105,21 +114,8 @@ async function descendants(rpc: Rpc, clientId: string, rootID: string): Promise<
   return found
 }
 
-async function importOne(
-  rpc: Rpc,
-  clientId: string,
-  transcript: Transcript,
-  directory: string,
-): Promise<string> {
-  const body = { info: transcript.info, messages: transcript.messages, location: { directory } }
-  if (new Blob([JSON.stringify(body)]).size > MAX_IMPORT_BYTES) {
-    throw new Error('This session is too large to move between clients. Export it as JSON instead.')
-  }
-  const result = await call(rpc, clientId, {
-    method: 'POST',
-    path: '/api/experimental/session/import',
-    body,
-  })
+/** The imported session's id, or a clear error for OpenCode's import answer. */
+export function importedID(result: ImportResult): string {
   if (result.status === 409) {
     throw new Error(
       'The target client already has this session (or some of its messages). Nothing was changed there.',
@@ -136,6 +132,23 @@ async function importOne(
   return id
 }
 
+async function importOne(
+  rpc: Rpc,
+  clientId: string,
+  transcript: Transcript,
+  directory: string,
+): Promise<string> {
+  const body = { info: transcript.info, messages: transcript.messages, location: { directory } }
+  if (new Blob([JSON.stringify(body)]).size > MAX_IMPORT_BYTES) {
+    throw new Error(
+      'This session is over 1.5 MiB. Update OSB on both computers (plugin 0.2.120 or later) to move it.',
+    )
+  }
+  return importedID(
+    await call(rpc, clientId, { method: 'POST', path: '/api/experimental/session/import', body }),
+  )
+}
+
 const remove = (rpc: Rpc, clientId: string, sessionID: string) =>
   call(rpc, clientId, { method: 'DELETE', path: `/api/session/${encodeURIComponent(sessionID)}` })
 
@@ -146,12 +159,15 @@ export async function transferSession(
   to: string,
   directory: string,
   onProgress?: (progress: TransferProgress) => void,
+  chunked = false,
 ): Promise<string> {
   if (from === to) throw new Error('Pick a different client, or use Move to project.')
   if (!directory) throw new Error('Pick a folder on the target client.')
 
   onProgress?.({ step: 'list', done: 0, total: 1 })
-  const ids = [sessionID, ...(await descendants(rpc, from, sessionID))]
+  const tree = [{ id: sessionID, parentID: '' }, ...(await descendants(rpc, from, sessionID))]
+  if (chunked) return moveChunked(rpc, from, to, directory, tree, onProgress)
+  const ids = tree.map((node) => node.id)
   let exported = 0
   const transcripts = await inParallel(ids, async (id) => {
     const transcript = await exportOne(rpc, from, id)
@@ -184,11 +200,50 @@ export async function transferSession(
     throw caught
   }
 
+  await removeOriginal(rpc, from, sessionID)
+  return rootID
+}
+
+async function removeOriginal(rpc: Rpc, from: string, sessionID: string) {
   const deleted = await remove(rpc, from, sessionID).catch(() => null)
   if (!deleted || (deleted.status !== 204 && deleted.status !== 200 && deleted.status !== 404)) {
     throw new Error(
       'The session was copied to the other client, but the original could not be deleted. Delete it by hand.',
     )
   }
-  return rootID
+}
+
+/** Export → import of each session in the tree, in pieces: parents first, a few at a time. */
+async function moveChunked(
+  rpc: Rpc,
+  from: string,
+  to: string,
+  directory: string,
+  tree: { id: string; parentID: string }[],
+  onProgress?: (progress: TransferProgress) => void,
+): Promise<string> {
+  const rootID = tree[0].id
+  const level = new Map<string, number>([[rootID, 0]])
+  for (const node of tree.slice(1)) level.set(node.id, (level.get(node.parentID) ?? 0) + 1)
+  const depth = Math.max(...level.values())
+  let importedRoot = ''
+  let done = 0
+  onProgress?.({ step: 'import', done, total: tree.length })
+  try {
+    for (let d = 0; d <= depth; d++) {
+      const batch = tree.filter((node) => level.get(node.id) === d)
+      await inParallel(batch, async (node) => {
+        const id = importedID(await copySession(rpc, from, node.id, to, directory))
+        if (node.id === rootID) importedRoot = id
+        onProgress?.({ step: 'import', done: ++done, total: tree.length })
+      })
+    }
+  } catch (caught) {
+    // Deleting the imported root also deletes the children imported under it.
+    if (importedRoot) await remove(rpc, to, importedRoot).catch(() => undefined)
+    throw caught
+  }
+  onProgress?.({ step: 'delete', done: 0, total: 1 })
+  await removeOriginal(rpc, from, rootID)
+  return importedRoot
 }

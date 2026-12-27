@@ -1,19 +1,90 @@
 .osb-import-session {
   display: grid;
   gap: 12px;
-  width: min(100%, 440px);
+  width: min(100%, 480px);
   min-width: 0;
 }
 
-.osb-import-session label {
+.osb-import-drop {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 22px 12px;
+  border: 1px dashed #3a3a3a;
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.osb-import-drop:hover:not(:disabled),
+.osb-import-drop.is-over {
+  border-color: #6b6b6b;
+  background: var(--raise);
+}
+
+.osb-import-drop:focus-visible {
+  outline: 2px solid #8a8a8a;
+  outline-offset: 2px;
+}
+
+.osb-import-drop:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.osb-import-drop .osb-muted {
+  font-size: 12px;
+}
+
+.osb-import-file {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 8px 10px 12px;
+  border: 1px solid var(--card-border);
+  border-radius: 10px;
+  background: var(--card);
+}
+
+.osb-import-file.is-bad {
+  border-color: color-mix(in srgb, var(--bad) 55%, transparent);
+}
+
+.osb-import-file-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.osb-import-file-text .osb-muted {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.osb-import-field {
   display: grid;
   gap: 4px;
   min-width: 0;
 }
 
-.osb-import-session input[type='file'] {
-  width: 100%;
-  min-width: 0;
+.osb-import-progress {
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--pill);
+}
+
+.osb-import-progress > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--text);
+  transition: width 0.2s;
 }
 
 .osb-import-actions {

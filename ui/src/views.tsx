@@ -793,7 +793,7 @@ export function ManagerView(props: ManagerViewProps) {
             canImport && props.onImportSession ? (
               <ImportSession key={selectedClient} clientName={client?.name ?? ''} projects={projects}
                 defaultDirectory={projects.find((project) => project.id === projectId)?.directory ?? client?.location ?? ''}
-                onImport={props.onImportSession} onBack={() => go('home')}
+                onImport={props.onImportSession} limit={props.importLimit ?? null} onBack={() => go('home')}
                 onImported={() => { setProjectId(''); go('home') }} />
             ) : (
               <Page title="Import session">

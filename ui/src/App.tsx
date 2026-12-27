@@ -20,6 +20,7 @@ import type { HostState, RpcReply } from './plugins/protocol'
 import { parseRoute } from './routes'
 import { DeviceAuthPage, deviceCodeFromPath } from './DeviceAuth'
 import { transferSession } from './sessionTransfer'
+import { canChunk, exportFile, importFile, saveFile, type Progress } from './transferChunks'
 import {
   type AddProjectResult,
   LoginView,
@@ -1471,6 +1472,20 @@ export default function App() {
         }}
         onExport={async () => {
           const sessionID = sessionRef.current
+          const clientId = clientRef.current
+          // The whole OpenCode export in pieces: any size, and it imports as is.
+          if (clientId && sessionID && canChunk(version)) {
+            const requestToken = tokenRef.current
+            setError('')
+            try {
+              const file = await exportFile(rpc, clientId, sessionID)
+              if (tokenRef.current === requestToken) saveFile(`session-${sessionID}.json`, file)
+              return true
+            } catch (caught) {
+              handleError(caught, requestToken)
+              return false
+            }
+          }
           return sessionCall<unknown>(
             'sessions.export',
             {},
@@ -1522,18 +1537,22 @@ export default function App() {
             return false
           }
         }}
-        onImportSession={async (body) => {
+        importLimit={canChunk(version) ? null : 1800 * 1024}
+        onImportSession={async (source: File | Record<string, unknown>, directory: string, onProgress?: Progress) => {
           const requestToken = tokenRef.current
           const clientId = clientRef.current
           if (!clientId) throw new Error('Select an online OpenCode client.')
-          const result = await rpc<{
+          const result: {
             status: number
             data?: { data?: { id?: string; time?: { archived?: number }; parentID?: string } }
-          }>(clientId, 'api.request', {
-            method: 'POST',
-            path: '/api/experimental/session/import',
-            body,
-          })
+          } =
+            source instanceof Blob
+              ? await importFile(rpc, clientId, source, directory, onProgress)
+              : await rpc(clientId, 'api.request', {
+                  method: 'POST',
+                  path: '/api/experimental/session/import',
+                  body: { ...source, location: { directory } },
+                })
           if (result.status === 409)
             throw new Error(
               'This export conflicts with an existing session or message on this client. Nothing was overwritten.',
@@ -1596,7 +1615,10 @@ export default function App() {
         }}
         onSessionTransfer={async (from, sessionID, to, directory, onProgress) => {
           const requestToken = tokenRef.current
-          const id = await transferSession(rpc, from, sessionID, to, directory, onProgress)
+          const chunked = [from, to].every((id) =>
+            canChunk(clients.find((c) => c.id === id)?.plugin_version),
+          )
+          const id = await transferSession(rpc, from, sessionID, to, directory, onProgress, chunked)
           if (tokenRef.current === requestToken) {
             setNotice('Session moved')
             if (clientRef.current === from) {

@@ -2924,6 +2924,13 @@ button {
     padding: 0 8px;
     color: var(--faint);
     font-size: 12px;
+    text-decoration: none;
+  }
+
+  .osb-side-email:hover,
+  .osb-side-email:focus-visible {
+    color: var(--text, inherit);
+    text-decoration: underline;
   }
 
   .osb-side-foot-actions {

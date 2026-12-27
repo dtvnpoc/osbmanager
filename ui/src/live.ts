@@ -37,6 +37,8 @@ export type LiveSnapshot = {
   connection: Connection
   /** client id -> session id -> status */
   status: ReadonlyMap<string, ReadonlyMap<string, StatusEntry>>
+  /** Goes up when the manager says this user's access changed (close 4403). */
+  accessEpoch?: number
 }
 
 type Sub = {
@@ -154,6 +156,19 @@ class LiveManager {
       this.failCalls()
       if (event.code === 4401) {
         this.update({ ...this.snapshot, connection: 'unauthorized' })
+        return
+      }
+      if (event.code === 4403) {
+        // An admin changed this user's access: drop clients they lost and
+        // reconnect at once for a fresh snapshot.
+        this.update({
+          connection: 'down',
+          status: new Map(),
+          accessEpoch: (this.snapshot.accessEpoch ?? 0) + 1,
+        })
+        this.attempt = 0
+        window.clearTimeout(this.retryTimer)
+        this.retryTimer = window.setTimeout(() => this.connect(), 200)
         return
       }
       this.update({ ...this.snapshot, connection: 'down' })

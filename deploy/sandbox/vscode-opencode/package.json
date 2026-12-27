@@ -193,7 +193,7 @@
         "osbOpencode.autoApprove": {
           "type": "boolean",
           "default": false,
-          "description": "Allow every permission request once, without asking (file edits, shell commands, web fetches…). Also switchable from the chat's ⋯ menu.",
+          "description": "Allow every permission request once, without asking (file edits, shell commands, web fetches…). Each chat you open is also marked on the server, so it and its subagents keep going with VS Code closed. Deny rules still apply. Also switchable from the chat's ⋯ menu.",
           "scope": "machine"
         }
       }

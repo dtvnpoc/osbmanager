@@ -287,6 +287,15 @@ fn upgrade_agent(
         }))
 }
 
+/// The session is live and its user may reach this client.
+fn may_use(state: &AppState, token: &str, client: &str) -> bool {
+    state
+        .token_access(token)
+        .ok()
+        .flatten()
+        .is_some_and(|access| access.client(client))
+}
+
 async fn send(socket: &mut WebSocket, message: Message) -> bool {
     matches!(time::timeout(SEND, socket.send(message)).await, Ok(Ok(())))
 }
@@ -307,8 +316,8 @@ async fn run_browser(state: AppState, mut browser: WebSocket, mode: Mode) {
         Ok(Some(Ok(Message::Text(text)))) => serde_json::from_str::<Open>(&text).ok(),
         _ => None,
     };
-    let Some(open) = open
-        .filter(|o| token_shape_ok(&o.token) && state.admin_token_valid(&o.token).unwrap_or(false))
+    let Some(open) =
+        open.filter(|o| token_shape_ok(&o.token) && may_use(&state, &o.token, &o.client_id))
     else {
         close(&mut browser, 4401, "unauthorized").await;
         return;
@@ -388,7 +397,7 @@ async fn run_browser(state: AppState, mut browser: WebSocket, mode: Mode) {
         tokio::select! {
             biased;
             _ = heartbeat.tick() => {
-                if !state.admin_token_valid(&open.token).unwrap_or(false) {
+                if !may_use(&state, &open.token, &open.client_id) {
                     break (4401, "unauthorized");
                 }
                 if state.bridge.current_generation(&open.client_id).as_deref() != Some(generation.as_str())

@@ -350,7 +350,7 @@ async fn socket(
     ticket_client: Option<String>,
     upgrade: WebSocketUpgrade,
 ) -> Response {
-    let all = match computers(&state) {
+    let all = match computers(&state, &device) {
         Ok(all) => all,
         Err(e) => return upstream_error(e),
     };
@@ -563,7 +563,7 @@ fn blocked(segments: &[String]) -> bool {
 }
 
 async fn dispatch(state: AppState, device: Device, request: Incoming, body: Body) -> Response {
-    let all = match computers(&state) {
+    let all = match computers(&state, &device) {
         Ok(all) => all,
         Err(e) => return upstream_error(e),
     };
@@ -1736,8 +1736,11 @@ fn events(state: AppState, device: Device, query: Vec<(String, String)>) -> Resp
                 }
                 _ = scan.tick() => {
                     if *revoked.borrow() { break; }
-                    let Ok(all) = computers(&state) else { continue };
+                    let Ok(all) = computers(&state, &device) else { continue };
                     running.retain(|_, task| !task.is_finished());
+                    // A computer left this user's access: end the stream, as
+                    // for a computer going away.
+                    if running.keys().any(|id| !all.iter().any(|(c, _)| &c.id == id)) { break; }
                     for (computer, online) in all {
                         if online && !running.contains_key(&computer.id) {
                             let watch = Watch { late: !first_scan, changed: changed_tx.clone() };
@@ -1872,6 +1875,7 @@ mod tests {
         let device = Device {
             id: "d1".into(),
             name: "app".into(),
+            user: None,
             revoked: rx,
         };
         (device, tx)

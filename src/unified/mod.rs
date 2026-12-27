@@ -157,9 +157,17 @@ impl Computer {
     }
 }
 
-/// Every computer with a segment, online or not, sorted by segment.
-pub(crate) fn computers(state: &AppState) -> crate::Result<Vec<(Computer, bool)>> {
-    let clients = state.list_clients()?;
+/// Every computer this device's user may reach, with a segment, online or
+/// not, sorted by segment. A device of a disabled or removed user reaches none.
+pub(crate) fn computers(
+    state: &AppState,
+    device: &crate::apps::Device,
+) -> crate::Result<Vec<(Computer, bool)>> {
+    let mut clients = state.list_clients()?;
+    if let Some(user) = &device.user {
+        let access = crate::users::access_for_user(&*state.db.lock()?, user)?;
+        clients.retain(|c| access.as_ref().is_some_and(|a| a.client(&c.id)));
+    }
     let conn = state.db.lock()?;
     let mut known: HashMap<String, String> = HashMap::new();
     {

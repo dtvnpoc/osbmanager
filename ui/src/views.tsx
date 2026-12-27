@@ -6,8 +6,7 @@ import {
   LuMonitorSmartphone,
   LuChevronDown,
   LuEllipsis,
-  LuBraces,
-  LuWrench,
+  LuUsers,
   LuSquarePen,
   LuBox,
   LuFolder,
@@ -29,13 +28,12 @@ import { OpenCodeApps } from './OpenCodeApps'
 import { usePlugins } from './plugins/PluginHost'
 import { PluginDialog, PluginSlot, PluginsPage } from './plugins/PluginViews'
 import { SessionPage, type SessionIntent } from './Session'
-import { RawEvents } from './RawEvents'
 import { ArchivedSessions } from './ArchivedSessions'
 import { ImportSession } from './ImportSession'
-import { ApiConsolePage, type ApiConsoleProps } from './ApiConsole'
-import { WorkspaceTools } from './WorkspaceTools'
 import { ClientLiveSummary, LiveIndicator, SessionBadge } from './LiveBadges'
 import { useSessionMenu, type MenuSession } from './SessionMenu'
+import { UsersPage } from './Users'
+import { NO_CAPABILITIES, type Capabilities } from './types'
 import type {
   AddProjectResult,
   Client,
@@ -251,11 +249,12 @@ const VIEW_TITLES: Record<Exclude<View, 'session'>, string> = {
   sandboxes: 'Sandboxes',
   connect: 'Connect a client',
   plugins: 'Plugins',
-  api: 'OpenCode API',
-  workspace: 'Workspace',
+  users: 'Users',
 }
 
 export function ManagerView(props: ManagerViewProps) {
+  // Until /api/me answers, offer only what everyone has.
+  const can = props.me?.can ?? NO_CAPABILITIES
   const {
     email,
     busy,
@@ -299,12 +298,9 @@ export function ManagerView(props: ManagerViewProps) {
     },
     [navigate],
   )
-  const [rawEventsClient, setRawEventsClient] = useState('')
   const [navOpen, setNavOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [projectId, setProjectId] = useState('')
-  const [workspaceProjectId, setWorkspaceProjectId] = useState('')
-  const [workspacePicker, setWorkspacePicker] = useState(false)
   const query = props.sessionQuery
   const setQuery = props.onSearchSessions
   const [tabs, setTabs] = useState<Tab[]>([])
@@ -315,17 +311,9 @@ export function ManagerView(props: ManagerViewProps) {
 
   const client = clients.find((c) => c.id === selectedClient)
   const activeSession = sessions.find((s) => s.id === selectedSession)
-  const workspaceProject = projects.find((p) => p.id === workspaceProjectId) ?? projects[0]
-  const canOpenRawEvents = !!props.terminalToken && !!client?.online && atLeast(client.plugin_version, '0.2.104')
-  const workspaceOnline = !!client?.online && atLeast(client.plugin_version, '0.2.100')
   const { clientRpc } = props
   const canBrowseArchives = !!client?.online && atLeast(client.plugin_version, '0.2.104') && !!clientRpc
   const canImport = canBrowseArchives && !!props.onImportSession
-  const apiCall = useCallback<ApiConsoleProps['call']>(
-    (request) => clientRpc!('api.request', request),
-    [clientRpc],
-  )
-  const apiSpec = useCallback<ApiConsoleProps['spec']>(() => clientRpc!('api.spec'), [clientRpc])
 
   // Unknown paths go home.
   useEffect(() => {
@@ -388,9 +376,6 @@ export function ManagerView(props: ManagerViewProps) {
 
   useEffect(() => {
     setProjectId('')
-    setWorkspaceProjectId('')
-    setWorkspacePicker(false)
-    setRawEventsClient('')
   }, [selectedClient])
 
   /* ----- tabs and navigation ----- */
@@ -535,7 +520,6 @@ export function ManagerView(props: ManagerViewProps) {
   }
 
   const go = (next: View) => {
-    setRawEventsClient('')
     setView(next)
     setNavOpen(false)
   }
@@ -735,6 +719,7 @@ export function ManagerView(props: ManagerViewProps) {
 
       <div className="osb-card">
         <Sidebar
+          can={can}
           open={navOpen}
           view={view}
           clients={clients}
@@ -757,7 +742,6 @@ export function ManagerView(props: ManagerViewProps) {
           onPickClient={(id) => {
             onSelectClient(id)
             setProjectId('')
-            setRawEventsClient('')
             setView('home', { client: id })
             setNavOpen(false)
           }}
@@ -872,8 +856,16 @@ export function ManagerView(props: ManagerViewProps) {
               }}
             />
           ) : null}
-          {view === 'settings' ? <SettingsPage {...props} /> : null}
-          {view === 'apps' ? (
+          {!canOpen(view, can) ? (
+            <Page title={VIEW_TITLES[view as Exclude<View, 'session'>] ?? 'Not available'}>
+              <p className="osb-muted">Ask an admin for access to this page.</p>
+            </Page>
+          ) : null}
+          {view === 'users' ? (
+            <UsersPage api={props.syncApi} me={props.me} clients={clients} sandboxes={props.sandboxes} />
+          ) : null}
+          {view === 'settings' && can.settings ? <SettingsPage {...props} /> : null}
+          {view === 'apps' && can.apps ? (
             <div className="osb-scroll">
               <div className="osb-page">
                 <OpenCodeApps api={props.syncApi} />
@@ -881,69 +873,10 @@ export function ManagerView(props: ManagerViewProps) {
             </div>
           ) : null}
           {view === 'sandboxes' ? <SandboxesPage {...props} /> : null}
-          {view === 'workspace' ? (
-            <Page title="Workspace" hint={client?.name}>
-              {!workspaceOnline || !props.clientRpc ? (
-                <p className="osb-muted">Select an online client with plugin 0.2.100 or newer.</p>
-              ) : (
-                <>
-                  {projects.length ? (
-                    <div className="osb-anchor osb-workspace-project">
-                      <Btn variant="outline" onClick={() => setWorkspacePicker((open) => !open)}>
-                        {workspaceProject?.name ?? 'Choose project'}
-                      </Btn>
-                      {workspacePicker ? (
-                        <Picker
-                          title="Choose project"
-                          placement="dropdown"
-                          onClose={() => setWorkspacePicker(false)}
-                          items={projects.map((project) => ({
-                            id: project.id,
-                            label: `${project.name} ${project.directory}`,
-                            title: project.name,
-                            description: project.directory,
-                            onSelect: () => {
-                              setWorkspaceProjectId(project.id)
-                              setWorkspacePicker(false)
-                            },
-                          }))}
-                        />
-                      ) : null}
-                    </div>
-                  ) : null}
-                  <WorkspaceTools
-                    key={`${client?.id}:${workspaceProject?.id ?? ''}`}
-                    rpc={props.clientRpc}
-                    directory={workspaceProject?.directory ?? client?.location}
-                    projectID={workspaceProject?.id}
-                  />
-                </>
-              )}
-            </Page>
-          ) : null}
-          {view === 'api' ? (
-            client && rawEventsClient === client.id && props.terminalToken ? (
-              <RawEvents key={client.id} clientID={client.id} token={props.terminalToken}
-                onClose={() => setRawEventsClient('')} />
-            ) : props.clientRpc && client ? (
-              <ApiConsolePage
-                key={client.id}
-                online={!!client.online && atLeast(client.plugin_version, '0.2.100')}
-                directories={projects.map((p) => ({ name: p.name, directory: p.directory }))}
-                call={apiCall}
-                spec={apiSpec}
-                onOpenEvents={canOpenRawEvents ? () => setRawEventsClient(client.id) : undefined}
-              />
-            ) : (
-              <Page title="OpenCode API" hint="Select an online client first.">
-                {null}
-              </Page>
-            )
-          ) : null}
           {view === 'plugins' ? (
             <PluginsPage clientName={client?.name ?? ''} online={!!client?.online} />
           ) : null}
-          {view === 'connect' ? (
+          {view === 'connect' && can.connect ? (
             <Page
               title="Connect a client"
               hint="Enroll another machine that runs OpenCode with the plugin."
@@ -1090,19 +1023,38 @@ export function AddProjectForm({
  * Manager pages, most used first. The first three always show; the rest fold
  * under "More" (kept open across reloads, and open while one of them is shown).
  */
-const NAV: { view: View; label: string; icon: React.ReactNode }[] = [
+type NavEntry = { view: View; label: string; icon: React.ReactNode; needs?: keyof Capabilities }
+const NAV_ALL: NavEntry[] = [
   { view: 'sandboxes', label: 'Sandboxes', icon: <LuBox {...ICON} /> },
-  { view: 'workspace', label: 'Workspace', icon: <LuWrench {...ICON} /> },
-  { view: 'settings', label: 'Settings sync', icon: <LuSettings {...ICON} /> },
-  { view: 'apps', label: 'OpenCode apps', icon: <LuMonitorSmartphone {...ICON} /> },
-  { view: 'connect', label: 'Connect a client', icon: <LuPlug {...ICON} /> },
+  { view: 'settings', label: 'Settings sync', icon: <LuSettings {...ICON} />, needs: 'settings' },
+  { view: 'connect', label: 'Connect a client', icon: <LuPlug {...ICON} />, needs: 'connect' },
+  { view: 'apps', label: 'OpenCode apps', icon: <LuMonitorSmartphone {...ICON} />, needs: 'apps' },
+  { view: 'users', label: 'Users', icon: <LuUsers {...ICON} />, needs: 'users' },
   { view: 'plugins', label: 'Plugins', icon: <LuPuzzle {...ICON} /> },
-  { view: 'api', label: 'OpenCode API', icon: <LuBraces {...ICON} /> },
 ]
+
+/** Whether this user may open a manager page (the server checks every request too). */
+export function canOpen(view: View, can: Capabilities): boolean {
+  // Everyone opens /users: members see their own account there.
+  if (view === 'users') return true
+  const needs = NAV_ALL.find((entry) => entry.view === view)?.needs
+  return !needs || can[needs]
+}
 const NAV_SHOWN = 3
 const NAV_MORE_KEY = 'osb.nav.more'
 
-function SideNav({ view, clientId, onNavigate }: { view: View; clientId: string; onNavigate: (view: View) => void }) {
+function SideNav({
+  view,
+  clientId,
+  can,
+  onNavigate,
+}: {
+  view: View
+  clientId: string
+  can: Capabilities
+  onNavigate: (view: View) => void
+}) {
+  const NAV = NAV_ALL.filter((entry) => !entry.needs || can[entry.needs])
   const [open, setOpen] = useState(() => localStorage.getItem(NAV_MORE_KEY) === '1')
   const hiddenActive = NAV.slice(NAV_SHOWN).some((item) => item.view === view)
   const expanded = open || hiddenActive
@@ -1111,7 +1063,7 @@ function SideNav({ view, clientId, onNavigate }: { view: View; clientId: string;
     setOpen(next)
     localStorage.setItem(NAV_MORE_KEY, next ? '1' : '0')
   }
-  const item = (entry: (typeof NAV)[number]) => (
+  const item = (entry: NavEntry) => (
     <NavItem key={entry.view} view={entry.view} current={view} clientId={clientId} onNavigate={onNavigate}>
       {entry.icon}
       <span className="osb-ellipsis">{entry.label}</span>
@@ -1193,7 +1145,9 @@ function Sidebar({
   onNewSession,
   onNavigate,
   bindSession,
+  can,
 }: {
+  can: Capabilities
   open: boolean
   view: View
   clients: Client[]
@@ -1273,7 +1227,7 @@ function Sidebar({
     <aside className={'osb-sidebar' + (open ? ' is-open' : '')}>
       <div className="osb-side-scroll">
         <PluginSlot name="sidebar.header" />
-        <SideNav view={view} clientId={selectedClient} onNavigate={onNavigate} />
+        <SideNav view={view} clientId={selectedClient} can={can} onNavigate={onNavigate} />
         <div className="osb-side-label">
           <span>Clients</span>
         </div>
@@ -1351,9 +1305,18 @@ function Sidebar({
       <PluginSlot name="sidebar.footer" className="osb-pl-sidebar-footer" />
 
       <div className="osb-side-foot">
-        <span className="osb-side-email osb-ellipsis" title={email}>
+        <Link
+          to={routePath('users')}
+          className="osb-side-email osb-ellipsis"
+          title={can.users ? `${email}: users` : `${email}: your account`}
+          onClick={(event) => {
+            if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+            event.preventDefault()
+            onNavigate('users')
+          }}
+        >
           {email}
-        </span>
+        </Link>
         <div className="osb-side-foot-actions">
           <Btn
             variant="ghost"

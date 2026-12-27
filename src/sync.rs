@@ -220,11 +220,24 @@ impl SyncStore {
         if current.revision > 0 {
             self.persist(&mut conn, current.clone(), &logins)?;
         }
-        let keep: HashSet<String> = current.manifest.hashes().map(str::to_owned).collect();
+        drop(conn);
+        self.prune_unused(db);
+        Ok(())
+    }
+
+    /// Removes stored files the current settings no longer use. Runs at start
+    /// and every few hours (main.rs), since edits and previews leave old ones.
+    pub fn prune_unused(&self, db: &Database) {
+        let keep: Option<HashSet<String>> = db
+            .lock()
+            .ok()
+            .and_then(|conn| head(&conn).ok())
+            .map(|rev| rev.manifest.hashes().map(str::to_owned).collect());
+        // Without the current settings nothing is safe to delete.
+        let Some(keep) = keep else { return };
         if self.vault.prune(&keep).is_err() {
             eprintln!("Could not clean up unused sync files");
         }
-        Ok(())
     }
 
     // OpenCode loads json first, then jsonc; objects merge recursively and
@@ -480,7 +493,7 @@ impl AppState {
 }
 
 async fn dashboard(State(state): State<AppState>, h: HeaderMap) -> Result<Json<Value>> {
-    state.authorize_admin(&h)?;
+    state.access(&h)?.require_settings()?;
     let conn = state.db.lock()?;
     Ok(Json(
         head(&conn)?.dashboard(logins::list(&state.sync.logins(&conn)?)),
@@ -519,7 +532,7 @@ async fn commit(
     h: HeaderMap,
     Json(edit): Json<Commit>,
 ) -> Result<Json<Value>> {
-    state.authorize_admin(&h)?;
+    state.access(&h)?.require_settings()?;
     let message = edit.message.trim().to_owned();
     if message.chars().count() > 500
         || edit.files.len() > MAX_FILES
@@ -634,7 +647,7 @@ async fn upload(
     h: HeaderMap,
     bytes: Bytes,
 ) -> Result<Json<FileEntry>> {
-    state.authorize_admin(&h)?;
+    state.access(&h)?.require_settings()?;
     Ok(Json(state.sync.vault.store(&bytes)?))
 }
 async fn blob(
@@ -642,7 +655,7 @@ async fn blob(
     h: HeaderMap,
     Path(hash): Path<String>,
 ) -> Result<Bytes> {
-    if state.authorize_admin(&h).is_err() {
+    if state.access(&h).and_then(|a| a.require_settings()).is_err() {
         let (id, _) = state.client_for(&h)?;
         let computer = state.client_name(&id)?;
         let conn = state.db.lock()?;
@@ -669,7 +682,7 @@ async fn resolve(
     h: HeaderMap,
     Json(req): Json<Resolve>,
 ) -> Result<Json<Value>> {
-    state.authorize_admin(&h)?;
+    state.access(&h)?.require_settings()?;
     let _permit = state
         .sync
         .download
@@ -701,7 +714,7 @@ async fn resolve(
 }
 
 async fn check(State(state): State<AppState>, h: HeaderMap) -> Result<Json<Vec<Value>>> {
-    state.authorize_admin(&h)?;
+    state.access(&h)?.require_settings()?;
     let installed = {
         let conn = state.db.lock()?;
         head(&conn)?.manifest.skills
@@ -739,7 +752,9 @@ async fn push(
     Path(id): Path<String>,
     body: Bytes,
 ) -> Result<StatusCode> {
-    state.authorize_admin(&h)?;
+    let access = state.access(&h)?;
+    access.require_settings()?;
+    access.require_client(&id)?;
     let Push {
         force,
         base_revision,
@@ -823,7 +838,9 @@ async fn read_file(
     Path(id): Path<String>,
     Json(req): Json<ReadFile>,
 ) -> Result<Json<FileEntry>> {
-    state.authorize_admin(&h)?;
+    let access = state.access(&h)?;
+    access.require_settings()?;
+    access.require_client(&id)?;
     if !is_safe_config_path(&req.path) {
         return Err(ApiError::bad_request("Unsafe path"));
     }
@@ -859,7 +876,9 @@ async fn pull(
     h: HeaderMap,
     Json(req): Json<Pull>,
 ) -> Result<Json<Value>> {
-    state.authorize_admin(&h)?;
+    let access = state.access(&h)?;
+    access.require_settings()?;
+    access.require_client(&req.client_id)?;
     let id = &req.client_id;
     let client = state
         .list_clients()?

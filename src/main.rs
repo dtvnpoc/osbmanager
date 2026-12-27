@@ -72,6 +72,19 @@ async fn run() -> Result<(), BoxError> {
         let state = state.clone();
         async move { prepare_docker(&state).await }
     });
+    // Settings edits and previews leave stored files behind; clear them out.
+    tokio::spawn({
+        let state = state.clone();
+        async move {
+            let mut every = tokio::time::interval(std::time::Duration::from_secs(6 * 3600));
+            every.tick().await; // the first run happened at startup
+            loop {
+                every.tick().await;
+                let state = state.clone();
+                let _ = tokio::task::spawn_blocking(move || state.prune_sync_files()).await;
+            }
+        }
+    });
 
     // The UI's page addresses (ui/src/routes.ts) get index.html with 200. Any other
     // unknown path still gets index.html, but as a 404, so the UI can send it home
@@ -94,6 +107,7 @@ async fn run() -> Result<(), BoxError> {
         "/sandboxes",
         "/connect",
         "/apps",
+        "/users",
         "/c/{*page}",
         // The device sign-in page a computer's "Connect to OSB Manager" opens.
         "/auth/device",

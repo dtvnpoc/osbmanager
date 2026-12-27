@@ -1,0 +1,112 @@
+.osb-user-add,
+.osb-user-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.osb-user-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.osb-user-row > .osb-input {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.osb-user-small {
+  font-size: 12px;
+  margin: 0;
+}
+
+.osb-user-list {
+  gap: 4px;
+}
+
+.osb-user-item {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.osb-user-item.is-disabled .osb-user-email {
+  opacity: 0.55;
+}
+
+.osb-user-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.osb-user-email {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.osb-user-chev {
+  flex: none;
+  transition: transform 120ms ease;
+}
+
+.osb-user-chev.is-open {
+  transform: rotate(180deg);
+}
+
+.osb-user-areas {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  gap: 6px 12px;
+}
+
+.osb-user-scope {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--card-border);
+  border-radius: 6px;
+}
+
+.osb-user-scope-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.osb-user-scope-label {
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.osb-user-scope-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+  gap: 4px 12px;
+  max-height: 12rem;
+  overflow-y: auto;
+}
+
+.osb-user-scope-list .osb-checkbox {
+  min-width: 0;
+}
+
+.osb-user-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}

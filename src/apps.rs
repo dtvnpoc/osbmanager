@@ -57,6 +57,8 @@ struct PendingCode {
     hash: String,
     expires: i64,
     name: String,
+    /// Who made the code; the paired device belongs to them.
+    user: String,
 }
 
 #[derive(Default)]
@@ -86,6 +88,9 @@ impl Apps {
 pub struct Device {
     pub id: String,
     pub name: String,
+    /// The manager user who paired it; it reaches only that user's clients.
+    /// `None` for devices from before users existed (they act as admin).
+    pub user: Option<String>,
     /// Becomes `true` when the device is revoked. Long-lived responses
     /// (event streams, sockets) must end when it does.
     pub revoked: watch::Receiver<bool>,
@@ -126,8 +131,8 @@ struct Pair {
     name: Option<String>,
 }
 
-/// Adds a device and returns its id and credential.
-fn insert(state: &AppState, name: &str, kind: &str) -> Result<(String, String)> {
+/// Adds a device for `user` and returns its id and credential.
+fn insert(state: &AppState, name: &str, kind: &str, user: &str) -> Result<(String, String)> {
     let conn = state.db.lock()?;
     let count: i64 = conn.query_row("SELECT count(*) FROM app_devices", [], |r| r.get(0))?;
     if count >= MAX_DEVICES {
@@ -138,26 +143,32 @@ fn insert(state: &AppState, name: &str, kind: &str) -> Result<(String, String)> 
     let id = uuid::Uuid::new_v4().to_string();
     let token = format!("osbapp_{}", random::<32>());
     conn.execute(
-        "INSERT INTO app_devices (id, name, kind, token_hash, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![id, name, kind, auth::token_hash(&token), auth::now()],
+        "INSERT INTO app_devices (id, name, kind, token_hash, created_at, user_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![id, name, kind, auth::token_hash(&token), auth::now(), user],
     )?;
     Ok((id, token))
 }
 
+/// Admins see every device (with its owner); members their own.
 async fn list(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Vec<Value>>> {
-    state.authorize_admin(&headers)?;
+    let access = state.access(&headers)?;
+    access.require(access.apps())?;
     let conn = state.db.lock()?;
     let mut statement = conn.prepare(
-        "SELECT id, name, kind, created_at, last_used_at FROM app_devices ORDER BY created_at DESC, id DESC",
+        "SELECT d.id, d.name, d.kind, d.created_at, d.last_used_at, u.email FROM app_devices d
+         LEFT JOIN users u ON u.id = d.user_id
+         WHERE ?1 OR d.user_id = ?2
+         ORDER BY d.created_at DESC, d.id DESC",
     )?;
     let rows = statement
-        .query_map([], |r| {
+        .query_map(params![access.admin(), access.user.id], |r| {
             Ok(json!({
                 "id": r.get::<_, String>(0)?,
                 "name": r.get::<_, String>(1)?,
                 "kind": r.get::<_, String>(2)?,
                 "created_at": r.get::<_, i64>(3)?,
                 "last_used_at": r.get::<_, Option<i64>>(4)?,
+                "owner": r.get::<_, Option<String>>(5)?,
             }))
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -169,9 +180,10 @@ async fn create(
     headers: HeaderMap,
     Json(body): Json<Create>,
 ) -> Result<Response> {
-    state.authorize_admin(&headers)?;
+    let access = state.access(&headers)?;
+    access.require(access.apps())?;
     let name = device_name(&body.name)?;
-    let (id, password) = insert(&state, &name, "password")?;
+    let (id, password) = insert(&state, &name, "password", &access.user.id)?;
     Ok(no_store(Json(
         json!({ "id": id, "name": name, "kind": "password", "password": password }),
     )))
@@ -182,7 +194,8 @@ async fn pair(
     headers: HeaderMap,
     Json(body): Json<Pair>,
 ) -> Result<Response> {
-    state.authorize_admin(&headers)?;
+    let access = state.access(&headers)?;
+    access.require(access.apps())?;
     let name = match body.name.as_deref().map(str::trim) {
         None | Some("") => DEFAULT_PAIRED_NAME.to_owned(),
         Some(name) => device_name(name)?,
@@ -199,6 +212,7 @@ async fn pair(
             hash: auth::token_hash(&code),
             expires: now + CODE_SECONDS,
             name,
+            user: access.user.id.clone(),
         });
     }
     let url = state.config.public_url.trim_end_matches('/');
@@ -216,13 +230,14 @@ async fn remove(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<StatusCode> {
-    state.authorize_admin(&headers)?;
+    let access = state.access(&headers)?;
+    access.require(access.apps())?;
     // Same lock order as `authenticate`: app state, then the database.
     let mut data = state.apps.lock()?;
-    let deleted = state
-        .db
-        .lock()?
-        .execute("DELETE FROM app_devices WHERE id = ?1", [&id])?;
+    let deleted = state.db.lock()?.execute(
+        "DELETE FROM app_devices WHERE id = ?1 AND (?2 OR user_id = ?3)",
+        params![id, access.admin(), access.user.id],
+    )?;
     if deleted == 0 {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "Device not found"));
     }
@@ -231,6 +246,25 @@ async fn remove(
     }
     data.last_used.remove(&id);
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// A user was disabled or removed: their devices are revoked at once.
+pub fn revoke_user(state: &AppState, user: &str) -> Result<()> {
+    let mut data = state.apps.lock()?;
+    let conn = state.db.lock()?;
+    let ids: Vec<String> = conn
+        .prepare("SELECT id FROM app_devices WHERE user_id = ?1")?
+        .query_map([user], |r| r.get(0))?
+        .collect::<std::result::Result<_, _>>()?;
+    conn.execute("DELETE FROM app_devices WHERE user_id = ?1", [user])?;
+    drop(conn);
+    for id in ids {
+        if let Some(revoked) = data.revocations.remove(&id) {
+            revoked.send_replace(true);
+        }
+        data.last_used.remove(&id);
+    }
+    Ok(())
 }
 
 /// The caller's address for failure counting: `CF-Connecting-IP` only when
@@ -289,11 +323,11 @@ fn no_store(body: impl IntoResponse) -> Response {
 }
 
 /// Takes a pairing code: single use, and only before it expires.
-fn take_code(data: &mut Data, code: &str, now: i64) -> Option<String> {
+fn take_code(data: &mut Data, code: &str, now: i64) -> Option<(String, String)> {
     data.pending.retain(|p| p.expires > now);
     let hash = auth::token_hash(code);
     let index = data.pending.iter().position(|p| p.hash == hash)?;
-    data.pending.remove(index).map(|p| p.name)
+    data.pending.remove(index).map(|p| (p.name, p.user))
 }
 
 const CONNECT_PAGE: &str = "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Pair with OSB Manager</title></head><body style=\"font-family:system-ui,sans-serif;background:#111;color:#eee;padding:2rem\"><p>Open this link in the OpenCode app, or scan the QR code.</p></body></html>";
@@ -320,7 +354,7 @@ async fn connect(
         Ok(data) => data,
         Err(error) => return error.into_response(),
     };
-    let Some(name) = (code.len() <= 64)
+    let Some((name, user)) = (code.len() <= 64)
         .then(|| take_code(&mut data, &code, now))
         .flatten()
     else {
@@ -334,7 +368,7 @@ async fn connect(
             .into_response();
     };
     drop(data);
-    match insert(&state, &name, "paired") {
+    match insert(&state, &name, "paired", &user) {
         Ok((_, token)) => no_store(Json(json!({ "token": token }))),
         Err(error) => error.into_response(),
     }
@@ -385,15 +419,21 @@ pub fn authenticate(
             .lock()
             .map_err(IntoResponse::into_response)?
             .query_row(
-                "SELECT id, name FROM app_devices WHERE token_hash = ?1",
+                "SELECT id, name, user_id FROM app_devices WHERE token_hash = ?1",
                 [auth::token_hash(password)],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                    ))
+                },
             )
             .optional()
             .map_err(|e| ApiError::from(e).into_response())?,
         None => None,
     };
-    let Some((id, name)) = found else {
+    let Some((id, name, user)) = found else {
         // Requests without any credential are not attempts: browsers and
         // probes send those to learn that the server wants a password.
         if presented && record_failure(&mut data, address(headers, peer), auth::now()) {
@@ -421,7 +461,12 @@ pub fn authenticate(
         .entry(id.clone())
         .or_insert_with(|| watch::channel(false).0)
         .subscribe();
-    Ok(Device { id, name, revoked })
+    Ok(Device {
+        id,
+        name,
+        user,
+        revoked,
+    })
 }
 
 /// OpenCode's cross-site check (`server/src/request-site.ts`, `cors.ts`): a
@@ -514,9 +559,14 @@ mod tests {
                 hash: auth::token_hash(code),
                 expires,
                 name: code.into(),
+                user: "u1".into(),
             });
         }
-        assert_eq!(take_code(&mut data, "a", 50).as_deref(), Some("a"));
+        assert_eq!(
+            take_code(&mut data, "a", 50),
+            Some(("a".into(), "u1".into())),
+            "the device goes to whoever made the code"
+        );
         assert_eq!(take_code(&mut data, "a", 50), None, "used");
         assert_eq!(take_code(&mut data, "b", 400), None, "expired");
         assert!(data.pending.is_empty());

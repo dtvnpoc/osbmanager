@@ -40,6 +40,9 @@ against the same OpenCode server and sessions:
   dashboard.
 - Permission requests (Allow once, Always allow, Deny) and questions
   (forms). Permission requests from other sessions show as notifications.
+- **Auto-approve permissions** (⋯ menu): also marks the open chat on the
+  server, so it and its subagents are allowed what they ask while VS Code
+  is closed. Deny rules still deny.
 - Context chips: the current file is attached by default (or the selection
   as an excerpt). **Ask OpenCode About Selection** (Ctrl+Alt+L) and the
   Explorer's **Add to OpenCode Context** add more. Files go to OpenCode as

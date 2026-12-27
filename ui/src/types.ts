@@ -13,6 +13,8 @@ export type Client = {
   compression: string | null
   conflicts: FileStamp[]
   synced_at: number | null
+  /** The signed-in user may revoke it (admins, or the member who connected it). */
+  can_revoke?: boolean
 }
 
 export type FileStamp = { path: string; sha256: string; size: number }
@@ -96,7 +98,14 @@ export type SandboxAction =
   | 'docker-off'
 export type Project = { id: string; name: string; directory: string }
 export type AddProjectResult = { project: Project } | { error: string }
-export type Permission = { id: string; action: string; resources: string[] }
+export type Permission = {
+  id: string
+  /** Who asked: the open session or one of its subagents (plugin 0.2.119+). */
+  sessionID?: string
+  action: string
+  resources: string[]
+  message?: string
+}
 
 export type InboxItem = {
   id: string
@@ -145,6 +154,8 @@ export type SessionInfo = Session & {
   model?: ModelRef | null
   cost?: number
   tokens?: TokenUsage
+  /** Server-side auto-approve for this session tree (plugin 0.2.119+). */
+  autoApprove?: boolean
 }
 
 export type ToolStatus = 'streaming' | 'running' | 'completed' | 'error'
@@ -285,9 +296,36 @@ export type LoginViewProps = {
   onLogin: (email: string, password: string) => void
 }
 
+/** What the signed-in user may do; the server checks every request too. */
+export type Capabilities = {
+  users: boolean
+  settings: boolean
+  connect: boolean
+  apps: boolean
+  sandbox_create: boolean
+  sandbox_admin: boolean
+  webhooks: boolean
+  all_clients: boolean
+}
+
+export type Me = { id: string; email: string; role: 'admin' | 'member'; can: Capabilities }
+
+export const NO_CAPABILITIES: Capabilities = {
+  users: false,
+  settings: false,
+  connect: false,
+  apps: false,
+  sandbox_create: false,
+  sandbox_admin: false,
+  webhooks: false,
+  all_clients: false,
+}
+
 export type ManagerViewProps = {
   terminalToken?: string
   email: string
+  /** The signed-in user; null while loading. */
+  me: Me | null
   clients: Client[]
   settings: Settings | null
   sessions: Session[]
@@ -349,6 +387,8 @@ export type ManagerViewProps = {
   onExport: () => Promise<boolean>
   onDelete: () => Promise<boolean>
   onArchive?: () => Promise<boolean>
+  /** Turns server-side auto-approve on or off for the open session and its subagents. */
+  onAutoApprove?: (on: boolean) => Promise<boolean>
   /** Moves the running reply's tools to the background so the session can take new prompts. */
   onBackground?: () => Promise<boolean>
   onSessionRestored?: () => void

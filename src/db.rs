@@ -94,6 +94,8 @@ impl Database {
         connection.execute_batch(crate::apps::SCHEMA)?;
         connection.execute_batch(crate::unified::SCHEMA)?;
         connection.execute_batch(crate::git_profile::SCHEMA)?;
+        // Last: it extends tables the others create.
+        connection.execute_batch(crate::users::SCHEMA)?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
         })

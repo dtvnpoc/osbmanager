@@ -107,29 +107,58 @@ fn hmac(message: &[u8]) -> [u8; 32] {
         .into()
 }
 
-fn access_value(sandbox: &str, expires: i64) -> String {
-    let signature = hmac(format!("{sandbox}\n{expires}").as_bytes());
-    format!("{expires}.{}", hex::encode(signature))
+/// `expires.user.signature`: bound to one sandbox and the user who opened
+/// it, so the proxy can check that user still may reach the sandbox.
+fn access_value(sandbox: &str, user: &str, expires: i64) -> String {
+    let signature = hmac(format!("{sandbox}\n{user}\n{expires}").as_bytes());
+    format!("{expires}.{user}.{}", hex::encode(signature))
 }
 
-fn access_valid(value: &str, sandbox: &str, now: i64) -> bool {
-    let Some((expires, signature)) = value.split_once('.') else {
-        return false;
-    };
-    let Ok(expires) = expires.parse::<i64>() else {
-        return false;
-    };
-    if expires <= now || expires > now + ACCESS_SECONDS + 60 {
-        return false;
+/// The user id of a valid cookie for this sandbox.
+fn access_user(value: &str, sandbox: &str, now: i64) -> Option<String> {
+    let mut parts = value.splitn(3, '.');
+    let (expires, user, signature) = (parts.next()?, parts.next()?, parts.next()?);
+    let expires = expires.parse::<i64>().ok()?;
+    if expires <= now || expires > now + ACCESS_SECONDS + 60 || user.len() > 64 {
+        return None;
     }
-    let expected = access_value(sandbox, expires);
-    let expected = expected.split_once('.').map(|(_, s)| s).unwrap_or_default();
-    expected.len() == signature.len()
+    let expected = access_value(sandbox, user, expires);
+    let expected = expected
+        .rsplit_once('.')
+        .map(|(_, s)| s)
+        .unwrap_or_default();
+    let same = expected.len() == signature.len()
         && expected
             .bytes()
             .zip(signature.bytes())
             .fold(0_u8, |acc, (a, b)| acc | (a ^ b))
-            == 0
+            == 0;
+    same.then(|| user.to_owned())
+}
+
+/// Whether the user still may open this sandbox (enabled, with access).
+/// Cached briefly: VS Code makes many requests per second.
+fn user_may_open(state: &AppState, user: &str, sandbox: &str) -> bool {
+    type Seen = Mutex<HashMap<(String, String), (bool, Instant)>>;
+    static SEEN: OnceLock<Seen> = OnceLock::new();
+    let seen = SEEN.get_or_init(Default::default);
+    let key = (user.to_owned(), sandbox.to_owned());
+    if let Some((ok, at)) = seen.lock().ok().and_then(|m| m.get(&key).copied()) {
+        if at.elapsed() < Duration::from_secs(15) {
+            return ok;
+        }
+    }
+    let ok = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|conn| crate::users::access_for_user(&conn, user).ok().flatten())
+        .is_some_and(|access| access.sandbox(sandbox));
+    if let Ok(mut map) = seen.lock() {
+        map.retain(|_, (_, at)| at.elapsed() < Duration::from_secs(60));
+        map.insert(key, (ok, Instant::now()));
+    }
+    ok
 }
 
 /// Every `name=value` pair from the request's Cookie headers.
@@ -162,14 +191,15 @@ async fn open_code(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Response> {
-    state.authorize_admin(&headers)?;
     let id = validate_id(&id)?.to_owned();
+    let access = state.access(&headers)?;
+    access.require_sandbox(&id)?;
     resolve(&state, &id, true).await?;
     let expires = crate::auth::now() + ACCESS_SECONDS;
     let base = base_path(&id);
     let cookie = format!(
         "{ACCESS_COOKIE}={}; Path={base}; Max-Age={ACCESS_SECONDS}; HttpOnly; SameSite=Strict{}",
-        access_value(&id, expires),
+        access_value(&id, &access.user.id, expires),
         secure(&state)
     );
     let mut response = Json(json!({ "url": format!("{base}/") })).into_response();
@@ -294,9 +324,12 @@ async fn proxy(
     let id = id.to_owned();
     let headers = request.headers();
 
+    let now = crate::auth::now();
     let allowed = cookies(headers)
         .iter()
-        .any(|(name, value)| name == ACCESS_COOKIE && access_valid(value, &id, crate::auth::now()));
+        .filter(|(name, _)| name == ACCESS_COOKIE)
+        .filter_map(|(_, value)| access_user(value, &id, now))
+        .any(|user| user_may_open(&state, &user, &id));
     if !allowed {
         return (
             StatusCode::FORBIDDEN,
@@ -537,20 +570,19 @@ mod tests {
     #[test]
     fn access_cookie_is_bound_to_one_sandbox_and_expires() {
         let now = 1_000_000;
-        let value = access_value(ID, now + 60);
-        assert!(access_valid(&value, ID, now));
-        assert!(!access_valid(&value, OTHER, now));
-        assert!(!access_valid(&value, ID, now + 61));
-        let (expires, signature) = value.split_once('.').unwrap();
-        let forged = format!("{}.{signature}", expires.parse::<i64>().unwrap() + 1);
-        assert!(!access_valid(&forged, ID, now));
-        assert!(!access_valid("garbage", ID, now));
+        let value = access_value(ID, "u1", now + 60);
+        assert_eq!(access_user(&value, ID, now).as_deref(), Some("u1"));
+        assert!(access_user(&value, OTHER, now).is_none());
+        assert!(access_user(&value, ID, now + 61).is_none());
+        let (expires, rest) = value.split_once('.').unwrap();
+        let forged = format!("{}.{rest}", expires.parse::<i64>().unwrap() + 1);
+        assert!(access_user(&forged, ID, now).is_none());
+        // Another user's id with this signature is refused.
+        let signature = value.rsplit_once('.').unwrap().1;
+        assert!(access_user(&format!("{expires}.u2.{signature}"), ID, now).is_none());
+        assert!(access_user("garbage", ID, now).is_none());
         // Too far in the future is refused even with a valid signature.
-        assert!(!access_valid(
-            &access_value(ID, now + 10 * ACCESS_SECONDS),
-            ID,
-            now
-        ));
+        assert!(access_user(&access_value(ID, "u1", now + 10 * ACCESS_SECONDS), ID, now).is_none());
     }
 
     #[test]

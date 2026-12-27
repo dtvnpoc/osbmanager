@@ -91,7 +91,7 @@ function DockerSwitch({
 /* ---------- Connect guide ---------- */
 
 /** osbplugin release whose installer the Connect page offers; matches OSBPLUGIN_REF in deploy/Dockerfile. */
-const SETUP_VERSION = '0.2.118'
+const SETUP_VERSION = '0.2.119'
 
 function isLocalUrl(url: string) {
   return /^https?:\/\/(localhost|127\.|\[::1\]|0\.0\.0\.0)/i.test(url)
@@ -248,6 +248,7 @@ export function HomePage({
   sandboxes,
   onSandboxAction,
   sessionStatus,
+  me,
 }: ManagerViewProps & {
   query: string
   onQuery: (value: string) => void
@@ -326,6 +327,7 @@ export function HomePage({
                 {client.location || '—'} · {shortId(client.id)}
               </div>
               <div className="osb-client-tags">
+                {me?.can.settings ? (
                 <Tag
                   tone={
                     client.sync_error || client.conflicts.length ? 'bad' : upToDate ? 'ok' : 'warn'
@@ -346,6 +348,7 @@ export function HomePage({
                     ? ' / updating'
                     : ''}
                 </Tag>
+                ) : null}
                 {client.sync_error ? (
                   <span className="osb-client-error osb-wrap">{syncErrorText(client.sync_error)}</span>
                 ) : null}
@@ -364,16 +367,18 @@ export function HomePage({
                   VS Code
                 </Btn>
               ) : null}
-              <Btn
-                size="xs"
-                variant="outline"
-                disabled={busy || !client.sync}
-                onClick={() => onSync(client.id)}
-              >
-                Sync now
-              </Btn>
+              {me?.can.settings ? (
+                <Btn
+                  size="xs"
+                  variant="outline"
+                  disabled={busy || !client.sync}
+                  onClick={() => onSync(client.id)}
+                >
+                  Sync now
+                </Btn>
+              ) : null}
               {/* A sandbox's client is managed from the Sandboxes page (stop, update, delete). */}
-              {sandboxes.some((s) => s.client_id === client.id) ? null : (
+              {sandboxes.some((s) => s.client_id === client.id) || client.can_revoke === false ? null : (
                 <ConfirmButton
                   label="Revoke"
                   confirmLabel="Confirm revoke"
@@ -510,14 +515,17 @@ export function SandboxesPage({
   syncApi,
   onCreateSandbox,
   onSandboxAction,
+  me,
 }: ManagerViewProps) {
   const [name, setName] = useState('')
+  const can = me?.can
 
   return (
     <Page
       title="Sandboxes"
       hint="Isolated containers with OpenCode and the plugin preinstalled. Requires Docker to be enabled on the server."
     >
+      {can?.sandbox_create ? (
       <form
         className="osb-inline"
         onSubmit={(e) => {
@@ -538,6 +546,7 @@ export function SandboxesPage({
           Create sandbox
         </Btn>
       </form>
+      ) : null}
 
       <Notice tone="info" title="Persistent workspace">
         Each sandbox keeps its own workspace and OpenCode data in a folder on the Docker host, and
@@ -547,7 +556,7 @@ export function SandboxesPage({
       </Notice>
 
       {sandboxes.length === 0 ? (
-        <Empty>No sandboxes.</Empty>
+        <Empty>{can?.sandbox_create || can?.all_clients ? 'No sandboxes.' : 'No sandboxes shared with you.'}</Empty>
       ) : (
         <ul className="osb-list">
           {sandboxes.map((s) => {
@@ -622,11 +631,13 @@ export function SandboxesPage({
                     </Switch.Control>
                     <Switch.Label>VS Code settings sync</Switch.Label>
                   </Switch.Root>
-                  <DockerSwitch
-                    sandbox={s}
-                    disabled={busy || revoked || s.status === 'creating'}
-                    onChange={(on) => onSandboxAction(s.id, on ? 'docker-on' : 'docker-off')}
-                  />
+                  {can?.sandbox_admin ? (
+                    <DockerSwitch
+                      sandbox={s}
+                      disabled={busy || revoked || s.status === 'creating'}
+                      onChange={(on) => onSandboxAction(s.id, on ? 'docker-on' : 'docker-off')}
+                    />
+                  ) : null}
                 </div>
                 <div className="osb-item-actions osb-sandbox-actions">
                   {running && s.code ? (
@@ -685,8 +696,12 @@ export function SandboxesPage({
         </p>
       ) : null}
 
-      <VscodeProfileCard api={syncApi} />
-      <GitProfileCard api={syncApi} />
+      {me?.role === 'admin' ? (
+        <>
+          <VscodeProfileCard api={syncApi} />
+          <GitProfileCard api={syncApi} />
+        </>
+      ) : null}
     </Page>
   )
 }

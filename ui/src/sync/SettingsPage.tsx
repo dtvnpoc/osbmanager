@@ -63,7 +63,10 @@ export function SettingsPage({
   syncApi: api,
   onSettings,
   onRefresh,
+  me,
 }: ManagerViewProps) {
+  // Webhooks are admin only.
+  const shown = tabs.filter((t) => t !== 'Webhooks' || !!me?.can.webhooks)
   const [tab, setTab] = useState<Tab>('Overview')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -128,7 +131,7 @@ export function SettingsPage({
         >
           <div className="sync-tabs">
             <Tabs.List aria-label="Settings sections">
-              {tabs.map((t) => (
+              {shown.map((t) => (
                 <Tabs.Trigger key={t} value={t} disabled={busy}>
                   {t}
                 </Tabs.Trigger>
@@ -167,9 +170,11 @@ export function SettingsPage({
             <Tabs.Content value="Files">
               <Files {...props} />
             </Tabs.Content>
-            <Tabs.Content value="Webhooks">
-              <WebhooksSettings api={api} clients={clients} />
-            </Tabs.Content>
+            {me?.can.webhooks ? (
+              <Tabs.Content value="Webhooks">
+                <WebhooksSettings api={api} clients={clients} />
+              </Tabs.Content>
+            ) : null}
             <Tabs.Content value="Appearance">
               <AppearanceSettings />
             </Tabs.Content>

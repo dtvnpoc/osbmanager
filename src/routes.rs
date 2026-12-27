@@ -52,6 +52,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/clients", get(clients))
         .route("/api/clients/{id}", delete(revoke_client))
         .route("/api/client/retire", post(retire_client))
+        .merge(crate::users::routes())
         .merge(crate::sync::routes())
         .route("/api/clients/{id}/rpc", post(client_rpc))
         .route("/ws/client", get(client_socket))
@@ -89,7 +90,7 @@ struct SessionResponse {
 }
 
 async fn setup_status(State(state): State<AppState>) -> Result<Json<Value>> {
-    Ok(Json(json!({ "required": state.admin_email()?.is_none() })))
+    Ok(Json(json!({ "required": state.setup_required()? })))
 }
 
 async fn setup(
@@ -113,15 +114,14 @@ async fn login(
 }
 
 async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<StatusCode> {
-    state.authorize_admin(&headers)?;
+    state.access(&headers)?;
     state.logout(&headers)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// The signed-in user and what the UI should offer them.
 async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
-    state.authorize_admin(&headers)?;
-    let email = state.admin_email()?.ok_or_else(ApiError::unauthorized)?;
-    Ok(Json(json!({ "email": email })))
+    Ok(Json(state.access(&headers)?.summary()))
 }
 
 #[derive(Deserialize)]
@@ -178,7 +178,7 @@ async fn device_code(
     {
         return Err(oauth_error("invalid_request"));
     }
-    if state.admin_email()?.is_none() {
+    if state.setup_required()? {
         return Err(ApiError::unavailable("Manager setup is required"));
     }
 
@@ -186,11 +186,14 @@ async fn device_code(
     // making the code, so the computer gets its token right away.
     if let Some(code) = request.setup_code.as_deref() {
         let mut conn = state.db.lock()?;
-        if !take_setup_code(&conn, code)? {
+        let Some(maker) = take_setup_code(&conn, code)? else {
             return Err(ApiError::new(StatusCode::FORBIDDEN, "invalid_setup_code"));
-        }
+        };
+        // A member's code: the computer is theirs, so they reach it.
+        let owner = crate::users::member_id(&conn, maker.as_deref())?;
         let transaction = conn.transaction()?;
-        let (client_id, access_token) = insert_client(&transaction, name, &request.location)?;
+        let (client_id, access_token) =
+            insert_client(&transaction, name, &request.location, owner.as_deref())?;
         transaction.commit()?;
         drop(conn);
         state.bridge.disconnect(&client_id);
@@ -244,15 +247,28 @@ async fn device_code(
 /// Uses up a setup code. A wrong code counts against every live code; each
 /// is dropped after [`SETUP_CODE_FAILURES`] wrong tries, so its 6 digits
 /// cannot be guessed.
-fn take_setup_code(conn: &duckdb::Connection, code: &str) -> Result<bool> {
+/// Returns who made the code (`Some(maker)`), or `None` when it is not valid.
+fn take_setup_code(conn: &duckdb::Connection, code: &str) -> Result<Option<Option<String>>> {
     let now = auth::now();
     conn.execute("DELETE FROM setup_codes WHERE expires_at <= ?1", [now])?;
     let valid = code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit());
-    let used = valid
-        && conn.execute(
-            "DELETE FROM setup_codes WHERE code_hash = ?1",
-            [auth::token_hash(code)],
-        )? == 1;
+    let mut maker = None;
+    if valid {
+        let hash = auth::token_hash(code);
+        let found: Option<Option<String>> = conn
+            .query_row(
+                "SELECT user_id FROM setup_codes WHERE code_hash = ?1",
+                [&hash],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if found.is_some()
+            && conn.execute("DELETE FROM setup_codes WHERE code_hash = ?1", [&hash])? == 1
+        {
+            maker = found;
+        }
+    }
+    let used = maker.is_some();
     if !used {
         conn.execute("UPDATE setup_codes SET failures = failures + 1", [])?;
         conn.execute(
@@ -260,12 +276,13 @@ fn take_setup_code(conn: &duckdb::Connection, code: &str) -> Result<bool> {
             [SETUP_CODE_FAILURES],
         )?;
     }
-    Ok(used)
+    Ok(maker)
 }
 
 /// A one-time 6-digit code for the Connect page's setup command.
 async fn create_setup_code(State(state): State<AppState>, headers: HeaderMap) -> Result<Response> {
-    state.authorize_admin(&headers)?;
+    let access = state.access(&headers)?;
+    access.require(access.connect())?;
     let conn = state.db.lock()?;
     let now = auth::now();
     conn.execute("DELETE FROM setup_codes WHERE expires_at <= ?1", [now])?;
@@ -289,8 +306,12 @@ async fn create_setup_code(State(state): State<AppState>, headers: HeaderMap) ->
         }
     };
     conn.execute(
-        "INSERT INTO setup_codes (code_hash, expires_at) VALUES (?1, ?2)",
-        params![auth::token_hash(&code), now + SETUP_CODE_SECONDS],
+        "INSERT INTO setup_codes (code_hash, expires_at, user_id) VALUES (?1, ?2, ?3)",
+        params![
+            auth::token_hash(&code),
+            now + SETUP_CODE_SECONDS,
+            access.user.id
+        ],
     )?;
     let mut response =
         Json(json!({ "code": code, "expires_in": SETUP_CODE_SECONDS })).into_response();
@@ -307,7 +328,8 @@ async fn device_request(
     headers: HeaderMap,
     Path(code): Path<String>,
 ) -> Result<Json<Value>> {
-    state.authorize_admin(&headers)?;
+    let access = state.access(&headers)?;
+    access.require(access.connect())?;
     let code: String = code.chars().filter(char::is_ascii_alphanumeric).collect();
     let conn = state.db.lock()?;
     conn.query_row(
@@ -354,9 +376,10 @@ async fn device_token(
 
     let code_hash = auth::token_hash(&request.device_code);
     let mut conn = state.db.lock()?;
-    let grant: Option<(String, String, i64, i64, i64, i64)> = conn
+    type Grant = (String, String, i64, i64, i64, i64, Option<String>);
+    let grant: Option<Grant> = conn
         .query_row(
-            "SELECT name, location, expires_at, last_poll_at, interval_seconds, decision
+            "SELECT name, location, expires_at, last_poll_at, interval_seconds, decision, approved_by
              FROM device_grants WHERE device_code_hash = ?1",
             [&code_hash],
             |row| {
@@ -367,11 +390,12 @@ async fn device_token(
                     row.get(3)?,
                     row.get(4)?,
                     row.get(5)?,
+                    row.get(6)?,
                 ))
             },
         )
         .optional()?;
-    let (name, location, expires_at, last_poll_at, interval, decision) =
+    let (name, location, expires_at, last_poll_at, interval, decision, approved_by) =
         grant.ok_or_else(|| oauth_error("expired_token"))?;
     let now = auth::now();
 
@@ -399,8 +423,10 @@ async fn device_token(
         return Err(oauth_error("authorization_pending"));
     }
 
+    let owner = crate::users::member_id(&conn, approved_by.as_deref())?;
     let transaction = conn.transaction()?;
-    let (client_id, access_token) = insert_client(&transaction, &name, &location)?;
+    let (client_id, access_token) =
+        insert_client(&transaction, &name, &location, owner.as_deref())?;
     transaction.execute(
         "DELETE FROM device_grants WHERE device_code_hash = ?1",
         [code_hash],
@@ -421,7 +447,8 @@ async fn pending_devices(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<Value>>> {
-    state.authorize_admin(&headers)?;
+    let access = state.access(&headers)?;
+    access.require(access.connect())?;
     let conn = state.db.lock()?;
     let mut statement = conn.prepare(
         "SELECT user_code, name, location FROM device_grants
@@ -445,12 +472,13 @@ fn decide_device(
     user_code: &str,
     decision: i32,
 ) -> Result<StatusCode> {
-    state.authorize_admin(headers)?;
+    let access = state.access(headers)?;
+    access.require(access.connect())?;
     let conn = state.db.lock()?;
     let changed = conn.execute(
-        "UPDATE device_grants SET decision = ?1
+        "UPDATE device_grants SET decision = ?1, approved_by = ?4
          WHERE user_code = ?2 AND decision = 0 AND expires_at > ?3",
-        params![decision, user_code, auth::now()],
+        params![decision, user_code, auth::now(), access.user.id],
     )?;
     if changed == 0 {
         Err(ApiError::new(
@@ -482,8 +510,8 @@ async fn clients(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<ClientSummary>>> {
-    state.authorize_admin(&headers)?;
-    Ok(Json(state.list_clients()?))
+    let access = state.access(&headers)?;
+    Ok(Json(state.visible_clients(&access)?))
 }
 
 async fn revoke_client(
@@ -491,7 +519,19 @@ async fn revoke_client(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<StatusCode> {
-    state.authorize_admin(&headers)?;
+    // Admins, and members for computers they brought in themselves.
+    let access = state.access(&headers)?;
+    if !access.admin() {
+        let owner: Option<String> = state
+            .db
+            .lock()?
+            .query_row("SELECT owner_id FROM clients WHERE id = ?1", [&id], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .flatten();
+        access.require(owner.as_deref() == Some(access.user.id.as_str()))?;
+    }
     let sandbox = crate::sandbox::owns_client(&state, &id)?;
     state.revoke_client(&id)?;
     if sandbox {
@@ -534,7 +574,7 @@ async fn client_rpc(
     Path(client_id): Path<String>,
     Json(request): Json<RpcRequest>,
 ) -> Result<Json<Value>> {
-    state.authorize_admin(&headers)?;
+    state.access(&headers)?.require_client(&client_id)?;
     validate_rpc(&request.method, &request.params)?;
     let result = state
         .bridge

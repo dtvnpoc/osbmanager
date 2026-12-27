@@ -13,7 +13,7 @@ import {
   rebaseDrafts,
   type Drafts,
 } from './drafts'
-import type { PromptExtra } from './types'
+import type { Me, PromptExtra } from './types'
 import type { PluginBundle } from './plugins/host'
 import { PluginHost, type PluginApi, type PluginListEntry } from './plugins/PluginHost'
 import type { HostState, RpcReply } from './plugins/protocol'
@@ -92,14 +92,14 @@ const CLIENT_VIEWS = new Set([
   'archives',
   'import',
   'plugins',
-  'api',
-  'workspace',
 ])
 
 export default function App() {
   const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) ?? '')
   const [setupRequired, setSetupRequired] = useState<boolean | null>(null)
   const [email, setEmail] = useState('')
+  const [me, setMe] = useState<Me | null>(null)
+  const canSettingsRef = useRef(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -205,6 +205,8 @@ export default function App() {
     tokenRef.current = ''
     setToken('')
     setEmail('')
+    setMe(null)
+    canSettingsRef.current = false
     setClients([])
     setSettings(null)
     setSandboxes([])
@@ -286,7 +288,7 @@ export default function App() {
     setClients(nextClients)
     setSandboxes(nextSandboxes)
 
-    if (includeSettings) {
+    if (includeSettings && canSettingsRef.current) {
       const nextSettings = await request<Settings>(requestToken, '/api/sync')
       if (tokenRef.current === requestToken) {
         setSettings(nextSettings)
@@ -329,9 +331,12 @@ export default function App() {
     const load = async () => {
       running = true
       try {
-        const me = await request<{ email: string }>(token, '/api/me')
+        const user = await request<Me>(token, '/api/me')
         if (active) {
-          setEmail(me.email)
+          setEmail(user.email)
+          setMe(user)
+          canSettingsRef.current = !!user.can?.settings
+          if (!user.can?.settings) setSettings(null)
           await refresh(token, true)
         }
       } catch (caught) {
@@ -400,6 +405,21 @@ export default function App() {
       clearSession()
     }
   }, [liveSnap.connection, token, clearSession])
+
+  // An admin changed this user's access: reload who they are and what they see.
+  const accessEpoch = liveSnap.accessEpoch ?? 0
+  useEffect(() => {
+    if (!accessEpoch || !token) return
+    void request<Me>(token, '/api/me')
+      .then((user) => {
+        if (tokenRef.current !== token) return
+        setMe(user)
+        canSettingsRef.current = !!user.can?.settings
+        if (!user.can?.settings) setSettings(null)
+        return refresh(token, true)
+      })
+      .catch((caught) => handleError(caught, token))
+  }, [accessEpoch, token, refresh, handleError])
 
   useEffect(() => {
     if (!token || !selectedClient || !selectedOnline) return
@@ -703,9 +723,17 @@ export default function App() {
   )
 
   // The status feed knows about new permission/form requests even without events.
+  // A subagent's request is filed under the subagent's own session, so any
+  // change on this client counts; permissions.list keeps only this session's tree.
   const pendingKey = (() => {
-    const entry = clientStatus?.get(selectedSession)
-    return entry ? `${entry.pending.permissions}/${entry.pending.forms}` : ''
+    if (!clientStatus || !selectedSession) return ''
+    let key = ''
+    for (const [id, entry] of clientStatus) {
+      if (entry.pending.permissions || entry.pending.forms || id === selectedSession) {
+        key += `${id}:${entry.pending.permissions}/${entry.pending.forms};`
+      }
+    }
+    return key
   })()
   useEffect(() => {
     if (!pendingKey || !liveCapableRef.current) return
@@ -1145,6 +1173,7 @@ export default function App() {
           )
         }
         email={email}
+        me={me}
         publicUrl={window.location.origin}
         clients={clients}
         settings={settings}
@@ -1450,6 +1479,23 @@ export default function App() {
               onResult: (data) => downloadJson(`session-${sessionID}.json`, data),
             },
           )
+        }}
+        onAutoApprove={async (on) => {
+          const ok = await sessionCall<{ autoApprove: boolean; approved: number }>(
+            'sessions.autoApprove',
+            { on },
+            {
+              onResult: (result) => {
+                setSessionInfo((info) => (info ? { ...info, autoApprove: result.autoApprove } : info))
+                if (result.approved) setPermissions([])
+              },
+            },
+          )
+          if (ok) {
+            setNotice(on ? 'Auto-approve is on for this session and its subagents' : 'Auto-approve is off')
+            void loadDetail({ permissions: true, info: true })
+          }
+          return ok
         }}
         onArchive={async () => {
           const requestToken = tokenRef.current

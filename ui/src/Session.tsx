@@ -33,6 +33,7 @@ import {
   LuSendHorizontal,
   LuFolderInput,
   LuArrowRightLeft,
+  LuShieldCheck,
 } from 'react-icons/lu'
 import { useContextMenu, type MenuItem } from './ContextMenu'
 import { addFiles, mentionOffsets, releasePreviews, type Pending } from './attachments'
@@ -164,17 +165,22 @@ function useNarrow() {
 function PermissionCard({
   permission,
   onPermission,
+  fromSubagent,
 }: {
   permission: Permission
   onPermission: ManagerViewProps['onPermission']
+  fromSubagent?: boolean
 }) {
   return (
     <div className="osb-perm" role="alert">
       <div className="osb-perm-head">
-        <span className="osb-perm-label">Permission requested</span>
+        <span className="osb-perm-label">
+          {fromSubagent ? 'Subagent asks for permission' : 'Permission requested'}
+        </span>
         <span className="osb-mono osb-perm-id">{shortId(permission.id)}</span>
       </div>
       <div className="osb-perm-action osb-wrap">{permission.action}</div>
+      {permission.message ? <div className="osb-muted osb-wrap">{permission.message}</div> : null}
       {permission.resources.length ? (
         <ul className="osb-perm-res osb-mono">
           {permission.resources.map((resource, index) => (
@@ -1272,6 +1278,19 @@ export function SessionPage(
       icon: <LuArrowRightLeft {...ICON_SMALL} />,
       onSelect: () => { closePopup(); props.onMoveDialog!('client') },
     }] : []),
+    ...(hasSession && client?.online && atLeast(clientVersion, '0.2.119') && props.onAutoApprove ? [{
+      id: 'auto-approve',
+      label: info?.autoApprove ? '✓ Auto-approve (on)' : 'Auto-approve permissions',
+      title: info?.autoApprove
+        ? 'On: this session and its subagents are allowed what they ask, on the computer itself. Deny rules still apply. Click to turn off.'
+        : 'Allow what this session and its subagents ask, on the computer itself, even with no browser open. Deny rules still apply.',
+      icon: <LuShieldCheck {...ICON_SMALL} />,
+      onSelect: () => {
+        closePopup()
+        const on = !info?.autoApprove
+        void work(on ? 'Turning on auto-approve…' : 'Turning off auto-approve…', () => props.onAutoApprove!(on), false)
+      },
+    }] : []),
     ...(hasSession && client?.online && !running && !sending && atLeast(clientVersion, '0.2.104') && props.onArchive ? [{
       id: 'archive', label: 'Archive session', icon: <LuArchive {...ICON_SMALL} />,
       onSelect: () => {
@@ -1856,6 +1875,7 @@ export function SessionPage(
                 key={permission.id}
                 permission={permission}
                 onPermission={onPermission}
+                fromSubagent={!!permission.sessionID && permission.sessionID !== selectedSession}
               />
             ))}
             {forms.map((form) => (

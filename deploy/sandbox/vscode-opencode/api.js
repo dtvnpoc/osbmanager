@@ -124,6 +124,25 @@ class OpenCode {
     return (await this.request('GET', `/api/session/${encodeURIComponent(id)}`))?.data
   }
 
+  /**
+   * Server-side auto-approve (osbplugin 0.2.119+): a flag on the root session's
+   * metadata. The plugin allows what that session and its subagents ask, even
+   * with VS Code closed; deny rules still deny. Returns the root session id.
+   * @param {string} id @param {boolean} on
+   */
+  async setAutoApprove(id, on) {
+    let info = await this.session(id)
+    for (let depth = 0; info?.parentID && depth < 16; depth++) info = await this.session(info.parentID)
+    if (!info?.id) throw new Error('Session not found')
+    const metadata = { ...(info.metadata && typeof info.metadata === 'object' ? info.metadata : {}) }
+    if (metadata.osbAutoApprove === true && on) return info.id
+    if (on) metadata.osbAutoApprove = true
+    else delete metadata.osbAutoApprove
+    // OpenCode replaces the whole metadata object.
+    await this.request('PATCH', `/api/session/${encodeURIComponent(info.id)}`, { metadata })
+    return info.id
+  }
+
   /** @param {string} [title] */
   async createSession(title) {
     const body = { location: { directory: this.directory }, ...(title ? { title } : {}) }

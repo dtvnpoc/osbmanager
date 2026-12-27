@@ -425,11 +425,17 @@ class Chat {
     await Promise.resolve(
       vscode.workspace.getConfiguration('osbOpencode').update?.('autoApprove', on, vscode.ConfigurationTarget?.Global ?? true),
     ).catch(() => undefined)
+    // On the server too, so the open chat keeps going with VS Code closed.
+    if (this.sessionID) await this.api.setAutoApprove(this.sessionID, on).catch(() => undefined)
     if (on) {
       const sessions = new Set([...this.busy, ...(this.sessionID ? [this.sessionID] : [])])
       await Promise.all([...sessions].map((s) => this.approvePending(s)))
     }
-    this.post({ toast: on ? 'Auto-approve is on: permission requests are allowed once without asking.' : 'Auto-approve is off.' })
+    this.post({
+      toast: on
+        ? 'Auto-approve is on: this chat and its subagents are allowed what they ask, also with VS Code closed. Deny rules still apply.'
+        : 'Auto-approve is off.',
+    })
   }
 
   /** @param {string} session */
@@ -492,6 +498,7 @@ class Chat {
     this.todos = []
     this.inbox = []
     await this.context.workspaceState.update('osbOpencode.session', id)
+    if (this.autoApprove) void this.api.setAutoApprove(id, true).catch(() => undefined)
     await this.refresh({ messages: true, requests: true })
   }
 
@@ -885,6 +892,7 @@ class Chat {
       this.sessionID = id
       this.draft = false
       await this.context.workspaceState.update('osbOpencode.session', id)
+      if (this.autoApprove) await this.api.setAutoApprove(id, true).catch(() => undefined)
       // Agent and model picked while the chat was still a draft.
       const { agent, model } = this.selection
       if (agent && this.agents.some((a) => a.id === agent)) await this.api.switchAgent(id, agent).catch(() => undefined)

@@ -980,7 +980,7 @@
             [icon('folder'), h('span', { class: 'ellipsis', text: state.workspace || state.workspaceName || 'Workspace' })],
           ),
           state.autoApprove
-            ? h('button', { type: 'button', class: 'pill auto-on', title: 'Permission requests are allowed once without asking. Click to turn off.', onclick: () => post({ type: 'autoApprove', on: false }) }, [icon('shield'), 'Auto-approve'])
+            ? h('button', { type: 'button', class: 'pill auto-on', title: 'This chat and its subagents are allowed what they ask, also with VS Code closed. Deny rules still apply. Click to turn off.', onclick: () => post({ type: 'autoApprove', on: false }) }, [icon('shield'), 'Auto-approve'])
             : '',
         ]),
       )

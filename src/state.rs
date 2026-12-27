@@ -4,6 +4,7 @@ use crate::{
     db::Database,
     settings::FileStamp,
     sync::SyncStore,
+    users::{self, Access},
     ApiError, Result,
 };
 use axum::http::{HeaderMap, StatusCode};
@@ -47,6 +48,11 @@ pub struct ClientSummary {
     pub online: bool,
     pub applied_revision: Option<i64>,
     pub sync_error: Option<String>,
+    /// Whether the signed-in user may revoke it: admins, and members for
+    /// computers they brought in.
+    pub can_revoke: bool,
+    #[serde(skip)]
+    owner: Option<String>,
 }
 
 #[derive(Clone)]
@@ -86,17 +92,21 @@ impl AppState {
         )?);
         let setup_code_hash = {
             let conn = db.lock().map_err(|error| error.message().to_owned())?;
-            let has_admin: bool =
-                conn.query_row("SELECT EXISTS (SELECT 1 FROM admin)", [], |row| row.get(0))?;
+            users::migrate(&conn).map_err(|error| error.message().to_owned())?;
+            let has_admin = users::count(&conn).map_err(|error| error.message().to_owned())? > 0;
             if has_admin {
                 None
             } else if let (Some(email), Some(password)) = (initial_email, initial_password) {
                 let hash = auth::hash_password(&email, &password)
                     .map_err(|error| error.message().to_owned())?;
-                conn.execute(
-                    "INSERT INTO admin (id, email, password_hash) VALUES (1, ?1, ?2)",
-                    params![email, hash],
-                )?;
+                users::insert(
+                    &conn,
+                    &email,
+                    &hash,
+                    users::Role::Admin,
+                    &Default::default(),
+                )
+                .map_err(|error| error.message().to_owned())?;
                 None
             } else {
                 let setup_code = auth::random_token();
@@ -124,11 +134,14 @@ impl AppState {
         })
     }
 
-    pub fn admin_email(&self) -> Result<Option<String>> {
-        let conn = self.db.lock()?;
-        Ok(conn
-            .query_row("SELECT email FROM admin WHERE id = 1", [], |row| row.get(0))
-            .optional()?)
+    /// Deletes stored sync files the current settings no longer use (blocking).
+    pub fn prune_sync_files(&self) {
+        self.sync.prune_unused(&self.db);
+    }
+
+    /// Whether the first admin still has to be created.
+    pub fn setup_required(&self) -> Result<bool> {
+        Ok(users::count(&*self.db.lock()?)? == 0)
     }
 
     pub async fn complete_setup(
@@ -155,32 +168,35 @@ impl AppState {
         }
 
         let conn = self.db.lock()?;
-        conn.execute(
-            "INSERT INTO admin (id, email, password_hash) VALUES (1, ?1, ?2)",
-            params![email, password_hash],
+        if users::count(&conn)? > 0 {
+            return Err(ApiError::unauthorized());
+        }
+        let user = users::insert(
+            &conn,
+            &email,
+            &password_hash,
+            users::Role::Admin,
+            &Default::default(),
         )?;
         *setup_code_hash = None;
         drop(conn);
         drop(setup_code_hash);
 
-        self.create_admin_session()
+        self.create_session(&user)
     }
 
     pub async fn login(&self, email: String, password: String) -> Result<String> {
         self.record_login_attempt()?;
-        if password.len() > 1024 {
+        if password.len() > 1024 || email.len() > 254 {
             return Err(ApiError::unauthorized());
         }
 
-        let (admin_email, password_hash): (String, String) = {
-            let conn = self.db.lock()?;
-            conn.query_row(
-                "SELECT email, password_hash FROM admin WHERE id = 1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?
-            .ok_or_else(ApiError::unauthorized)?
+        let found = users::credentials(&*self.db.lock()?, &email)?;
+        // An unknown email still costs a hash check, so timing does not tell
+        // which emails have accounts.
+        let (user, password_hash) = match found {
+            Some((id, hash)) => (Some(id), hash),
+            None => (None, dummy_hash().to_owned()),
         };
 
         let password_matches =
@@ -188,10 +204,9 @@ impl AppState {
                 .await
                 .map_err(|_| ApiError::internal("Login failed"))?;
 
-        if password_matches && email == admin_email {
-            self.create_admin_session()
-        } else {
-            Err(ApiError::unauthorized())
+        match user {
+            Some(user) if password_matches => self.create_session(&user),
+            _ => Err(ApiError::unauthorized()),
         }
     }
 
@@ -205,35 +220,28 @@ impl AppState {
         Ok(())
     }
 
-    /// Checks an admin session token given outside an HTTP header.
-    pub fn admin_token_valid(&self, token: &str) -> Result<bool> {
+    /// The signed-in user's access for a session token given outside an HTTP
+    /// header (sockets). `None` when the session ended or the user was disabled.
+    pub fn token_access(&self, token: &str) -> Result<Option<Access>> {
         if !crate::live::token_shape_ok(token) {
-            return Ok(false);
+            return Ok(None);
         }
         let conn = self.db.lock()?;
-        Ok(conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM admin_sessions WHERE token_hash = ?1 AND expires_at > ?2)",
-            params![auth::token_hash(token), auth::now()],
-            |row| row.get(0),
-        )?)
+        match users::user_for_session(&conn, &auth::token_hash(token))? {
+            Some(user) => Ok(Some(users::resolve(&conn, user)?)),
+            None => Ok(None),
+        }
     }
 
-    pub fn authorize_admin(&self, headers: &HeaderMap) -> Result<()> {
-        let token_hash = auth::token_hash(auth::bearer(headers)?);
-        let conn = self.db.lock()?;
-        let authorized: bool = conn.query_row(
-            "SELECT EXISTS (
-                SELECT 1 FROM admin_sessions WHERE token_hash = ?1 AND expires_at > ?2
-            )",
-            params![token_hash, auth::now()],
-            |row| row.get(0),
-        )?;
+    /// The signed-in user behind `Authorization: Bearer`, any role.
+    pub fn access(&self, headers: &HeaderMap) -> Result<Access> {
+        let token = auth::bearer(headers)?;
+        self.token_access(token)?.ok_or_else(ApiError::unauthorized)
+    }
 
-        if authorized {
-            Ok(())
-        } else {
-            Err(ApiError::unauthorized())
-        }
+    /// Admin-only routes: 401 without a session, 403 for members.
+    pub fn authorize_admin(&self, headers: &HeaderMap) -> Result<()> {
+        self.access(headers)?.require_admin()
     }
 
     pub fn client_for(&self, headers: &HeaderMap) -> Result<(String, String)> {
@@ -273,7 +281,7 @@ impl AppState {
 
     pub fn provision_client(&self, name: &str, location: &str) -> Result<(String, String)> {
         let conn = self.db.lock()?;
-        insert_client(&conn, name, location)
+        insert_client(&conn, name, location, None)
     }
 
     /// Gives an existing client a new token and drops its current connection.
@@ -328,10 +336,21 @@ impl AppState {
         Ok(())
     }
 
+    /// The clients this user may see.
+    pub fn visible_clients(&self, access: &Access) -> Result<Vec<ClientSummary>> {
+        let mut clients = self.list_clients()?;
+        clients.retain(|c| access.client(&c.id));
+        for client in &mut clients {
+            client.can_revoke =
+                access.admin() || client.owner.as_deref() == Some(access.user.id.as_str());
+        }
+        Ok(clients)
+    }
+
     pub fn list_clients(&self) -> Result<Vec<ClientSummary>> {
         let conn = self.db.lock()?;
         let mut statement = conn.prepare(
-            "SELECT id, name, location, applied_revision, sync_error, conflicts, synced_at
+            "SELECT id, name, location, applied_revision, sync_error, conflicts, synced_at, owner_id
              FROM clients ORDER BY name, id",
         )?;
         let rows = statement.query_map([], |row| {
@@ -352,6 +371,8 @@ impl AppState {
                 location: row.get(2)?,
                 applied_revision: row.get(3)?,
                 sync_error: row.get(4)?,
+                can_revoke: true,
+                owner: row.get(7)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -426,7 +447,7 @@ impl AppState {
         Ok(())
     }
 
-    fn create_admin_session(&self) -> Result<String> {
+    fn create_session(&self, user_id: &str) -> Result<String> {
         let token = auth::random_token();
         let conn = self.db.lock()?;
         conn.execute(
@@ -434,20 +455,32 @@ impl AppState {
             [auth::now()],
         )?;
         conn.execute(
-            "INSERT INTO admin_sessions (token_hash, expires_at) VALUES (?1, ?2)",
+            "INSERT INTO admin_sessions (token_hash, expires_at, user_id) VALUES (?1, ?2, ?3)",
             params![
                 auth::token_hash(&token),
-                auth::now() + ADMIN_SESSION_SECONDS
+                auth::now() + ADMIN_SESSION_SECONDS,
+                user_id
             ],
         )?;
         Ok(token)
     }
 }
 
+/// A valid Argon2 hash of a random password, checked when the email is unknown.
+fn dummy_hash() -> &'static str {
+    static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HASH.get_or_init(|| {
+        auth::hash_password("nobody@invalid", &auth::random_token()).unwrap_or_default()
+    })
+}
+
+/// `owner`: the member who brought this computer in (their setup code or
+/// approval), so they reach it; `None` for admins and sandboxes.
 pub fn insert_client(
     conn: &duckdb::Connection,
     name: &str,
     location: &str,
+    owner: Option<&str>,
 ) -> Result<(String, String)> {
     let token = auth::random_token();
     // The same computer and folder enrolling again (lost enrollment file, a new
@@ -469,8 +502,8 @@ pub fn insert_client(
     }
     let id = uuid::Uuid::new_v4().to_string();
     conn.execute(
-        "INSERT INTO clients (id, name, location, token_hash) VALUES (?1, ?2, ?3, ?4)",
-        params![id, name, location, auth::token_hash(&token)],
+        "INSERT INTO clients (id, name, location, token_hash, owner_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![id, name, location, auth::token_hash(&token), owner],
     )?;
     Ok((id, token))
 }

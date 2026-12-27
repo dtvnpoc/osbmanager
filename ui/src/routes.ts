@@ -6,8 +6,8 @@
  *   /c/:client                 sessions (home)
  *   /c/:client/s/:session      a session
  *   /c/:client/new             a new session draft
- *   /c/:client/archives | import | plugins | workspace | opencode-api
- *   /apps | /settings | /sandboxes | /connect
+ *   /c/:client/archives | import | plugins
+ *   /apps | /settings | /sandboxes | /connect | /users
  *   /auth/device[/:code]       device sign-in page (DeviceAuth.tsx, outside the shell)
  */
 
@@ -21,8 +21,7 @@ export type View =
   | 'sandboxes'
   | 'connect'
   | 'plugins'
-  | 'api'
-  | 'workspace'
+  | 'users'
 
 export type Route = { view: View; clientId?: string; sessionId?: string; draft?: boolean }
 
@@ -30,9 +29,10 @@ const CLIENT_PAGES: Record<string, View> = {
   archives: 'archives',
   import: 'import',
   plugins: 'plugins',
-  workspace: 'workspace',
-  'opencode-api': 'api',
 }
+
+/** Removed pages; their old links open the client's sessions. */
+const RETIRED_CLIENT_PAGES = new Set(['workspace', 'opencode-api'])
 
 const GLOBAL_PAGES: Record<string, View> = {
   apps: 'apps',
@@ -41,6 +41,7 @@ const GLOBAL_PAGES: Record<string, View> = {
   settings: 'settings',
   sandboxes: 'sandboxes',
   connect: 'connect',
+  users: 'users',
 }
 
 const slugOf = (view: View) =>
@@ -66,6 +67,7 @@ export function parseRoute(pathname: string): Route | null {
   if (parts.length === 2) return { view: 'home', clientId }
   if (parts.length === 3 && parts[2] === 'new') return { view: 'session', clientId, draft: true }
   if (parts.length === 3 && CLIENT_PAGES[parts[2]]) return { view: CLIENT_PAGES[parts[2]], clientId }
+  if (parts.length === 3 && RETIRED_CLIENT_PAGES.has(parts[2])) return { view: 'home', clientId }
   if (parts.length === 4 && parts[2] === 's') return { view: 'session', clientId, sessionId: parts[3] }
   return null
 }

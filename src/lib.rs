@@ -18,6 +18,7 @@ mod streams;
 mod sync;
 pub mod tunnel;
 pub mod unified;
+pub mod users;
 mod vault;
 mod vscode_profile;
 pub mod webhooks;

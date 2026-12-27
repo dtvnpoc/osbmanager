@@ -120,10 +120,17 @@ impl Vault {
         let hash = hex::encode(Sha256::digest(bytes));
         let path = self.path(&hash)?;
         if !path.is_file() {
-            fs::create_dir_all(path.parent().unwrap()).map_err(storage_error)?;
+            let parent = path.parent().unwrap();
+            fs::create_dir_all(parent).map_err(storage_error)?;
             let tmp = path.with_extension(uuid::Uuid::new_v4().to_string());
             let data = self.seal(&hash, bytes)?;
-            if let Err(e) = private_write(&tmp, &data).and_then(|_| fs::rename(&tmp, &path)) {
+            let write = || private_write(&tmp, &data).and_then(|_| fs::rename(&tmp, &path));
+            // Cleanup may have removed an empty shard folder in between.
+            let written = write().or_else(|_| {
+                let _ = fs::remove_file(&tmp);
+                fs::create_dir_all(parent).and_then(|_| write())
+            });
+            if let Err(e) = written {
                 let _ = fs::remove_file(&tmp);
                 if !path.is_file() {
                     return Err(storage_error(e));
@@ -145,27 +152,98 @@ impl Vault {
         })
     }
 
-    pub fn prune(&self, keep: &HashSet<String>) -> std::io::Result<()> {
+    /// Deletes blobs nothing references that are over a day old (previews and
+    /// pulls in progress use younger ones), and shard folders left empty.
+    pub fn prune(&self, keep: &HashSet<String>) -> std::io::Result<usize> {
+        let old = |meta: &fs::Metadata, secs: u64| {
+            meta.modified()
+                .ok()
+                .and_then(|m| m.elapsed().ok())
+                .is_some_and(|d| d.as_secs() > secs)
+        };
+        let mut removed = 0;
         for prefix in fs::read_dir(&self.blobs)? {
             let prefix = prefix?;
             if !prefix.file_type()?.is_dir() {
                 continue;
             }
+            let mut left = 0;
             for file in fs::read_dir(prefix.path())? {
                 let file = file?;
                 let hash = file.file_name().to_string_lossy().into_owned();
-                if digest_valid(&hash)
-                    && !keep.contains(&hash)
-                    && file
-                        .metadata()?
-                        .modified()?
-                        .elapsed()
-                        .is_ok_and(|d| d.as_secs() > 86400)
-                {
+                if digest_valid(&hash) && !keep.contains(&hash) && old(&file.metadata()?, 86400) {
                     fs::remove_file(file.path())?;
+                    removed += 1;
+                } else {
+                    left += 1;
                 }
             }
+            // Only folders untouched for an hour, so a store that just made
+            // one is not raced; a later run removes the rest.
+            if left == 0 && old(&prefix.metadata()?, 3600) {
+                let _ = fs::remove_dir(prefix.path());
+            }
         }
-        Ok(())
+        Ok(removed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    fn age(path: &Path, secs: u64) {
+        let when = SystemTime::now() - Duration::from_secs(secs);
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(when)
+            .unwrap();
+    }
+
+    #[test]
+    fn prune_removes_old_unused_blobs_and_their_empty_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let kept = vault.store(b"kept").unwrap().sha256;
+        let old = vault.store(b"old").unwrap().sha256;
+        let fresh = vault.store(b"fresh").unwrap().sha256;
+        for hash in [&kept, &old] {
+            age(&vault.path(hash).unwrap(), 2 * 86400);
+        }
+        let shard = |h: &str| dir.path().join("blobs").join(&h[..2]);
+        // An empty folder from an earlier run, old enough to go.
+        let stale = dir.path().join("blobs").join("zz");
+        fs::create_dir(&stale).unwrap();
+        let mut keep = HashSet::new();
+        keep.insert(kept.clone());
+
+        // Folder times only count once a run finds them empty; age them now.
+        let removed = vault.prune(&keep).unwrap();
+        assert_eq!(removed, 1);
+        assert!(vault.read(&kept).is_ok());
+        assert!(vault.read(&fresh).is_ok(), "younger than a day stays");
+        assert!(vault.read(&old).is_err());
+        assert!(stale.exists(), "a new empty folder waits an hour");
+
+        let dir_age = |p: &Path| {
+            let f = fs::File::open(p).unwrap();
+            f.set_modified(SystemTime::now() - Duration::from_secs(7200))
+                .unwrap();
+        };
+        dir_age(&stale);
+        if shard(&old) != shard(&kept) && shard(&old) != shard(&fresh) {
+            dir_age(&shard(&old));
+        }
+        vault.prune(&keep).unwrap();
+        assert!(!stale.exists());
+        if shard(&old) != shard(&kept) && shard(&old) != shard(&fresh) {
+            assert!(!shard(&old).exists());
+        }
+        // Storing into a removed shard folder works.
+        assert_eq!(vault.store(b"old").unwrap().sha256, old);
+        assert!(vault.read(&old).is_ok());
     }
 }

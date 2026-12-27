@@ -11,6 +11,8 @@ type AppDevice = {
   kind: 'password' | 'paired'
   created_at: number
   last_used_at: number | null
+  /** Who paired it (shown to admins); its app sees only that user's clients. */
+  owner?: string | null
 }
 
 type PairResult = {
@@ -385,6 +387,12 @@ export function OpenCodeApps({ api }: { api: SyncApi }) {
                       <span>Added {formatTime(app.created_at)}</span>
                       <span className="osb-app-sep">•</span>
                       <span>Last used {formatTime(app.last_used_at)}</span>
+                      {app.owner ? (
+                        <>
+                          <span className="osb-app-sep">•</span>
+                          <span className="osb-ellipsis" title={`Paired by ${app.owner}`}>{app.owner}</span>
+                        </>
+                      ) : null}
                     </div>
                   </div>
                   <div className="osb-app-actions">

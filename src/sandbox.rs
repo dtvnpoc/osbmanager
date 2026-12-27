@@ -153,6 +153,8 @@ pub(crate) struct Pending {
     id: String,
     name: String,
     error: Option<String>,
+    /// The member creating it, so they see it before its row exists.
+    owner: Option<String>,
 }
 
 fn pending_list(state: &AppState) -> Result<std::sync::MutexGuard<'_, Vec<Pending>>> {
@@ -163,10 +165,20 @@ fn pending_list(state: &AppState) -> Result<std::sync::MutexGuard<'_, Vec<Pendin
 }
 
 /// Pending entries not yet stored as sandboxes, as `creating` or `failed`.
+#[cfg(test)]
 fn pending_summaries(state: &AppState, stored: &[StoredSandbox]) -> Result<Vec<SandboxSummary>> {
+    pending_summaries_for(state, stored, &crate::users::Access::full())
+}
+
+fn pending_summaries_for(
+    state: &AppState,
+    stored: &[StoredSandbox],
+    access: &crate::users::Access,
+) -> Result<Vec<SandboxSummary>> {
     Ok(pending_list(state)?
         .iter()
         .filter(|p| !stored.iter().any(|row| row.id == p.id))
+        .filter(|p| access.sandbox(&p.id) || p.owner.as_deref() == Some(access.user.id.as_str()))
         .map(|p| SandboxSummary {
             path: format!("{}/{}", state.config.sandbox_root, p.id),
             id: p.id.clone(),
@@ -292,8 +304,8 @@ async fn set_vscode_sync(
     Path(id): Path<String>,
     Json(request): Json<VscodeSync>,
 ) -> Result<StatusCode> {
-    state.authorize_admin(&headers)?;
     let id = validate_id(&id)?;
+    state.access(&headers)?.require_sandbox(id)?;
     crate::vscode_profile::set_sandbox_sync(&state, id, request.enabled)?;
     state
         .live
@@ -305,11 +317,12 @@ async fn list_sandboxes(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<SandboxSummary>>> {
-    state.authorize_admin(&headers)?;
+    let access = state.access(&headers)?;
     let runtime = runtime_states().await;
 
-    let rows = stored_sandboxes(&state)?;
-    let mut sandboxes = pending_summaries(&state, &rows)?;
+    let mut rows = stored_sandboxes(&state)?;
+    rows.retain(|row| access.sandbox(&row.id));
+    let mut sandboxes = pending_summaries_for(&state, &rows, &access)?;
     // The row is stored just before its container exists; until creation
     // finishes, report it as creating rather than missing. A failed update
     // keeps its row and reports the error.
@@ -382,7 +395,9 @@ async fn create_sandbox(
     headers: HeaderMap,
     Json(request): Json<CreateSandbox>,
 ) -> Result<(StatusCode, Json<SandboxSummary>)> {
-    state.authorize_admin(&headers)?;
+    let access = state.access(&headers)?;
+    access.require(access.sandbox_create())?;
+    let owner = access.owner().map(str::to_owned);
     let engine = engine().await?;
     let name = validate_name(&request.name)?;
     let id = uuid::Uuid::new_v4().to_string();
@@ -390,6 +405,7 @@ async fn create_sandbox(
         id: id.clone(),
         name: name.clone(),
         error: None,
+        owner: owner.clone(),
     });
 
     let task = (state.clone(), id.clone(), name.clone());
@@ -397,7 +413,7 @@ async fn create_sandbox(
         let (state, id, name) = task;
         let work = tokio::spawn({
             let (state, id) = (state.clone(), id.clone());
-            async move { provision(&state, &engine, &id, &name).await }
+            async move { provision(&state, &engine, &id, &name, owner.as_deref()).await }
         });
         let error = match work.await {
             Ok(Ok(())) => None,
@@ -432,7 +448,8 @@ async fn recreate_sandbox(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<(StatusCode, Json<SandboxSummary>)> {
-    state.authorize_admin(&headers)?;
+    let access = state.access(&headers)?;
+    access.require_sandbox(&id)?;
     let engine = engine().await?;
     let row = find_sandbox(&state, &id)?;
     row.check_root(&state)?;
@@ -450,6 +467,7 @@ async fn recreate_sandbox(
             id: row.id.clone(),
             name: row.name.clone(),
             error: None,
+            owner: None,
         });
     }
     let summary = SandboxSummary {
@@ -541,7 +559,13 @@ pub(crate) async fn code_target(state: &AppState, engine: &Engine, id: &str) -> 
     engine.code_target(&container, network.as_deref()).await
 }
 
-async fn provision(state: &AppState, engine: &Engine, id: &str, name: &str) -> Result<()> {
+async fn provision(
+    state: &AppState,
+    engine: &Engine,
+    id: &str,
+    name: &str,
+    owner: Option<&str>,
+) -> Result<()> {
     let _guard = state.sandbox_lock.lock().await;
     if !engine.image_exists(&state.config.sandbox_image).await? {
         engine.pull_image(&state.config.sandbox_image).await?;
@@ -564,9 +588,9 @@ async fn provision(state: &AppState, engine: &Engine, id: &str, name: &str) -> R
             let conn = state.db.lock()?;
             conn.execute(
                 "INSERT INTO sandboxes
-                 (id, name, client_id, container_name, state, created_at, host_root)
-                 VALUES (?1, ?2, ?3, ?4, 'active', ?5, ?6)",
-                params![id, name, client_id, container, auth::now(), root],
+                 (id, name, client_id, container_name, state, created_at, host_root, owner_id)
+                 VALUES (?1, ?2, ?3, ?4, 'active', ?5, ?6, ?7)",
+                params![id, name, client_id, container, auth::now(), root, owner],
             )?;
         }
         engine.create_sandbox(&spec).await?;
@@ -615,7 +639,7 @@ async fn change_state(
     id: String,
     action: Action,
 ) -> Result<Json<SandboxSummary>> {
-    state.authorize_admin(&headers)?;
+    state.access(&headers)?.require_sandbox(&id)?;
     let engine = engine().await?;
     let _guard = state.sandbox_lock.lock().await;
     let row = find_sandbox(&state, &id)?;
@@ -668,7 +692,11 @@ async fn delete_sandbox(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<StatusCode> {
-    state.authorize_admin(&headers)?;
+    let access = state.access(&headers)?;
+    let own_pending = pending_list(&state)?
+        .iter()
+        .any(|p| p.id == id && p.owner.as_deref() == Some(access.user.id.as_str()));
+    access.require(own_pending || access.sandbox(&id))?;
     // A failed creation left nothing behind but its list entry.
     if dismiss_pending(&state, validate_id(&id)?)? {
         return Ok(StatusCode::NO_CONTENT);
@@ -1071,6 +1099,7 @@ mod tests {
                 id: id.into(),
                 name: name.into(),
                 error: None,
+                owner: None,
             });
         }
         let listed = pending_summaries(&state, &[]).unwrap();

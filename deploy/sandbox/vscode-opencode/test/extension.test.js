@@ -477,6 +477,7 @@ test('activates, renders the chat and sends prompts with file attachments', asyn
     for (let i = 0; i < 200 && !repliesRef.length; i++) await new Promise((r) => setTimeout(r, 20))
     assert.deepEqual(repliesRef, [{ id: 'per_1', decision: 'once' }])
     assert.ok(posted.some((m) => /Auto-approve is on/.test(m.toast || '')))
+    assert.ok(patches.some((p) => p.metadata?.osbAutoApprove === true), 'marked on the server')
     await until((s) => s.autoApprove === true && s.permissions.length === 0)
     // New requests are answered as they come, also for other sessions' events of the open one.
     pendingRef.push('per_2')
@@ -485,6 +486,8 @@ test('activates, renders the chat and sends prompts with file attachments', asyn
     assert.deepEqual(repliesRef.at(-1), { id: 'per_2', decision: 'once' })
     receive({ type: 'autoApprove', on: false })
     await until((s) => s.autoApprove === false)
+    for (let i = 0; i < 200 && !patches.some((p) => p.metadata && !('osbAutoApprove' in p.metadata)); i++) await new Promise((r) => setTimeout(r, 20))
+    assert.deepEqual(patches.filter((p) => p.metadata).at(-1), { metadata: {} }, 'mark cleared on the server')
 
     // "New chat" makes a draft: no session until the first message, which then goes to it.
     const before = createdRef.length

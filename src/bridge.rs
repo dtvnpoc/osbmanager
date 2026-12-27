@@ -514,6 +514,11 @@ pub fn validate_rpc(method: &str, params: &Value) -> Result<()> {
                 && rules.session()
                 && rules.text("directory", 4096)
         }
+        "sessions.autoApprove" => {
+            rules.only(&["sessionID", "on"])
+                && rules.session()
+                && rules.params.get("on").is_some_and(Value::is_boolean)
+        }
         "permissions.reply" => {
             rules.only(&["sessionID", "requestID", "decision"])
                 && rules.session()
@@ -736,6 +741,17 @@ mod tests {
         assert!(validate_rpc("sessions.prompt", &json!({"sessionID": "s", "text": "hi"})).is_ok());
         assert!(validate_rpc("shell.exec", &json!({})).is_err());
         assert!(validate_rpc("sessions.list", &json!({"directory": "/"})).is_err());
+        assert!(validate_rpc(
+            "sessions.autoApprove",
+            &json!({"sessionID": "s", "on": true})
+        )
+        .is_ok());
+        assert!(validate_rpc(
+            "sessions.autoApprove",
+            &json!({"sessionID": "s", "on": "yes"})
+        )
+        .is_err());
+        assert!(validate_rpc("sessions.autoApprove", &json!({"sessionID": "s"})).is_err());
         assert!(validate_rpc(
             "permissions.reply",
             &json!({"sessionID": "s", "requestID": "r", "decision": "allow"})

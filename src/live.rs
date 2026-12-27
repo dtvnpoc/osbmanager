@@ -43,6 +43,15 @@ struct Browser {
     overflow: watch::Sender<bool>,
     /// client id -> watched session ids
     watching: HashMap<String, HashSet<String>>,
+    /// Clients this browser's user may see; `None` for all. Kept current by
+    /// the socket task, which re-reads the user's access.
+    allowed: Option<HashSet<String>>,
+}
+
+impl Browser {
+    fn sees(&self, client: &str) -> bool {
+        self.allowed.as_ref().is_none_or(|set| set.contains(client))
+    }
 }
 
 struct Ticket {
@@ -123,8 +132,14 @@ impl LiveHub {
             "type": "status", "client": client, "sessions": changed,
             "removed": removed, "full": full,
         });
-        broadcast(&mut inner, |_| true, &message);
+        broadcast(&mut inner, |b| b.sees(client), &message);
         transitions
+    }
+
+    /// A user's access changed: every browser re-checks its user at once.
+    pub fn access_changed(&self) {
+        let mut inner = self.lock();
+        broadcast(&mut inner, |_| true, &json!({ "type": "access" }));
     }
 
     /// A client's agents, models, plugins or MCP servers changed; viewers refetch them.
@@ -133,7 +148,7 @@ impl LiveHub {
         if inner.controls.contains_key(client) {
             broadcast(
                 &mut inner,
-                |_| true,
+                |b| b.sees(client),
                 &json!({ "type": "catalog", "client": client }),
             );
         }
@@ -187,7 +202,7 @@ impl LiveHub {
         }
         if had_status {
             let message = Self::snapshot(inner, client);
-            broadcast(inner, |_| true, &message);
+            broadcast(inner, |b| b.sees(client), &message);
         }
         broadcast(inner, |_| true, &json!({ "type": "clients" }));
     }
@@ -205,6 +220,7 @@ impl LiveHub {
 
     fn add_browser(
         &self,
+        allowed: Option<HashSet<String>>,
     ) -> (
         u64,
         Vec<Value>,
@@ -219,6 +235,7 @@ impl LiveHub {
         let snapshots = inner
             .status
             .keys()
+            .filter(|client| allowed.as_ref().is_none_or(|set| set.contains(*client)))
             .map(|client| Self::snapshot(&inner, client))
             .collect();
         inner.browsers.insert(
@@ -227,9 +244,36 @@ impl LiveHub {
                 tx,
                 overflow,
                 watching: HashMap::new(),
+                allowed,
             },
         );
         (id, snapshots, rx, overflow_rx)
+    }
+
+    /// The user's reach changed. Returns false when the browser lost a client
+    /// it could see: it must reconnect so its snapshot drops that client.
+    fn set_browser_allowed(&self, browser: u64, allowed: Option<HashSet<String>>) -> bool {
+        let mut inner = self.lock();
+        let Some(entry) = inner.browsers.get_mut(&browser) else {
+            return true;
+        };
+        if entry.allowed == allowed {
+            return true;
+        }
+        let lost = match (&entry.allowed, &allowed) {
+            (_, None) => false,
+            (None, Some(_)) => true,
+            (Some(old), Some(new)) => !old.is_subset(new),
+        };
+        entry.allowed = allowed;
+        !lost
+    }
+
+    fn browser_sees(&self, browser: u64, client: &str) -> bool {
+        self.lock()
+            .browsers
+            .get(&browser)
+            .is_some_and(|b| b.sees(client))
     }
 
     /// Replaces what one browser watches on one client.
@@ -433,13 +477,20 @@ impl LiveHub {
         }
         if frame["type"] == "gap" {
             let message = json!({ "type": "gap", "client": client });
-            broadcast(&mut inner, |b| b.watching.contains_key(client), &message);
+            broadcast(
+                &mut inner,
+                |b| b.sees(client) && b.watching.contains_key(client),
+                &message,
+            );
             return;
         }
         let Some(events) = frame["events"].as_array() else {
             return;
         };
         for browser in inner.browsers.values() {
+            if !browser.sees(client) {
+                continue;
+            }
             let Some(watched) = browser.watching.get(client) else {
                 continue;
             };
@@ -569,7 +620,10 @@ pub async fn run_browser(state: AppState, mut socket: WebSocket) {
             .and_then(|v| v["token"].as_str().map(str::to_owned)),
         _ => None,
     };
-    let Some(token) = token.filter(|t| state.admin_token_valid(t).unwrap_or(false)) else {
+    let access = token
+        .as_deref()
+        .and_then(|t| state.token_access(t).ok().flatten());
+    let (Some(token), Some(access)) = (token, access) else {
         let _ = socket
             .send(Message::Close(Some(axum::extract::ws::CloseFrame {
                 code: 4401,
@@ -579,7 +633,7 @@ pub async fn run_browser(state: AppState, mut socket: WebSocket) {
         return;
     };
     let hub = state.live.clone();
-    let (id, snapshots, mut rx, mut overflow) = hub.add_browser();
+    let (id, snapshots, mut rx, mut overflow) = hub.add_browser(access.client_set());
     // RPC answers come back from their own tasks, so a slow call never holds up others.
     let (reply_tx, mut replies) = mpsc::channel::<Value>(MAX_RPC_IN_FLIGHT);
     let rpc_slots = Arc::new(tokio::sync::Semaphore::new(MAX_RPC_IN_FLIGHT));
@@ -596,9 +650,10 @@ pub async fn run_browser(state: AppState, mut socket: WebSocket) {
                 break;
             }
             _ = ping.tick() => {
-                if !state.admin_token_valid(&token).unwrap_or(false) {
-                    close = Some((4401, "unauthorized"));
-                    break;
+                match recheck(&state, &hub, id, &token) {
+                    Recheck::Same => {}
+                    Recheck::Gone => { close = Some((4401, "unauthorized")); break }
+                    Recheck::Narrowed => { close = Some((4403, "access changed")); break }
                 }
                 if !send_browser(&mut socket, Message::Ping(Vec::new().into())).await { break }
             }
@@ -609,6 +664,15 @@ pub async fn run_browser(state: AppState, mut socket: WebSocket) {
                 }
             } => {
                 let Some(frame) = outbound else { break };
+                // An admin changed someone's access: re-check now, not at the next ping.
+                if frame["type"] == "access" {
+                    match recheck(&state, &hub, id, &token) {
+                        Recheck::Same => {}
+                        Recheck::Gone => { close = Some((4401, "unauthorized")); break }
+                        Recheck::Narrowed => { close = Some((4403, "access changed")); break }
+                    }
+                    continue;
+                }
                 if !send_browser(&mut socket, Message::Text(frame.to_string().into())).await { break }
             }
             Some(reply) = replies.recv() => {
@@ -627,6 +691,7 @@ pub async fn run_browser(state: AppState, mut socket: WebSocket) {
                 }
                 if frame["type"] != "watch" { continue }
                 let Some(client) = frame["client"].as_str().filter(|c| c.len() <= 64) else { continue };
+                if !hub.browser_sees(id, client) { continue }
                 let sessions: HashSet<String> = frame["sessions"]
                     .as_array()
                     .into_iter()
@@ -695,9 +760,10 @@ fn start_rpc(
             return;
         };
         let result = async {
-            if !state.admin_token_valid(&token).unwrap_or(false) {
-                return Err(crate::ApiError::unauthorized());
-            }
+            let access = state
+                .token_access(&token)?
+                .ok_or_else(crate::ApiError::unauthorized)?;
+            access.require_client(&client)?;
             crate::bridge::validate_rpc(&method, &params)?;
             state.bridge.call(&client, method, params).await
         }
@@ -710,6 +776,29 @@ fn start_rpc(
         };
         let _ = replies.send(reply).await;
     });
+}
+
+enum Recheck {
+    Same,
+    /// Signed out, session ended or user disabled.
+    Gone,
+    /// The user lost a client; the browser reconnects for a fresh snapshot.
+    Narrowed,
+}
+
+fn recheck(state: &AppState, hub: &LiveHub, browser: u64, token: &str) -> Recheck {
+    match state.token_access(token) {
+        Ok(Some(access)) => {
+            if hub.set_browser_allowed(browser, access.client_set()) {
+                Recheck::Same
+            } else {
+                Recheck::Narrowed
+            }
+        }
+        Ok(None) => Recheck::Gone,
+        // A database hiccup is not a reason to drop the user.
+        Err(_) => Recheck::Same,
+    }
 }
 
 async fn send_browser(socket: &mut WebSocket, message: Message) -> bool {
@@ -803,7 +892,7 @@ mod tests {
     #[test]
     fn slow_browser_signals_recovery_even_when_queue_is_full() {
         let hub = LiveHub::default();
-        let (_id, _, mut rx, overflow) = hub.add_browser();
+        let (_id, _, mut rx, overflow) = hub.add_browser(None);
         for _ in 0..=BROWSER_QUEUE {
             broadcast(&mut hub.lock(), |_| true, &json!({ "type": "clients" }));
         }
@@ -818,8 +907,8 @@ mod tests {
     async fn events_reach_only_browsers_watching_the_session() {
         let hub = LiveHub::default();
         hub.lock().events.insert("c".into(), 1);
-        let (a, _, mut rx_a, _) = hub.add_browser();
-        let (b, _, mut rx_b, _) = hub.add_browser();
+        let (a, _, mut rx_a, _) = hub.add_browser(None);
+        let (b, _, mut rx_b, _) = hub.add_browser(None);
         hub.set_browser_watch(a, "c", HashSet::from(["s1".to_owned()]));
         hub.set_browser_watch(b, "c", HashSet::from(["s2".to_owned()]));
         let _ = rx_a.try_recv();

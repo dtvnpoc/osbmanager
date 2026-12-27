@@ -1120,6 +1120,11 @@ function SideNav({ view, clientId, onNavigate }: { view: View; clientId: string;
   return (
     <nav className="osb-side-nav" aria-label="Manager">
       {NAV.slice(0, NAV_SHOWN).map(item)}
+      {expanded ? (
+        <div id="osb-side-more" className="osb-side-group">
+          {NAV.slice(NAV_SHOWN).map(item)}
+        </div>
+      ) : null}
       <button
         type="button"
         className="osb-side-item osb-side-more"
@@ -1132,11 +1137,6 @@ function SideNav({ view, clientId, onNavigate }: { view: View; clientId: string;
         <span className="osb-ellipsis">{expanded ? 'Less' : 'More…'}</span>
         <LuChevronDown {...ICON_SMALL} className={'osb-ico osb-side-more-chev' + (expanded ? ' is-open' : '')} />
       </button>
-      {expanded ? (
-        <div id="osb-side-more" className="osb-side-group">
-          {NAV.slice(NAV_SHOWN).map(item)}
-        </div>
-      ) : null}
       <div className="osb-side-divider" />
     </nav>
   )

@@ -91,10 +91,7 @@ function DockerSwitch({
 /* ---------- Connect guide ---------- */
 
 /** osbplugin release whose installer the Connect page offers; matches OSBPLUGIN_REF in deploy/Dockerfile. */
-const SETUP_VERSION = '0.2.117'
-// The GitHub release tarball: npm's @thedtvn/osb-setup is stuck at an old
-// version until its workflow can publish (Trusted Publisher on npmjs.com).
-const SETUP_PACKAGE = `https://github.com/dtvnpoc/osbplugin/releases/download/v${SETUP_VERSION}/thedtvn-osb-setup-${SETUP_VERSION}.tgz`
+const SETUP_VERSION = '0.2.118'
 
 function isLocalUrl(url: string) {
   return /^https?:\/\/(localhost|127\.|\[::1\]|0\.0\.0\.0)/i.test(url)
@@ -133,7 +130,7 @@ export function ConnectGuide({ publicUrl, api }: { publicUrl: string; api?: Sync
 
   // The npm installer of the release this manager was built for.
   const command =
-    `npx --yes --package=${SETUP_PACKAGE} -- setup-osb --host ${url || '<publicUrl>'} --sync` +
+    `npx --yes @thedtvn/osb-setup@${SETUP_VERSION} --host ${url || '<publicUrl>'} --sync` +
     (setup && !expired ? ` --code ${setup.code}` : '')
   const insecure = url !== '' && !url.toLowerCase().startsWith('https://') && !isLocalUrl(url)
   const local = url !== '' && isLocalUrl(url)

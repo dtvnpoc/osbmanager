@@ -195,17 +195,39 @@
     )
   }
 
-  /** @param {any} m */
-  function messageView(m) {
+  /** @param {any} m @param {boolean} reverted */
+  function messageView(m, reverted) {
     if (m.role === 'user') {
-      return h('div', { class: 'msg user', dataset: { id: m.id } }, [
+      const blocked = state.busy ? 'Wait for the reply to finish' : ''
+      return h('div', { class: 'msg user' + (reverted ? ' is-reverted' : ''), dataset: { id: m.id } }, [
         h('div', { class: 'bubble', text: m.text }),
         m.files && m.files.length ? h('div', { class: 'files', text: m.files.join(', ') }) : null,
+        reverted || m.pending
+          ? null
+          : h('div', { class: 'msg-actions' }, [
+              h('button', { type: 'button', class: 'link', text: 'Copy', title: 'Copy this message', onclick: () => post({ type: 'copy', text: m.text }) }),
+              h('button', {
+                type: 'button',
+                class: 'link',
+                text: 'Fork',
+                title: blocked || 'New chat with the conversation before this message',
+                disabled: !!blocked,
+                onclick: () => post({ type: 'fork', messageID: m.id }),
+              }),
+              h('button', {
+                type: 'button',
+                class: 'link',
+                text: 'Undo',
+                title: blocked || 'Undo this message, its replies and their file changes',
+                disabled: !!blocked,
+                onclick: () => post({ type: 'revert', messageID: m.id }),
+              }),
+            ]),
       ])
     }
     if (m.role === 'note') return h('div', { class: 'msg note' + (m.error ? ' is-error' : ''), role: m.error ? 'alert' : undefined, text: m.text })
     if (m.role === 'shell') return h('div', { class: 'msg shell' }, [h('pre', { class: 'tool-out', text: m.text })])
-    const box = h('div', { class: 'msg assistant' + (m.pending ? ' is-pending' : ''), dataset: { id: m.id } })
+    const box = h('div', { class: 'msg assistant' + (m.pending ? ' is-pending' : '') + (reverted ? ' is-reverted' : ''), dataset: { id: m.id } })
     if (m.reasoning) {
       const open = openReasoning.has(m.id)
       box.append(
@@ -254,17 +276,22 @@
         ]),
       )
     }
-    for (const m of state.messages) {
+    // Messages from a staged revert on are dimmed until it is redone or kept.
+    const revertAt = state.revert ? state.messages.findIndex((/** @type {any} */ m) => m.id === state.revert) : -1
+    for (const [index, m] of state.messages.entries()) {
       const key = m.id
       seen.add(key)
+      const reverted = revertAt >= 0 && index >= revertAt
       const sig = JSON.stringify([
         m,
         (m.tools || []).map((/** @type {any} */ t) => openTools.has(t.id)),
         openReasoning.has(m.id),
+        reverted,
+        m.role === 'user' && state.busy,
       ])
       let cached = messageCache.get(key)
       if (!cached || cached.sig !== sig) {
-        cached = { sig, el: messageView(m) }
+        cached = { sig, el: messageView(m, reverted) }
         messageCache.set(key, cached)
       }
       nodes.push(cached.el)
@@ -272,6 +299,16 @@
     for (const key of [...messageCache.keys()]) if (!seen.has(key)) messageCache.delete(key)
     if (state.busy && !state.messages.some((/** @type {any} */ m) => m.pending)) {
       nodes.push(h('div', { class: 'msg assistant' }, [dots()]))
+    }
+    if (state.revert) {
+      nodes.push(
+        h('div', { class: 'revert-bar', role: 'status' }, [
+          icon('undo'),
+          h('span', { class: 'grow', text: 'Messages undone and files restored. Send a new message to continue from here.' }),
+          h('button', { type: 'button', class: 'link', text: 'Redo', title: 'Bring the undone messages and file changes back', onclick: () => post({ type: 'redo' }) }),
+          h('button', { type: 'button', class: 'link', text: 'Discard', title: 'Delete the undone messages for good', onclick: () => post({ type: 'keepRevert' }) }),
+        ]),
+      )
     }
     list.replaceChildren(...nodes)
     list.scrollTop = stick ? list.scrollHeight : before
@@ -689,6 +726,40 @@
     renderSend()
   }
 
+  /* ---------- pasted and dropped images ---------- */
+
+  const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp']
+  /** @param {Iterable<File>} files */
+  function attachFiles(files) {
+    let used = false
+    for (const file of files) {
+      if (!IMAGE_TYPES.includes(file.type)) continue
+      used = true
+      if (file.size > 10 * 1024 * 1024) {
+        post({ type: 'attach', name: file.name, uri: '' })
+        continue
+      }
+      const reader = new FileReader()
+      reader.onload = () => post({ type: 'attach', name: file.name, uri: String(reader.result) })
+      reader.readAsDataURL(file)
+    }
+    return used
+  }
+  prompt.addEventListener('paste', (e) => {
+    const files = [...(e.clipboardData?.files || [])]
+    if (files.length && attachFiles(files)) e.preventDefault()
+  })
+  app.addEventListener('dragover', (e) => {
+    if ([...(e.dataTransfer?.items || [])].some((i) => i.kind === 'file')) e.preventDefault()
+  })
+  app.addEventListener('drop', (e) => {
+    const files = [...(e.dataTransfer?.files || [])]
+    if (files.length) {
+      e.preventDefault()
+      attachFiles(files)
+    }
+  })
+
   prompt.addEventListener('input', updateSuggest)
   prompt.addEventListener('click', updateSuggest)
   prompt.addEventListener('blur', () => setTimeout(() => {
@@ -796,6 +867,8 @@
           ...(state.sessionID
             ? [
                 { value: 'rename', label: 'Rename chat…' },
+                { value: 'fork', label: 'Fork chat', hint: 'copy into a new chat' },
+                { value: 'compact', label: 'Compact conversation', hint: 'summarize to free context' },
                 { value: 'delete', label: 'Delete chat…' },
               ]
             : []),
@@ -871,7 +944,7 @@
 
     section('goal', state.goal, renderGoal)
     section('subagents', state.subagents, renderSubagents)
-    section('transcript', [state.messages, state.busy, state.sessionID, state.draft, state.workspaceName], renderTranscript)
+    section('transcript', [state.messages, state.busy, state.sessionID, state.draft, state.workspaceName, state.revert], renderTranscript)
     section('requests', [state.permissions, state.forms], renderRequests)
 
     section('changes', state.changed, () => {
@@ -885,7 +958,7 @@
       )
     })
 
-    section('chips', [state.currentFile, state.useCurrentFile, state.context], () => {
+    section('chips', [state.currentFile, state.useCurrentFile, state.context, state.attachments], () => {
       ui.chips.replaceChildren(
         state.currentFile
           ? h(
@@ -909,13 +982,24 @@
             h('button', { type: 'button', class: 'chip-x', 'aria-label': `Remove ${c.label}`, onclick: () => post({ type: 'removeContext', id: c.id }) }, [icon('close')]),
           ]),
         ),
+        ...(state.attachments || []).map((/** @type {any} */ a) =>
+          h('span', { class: 'chip ctx is-on', dataset: { attachment: a.id }, title: `${a.name} (${Math.max(1, Math.round(a.size / 1024))} KB)` }, [
+            icon('image'),
+            h('span', { class: 'ellipsis', text: a.name }),
+            h('button', { type: 'button', class: 'chip-x', 'aria-label': `Remove ${a.name}`, onclick: () => post({ type: 'removeAttachment', id: a.id }) }, [icon('close')]),
+          ]),
+        ),
       )
     })
 
-    section('pickers', [state.agents, state.agent, state.models, state.model, !!state.sessionID], () => {
+    section('pickers', [state.agents, state.agent, state.models, state.model, !!state.sessionID, state.usage], () => {
       const agents = state.agents.map((/** @type {any} */ a) => ({ value: a.id, label: a.name }))
       const models = state.models.map((/** @type {any} */ m) => ({ value: `${m.providerID}/${m.id}`, label: m.name, hint: m.providerID }))
       const model = state.model ? `${state.model.providerID}/${state.model.id}` : undefined
+      const current = state.model && state.models.find((/** @type {any} */ m) => m.providerID === state.model.providerID && m.id === state.model.id)
+      const variants = current?.variants || []
+      const usage = state.usage
+      const percent = usage && usage.limit > 0 ? Math.min(100, Math.round((usage.used / usage.limit) * 100)) : null
       ui.pickers.replaceChildren(
         agents.length ? picker('Agent', state.agent || agents[0].value, agents, (agent) => post({ type: 'agent', agent }), 'agent-picker') : '',
         models.length
@@ -929,6 +1013,26 @@
               },
               'model-picker',
             )
+          : '',
+        // Reasoning effort and similar presets the model offers.
+        variants.length
+          ? picker(
+              'Variant',
+              state.model.variant || '',
+              [{ value: '', label: 'Default' }, ...variants.map((/** @type {string} */ v) => ({ value: v, label: v }))],
+              (variant) => post({ type: 'model', providerID: state.model.providerID, id: state.model.id, variant }),
+              'variant-picker',
+            )
+          : '',
+        percent !== null
+          ? h('button', {
+              type: 'button',
+              class: 'chip usage' + (percent >= 80 ? ' is-high' : ''),
+              text: `${percent}%`,
+              title: `Context: ${usage.used.toLocaleString()} of ${usage.limit.toLocaleString()} tokens${usage.measured ? '' : ' (estimated)'}. Click to compact the conversation.`,
+              'aria-label': `Context ${percent}% used. Compact the conversation`,
+              onclick: () => post({ type: 'compact' }),
+            })
           : '',
       )
       if (menu && !menu.anchor?.isConnected) closeMenu()
@@ -976,6 +1080,12 @@
       ui.suggest.hidden = true
     }
     if (msg.sent || msg.toast) sending = false
+    // An undone prompt comes back to an empty composer.
+    if (typeof msg.restore === 'string' && !draftText.trim()) {
+      draftText = prompt.value = msg.restore
+      vscode.setState({ draft: draftText })
+      prompt.focus()
+    }
     render()
     if (msg.toast) {
       const toast = h('div', { class: 'toast', role: 'alert', text: msg.toast })

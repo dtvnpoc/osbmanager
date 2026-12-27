@@ -1161,3 +1161,75 @@ button:focus-visible,
   flex: none;
   font-family: var(--vscode-editor-font-family, monospace);
 }
+
+/* ---------- message actions, revert, variant, usage, images ---------- */
+
+.msg-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 2px;
+  font-size: 11px;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.msg.user:hover .msg-actions,
+.msg.user:focus-within .msg-actions {
+  opacity: 1;
+}
+/* Touch screens have no hover: keep the actions visible. */
+@media (hover: none) {
+  .msg-actions {
+    opacity: 1;
+  }
+}
+.msg-actions .link[disabled] {
+  opacity: 0.5;
+  cursor: default;
+}
+.msg.is-reverted {
+  opacity: 0.45;
+}
+.revert-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--vscode-editorWarning-foreground, #cca700);
+  border-radius: 4px;
+  font-size: 12px;
+}
+.variant-picker {
+  max-width: 28%;
+}
+.chip.usage {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.chip.usage.is-high {
+  color: var(--vscode-editorWarning-foreground, #cca700);
+  border-color: currentColor;
+}
+.i-undo::before {
+  inset: 3px 2px 4px 4px;
+  border: 1.5px solid currentColor;
+  border-left-color: transparent;
+  border-radius: 50%;
+}
+.i-undo::after {
+  inset: 2px 9px 8px 2px;
+  border: solid currentColor;
+  border-width: 0 0 1.5px 1.5px;
+}
+.i-image::before {
+  inset: 2px 1px;
+  border: 1.5px solid currentColor;
+  border-radius: 2px;
+}
+.i-image::after {
+  inset: 8px 4px 4px 4px;
+  border-top: 1.5px solid currentColor;
+  transform: skewY(-20deg);
+}

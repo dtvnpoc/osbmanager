@@ -114,6 +114,14 @@ function fakeOpenCode() {
   const commandsRun = []
   /** @type {{ value: any }} the goal of ses_1 */
   const goal = { value: null }
+  /** @type {{ value: string | null }} staged revert of ses_1 */
+  const revert = { value: null }
+  /** @type {any[]} */
+  const forks = []
+  /** @type {number[]} */
+  const compacted = []
+  /** @type {any[]} models switched to */
+  const models = []
   /** @type {http.ServerResponse[]} open event streams */
   const streams = []
   const emit = (/** @type {any} */ event) => {
@@ -177,6 +185,33 @@ function fakeOpenCode() {
       return json({ data: { id: 'msg_3' } })
     }
     if (url.pathname === '/api/session/active') return json({ data: {} })
+    if (url.pathname === '/api/session/ses_1' && req.method === 'GET') {
+      return json({ data: { id: 'ses_1', title: 'First', ...(revert.value ? { revert: { messageID: revert.value } } : {}) } })
+    }
+    if (url.pathname === '/api/session/ses_1/fork') {
+      forks.push(JSON.parse(body || '{}'))
+      return json({ data: { id: 'ses_new', title: 'First (fork)', time: { created: 6, updated: 6 } } })
+    }
+    if (url.pathname === '/api/session/ses_1/revert/stage') {
+      revert.value = JSON.parse(body).messageID
+      return json({ data: { messageID: revert.value } })
+    }
+    if (url.pathname === '/api/session/ses_1/revert' && req.method === 'DELETE') {
+      revert.value = null
+      return res.writeHead(204).end()
+    }
+    if (url.pathname === '/api/session/ses_1/compact') {
+      compacted.push(1)
+      return res.writeHead(204).end()
+    }
+    if (url.pathname === '/api/experimental/session/ses_1/context/usage') {
+      return json({ data: { sessionID: 'ses_1', estimatedTotal: 900, window: { measured: 1500, limit: 2000 }, buckets: [] } })
+    }
+    const switched = url.pathname.match(/^\/api\/session\/([^/]+)\/model$/)
+    if (switched) {
+      models.push(JSON.parse(body).model)
+      return res.writeHead(204).end()
+    }
     if (url.pathname === '/api/session/ses_1/permission' && pending.length) {
       return json({ data: pending.map((id) => ({ id, action: 'edit', resources: ['a.txt'] })) })
     }
@@ -197,7 +232,7 @@ function fakeOpenCode() {
     }
     if (url.pathname.endsWith('/permission') || url.pathname.endsWith('/form')) return json({ data: [] })
     if (url.pathname === '/api/agent') return json({ data: [{ id: 'build', name: 'Build', mode: 'primary' }, { id: 'general', name: 'General', mode: 'subagent' }] })
-    if (url.pathname === '/api/model') return json({ data: [{ id: 'm', providerID: 'p', name: 'M', type: 'chat', enabled: true }] })
+    if (url.pathname === '/api/model') return json({ data: [{ id: 'm', providerID: 'p', name: 'M', type: 'chat', enabled: true, variants: [{ id: 'high' }, { id: 'max' }], capabilities: { tools: true, input: ['text', 'image'], output: ['text'] } }] })
     if (url.pathname === '/api/model/default') return json({ data: { id: 'm', providerID: 'p' } })
     if (url.pathname === '/api/vcs/status') return json({ data: [{ file: 'a.txt', additions: 1, deletions: 0, status: 'modified' }] })
     if (url.pathname === '/api/session/ses_1' && req.method === 'DELETE') return res.writeHead(204).end()
@@ -211,7 +246,7 @@ function fakeOpenCode() {
     if (url.pathname === '/api/rpc/wakacode/status') return json({ output: { ok: 1, directory: url.searchParams.get('location[directory]'), input: JSON.parse(body).input } })
     res.writeHead(404).end()
   })
-  return { server, prompts, requests, pending, replies, created, emit, commandsRun, goal }
+  return { server, prompts, requests, pending, replies, created, emit, commandsRun, goal, revert, forks, compacted, models }
 }
 
 test('manifest wires every contributed command and the chat view', () => {
@@ -225,7 +260,7 @@ test('manifest wires every contributed command and the chat view', () => {
 })
 
 test('activates, renders the chat and sends prompts with file attachments', async () => {
-  const { server, prompts, requests, pending: pendingRef, replies: repliesRef, created: createdRef, emit: emitRef, commandsRun, goal } = fakeOpenCode()
+  const { server, prompts, requests, pending: pendingRef, replies: repliesRef, created: createdRef, emit: emitRef, commandsRun, goal, revert, forks, compacted, models } = fakeOpenCode()
   await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)))
   const port = /** @type {import('node:net').AddressInfo} */ (server.address()).port
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'osb-ext-'))
@@ -433,6 +468,50 @@ test('activates, renders the chat and sends prompts with file attachments', asyn
     assert.equal(prompts.at(-1).text, 'first message')
     await until((s) => s.sessionID === 'ses_new' && s.draft === false)
     // Back to the first chat for the steps below.
+    receive({ type: 'select', sessionID: 'ses_1' })
+    await until((s) => s.sessionID === 'ses_1')
+
+    // Context use and model variants reach the composer.
+    const rich = await until((s) => !!s.usage && s.models[0]?.variants?.length === 2)
+    assert.deepEqual(rich.usage, { used: 1500, limit: 2000, measured: true })
+    receive({ type: 'model', providerID: 'p', id: 'm', variant: 'high' })
+    for (let i = 0; i < 200 && !models.length; i++) await new Promise((r) => setTimeout(r, 20))
+    assert.deepEqual(models.at(-1), { providerID: 'p', id: 'm', variant: 'high' })
+    await until((s) => s.model?.variant === 'high')
+    receive({ type: 'model', providerID: 'p', id: 'm', variant: 'bogus' })
+    for (let i = 0; i < 200 && models.length < 2; i++) await new Promise((r) => setTimeout(r, 20))
+    assert.deepEqual(models.at(-1), { providerID: 'p', id: 'm' }, 'unknown variants fall back to the default')
+    // Compact.
+    receive({ type: 'compact' })
+    for (let i = 0; i < 200 && !compacted.length; i++) await new Promise((r) => setTimeout(r, 20))
+    assert.equal(compacted.length, 1)
+    // Undo from a user message: the prompt comes back, the bar shows; Redo clears it.
+    receive({ type: 'revert', messageID: 'msg_2' })
+    await new Promise((r) => setTimeout(r, 100))
+    assert.equal(revert.value, null, 'only user messages can be undone')
+    receive({ type: 'revert', messageID: 'msg_1' })
+    await until((s) => s.revert === 'msg_1')
+    assert.ok(posted.some((m) => m.restore === 'hello'), 'the undone prompt is put back')
+    receive({ type: 'redo' })
+    await until((s) => !s.revert)
+    assert.equal(revert.value, null)
+    // A pasted image goes along with the next message as a data: URL; other files are refused.
+    const png = 'data:image/png;base64,' + Buffer.from('fakepng').toString('base64')
+    receive({ type: 'attach', name: 'shot<1>.png', uri: png })
+    const attached = await until((s) => s.attachments?.length === 1)
+    assert.equal(attached.attachments[0].name, 'shot1.png')
+    receive({ type: 'attach', name: 'x.svg', uri: 'data:image/svg+xml;base64,PHN2Zz4=' })
+    await new Promise((r) => setTimeout(r, 50))
+    assert.ok(posted.some((m) => /Only PNG/.test(m.toast || '')))
+    const sentBefore = prompts.length
+    receive({ type: 'send', text: 'what is in this picture' })
+    for (let i = 0; i < 200 && prompts.length === sentBefore; i++) await new Promise((r) => setTimeout(r, 20))
+    assert.deepEqual(prompts.at(-1).files.filter((/** @type {any} */ f) => f.uri.startsWith('data:')), [{ uri: png, name: 'shot1.png' }])
+    await until((s) => s.attachments.length === 0)
+    // Fork opens the copy.
+    receive({ type: 'fork', messageID: 'msg_2' })
+    await until((s) => s.sessionID === 'ses_new')
+    assert.deepEqual(forks, [{ before: 'msg_2' }])
     receive({ type: 'select', sessionID: 'ses_1' })
     await until((s) => s.sessionID === 'ses_1')
 

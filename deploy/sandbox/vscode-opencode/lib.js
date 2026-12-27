@@ -556,7 +556,7 @@ function sessionSelection(items) {
   for (const m of [...(items || [])].sort((a, b) => (a.time?.created ?? 0) - (b.time?.created ?? 0))) {
     if (m.type === 'agent-switched' || m.type === 'assistant') agent = m.agent || agent
     if ((m.type === 'model-switched' || m.type === 'assistant') && m.model?.id)
-      model = { providerID: m.model.providerID, id: m.model.id }
+      model = { providerID: m.model.providerID, id: m.model.id, ...(m.model.variant ? { variant: m.model.variant } : {}) }
   }
   return { agent, model }
 }

@@ -138,7 +138,7 @@ class OpenCode {
   /**
    * @param {string} id
    * @param {string} text
-   * @param {{ delivery?: 'steer' | 'queue', files?: { uri: string, name: string, mention: { start: number, end: number, text: string } }[], agents?: { name: string, mention: { start: number, end: number, text: string } }[] }} [options]
+   * @param {{ delivery?: 'steer' | 'queue', files?: { uri: string, name: string, mention?: { start: number, end: number, text: string } }[], agents?: { name: string, mention: { start: number, end: number, text: string } }[] }} [options]
    */
   async prompt(id, text, options = {}) {
     return this.request('POST', `/api/session/${encodeURIComponent(id)}/prompt`, {
@@ -263,7 +263,13 @@ class OpenCode {
     const models = (page?.data ?? [])
       .filter((m) => m.enabled !== false && (m.type === undefined || m.type === 'chat'))
       .slice(0, 1000)
-      .map((m) => ({ providerID: m.providerID, id: m.id, name: m.name || m.id }))
+      .map((m) => ({
+        providerID: m.providerID,
+        id: m.id,
+        name: m.name || m.id,
+        variants: (Array.isArray(m.variants) ? m.variants : []).map((v) => v?.id).filter((v) => typeof v === 'string' && v).slice(0, 20),
+        images: Array.isArray(m.capabilities?.input) ? m.capabilities.input.includes('image') : undefined,
+      }))
     const def = fallback?.data ? { providerID: fallback.data.providerID, id: fallback.data.id } : null
     return { models, default: def }
   }
@@ -273,11 +279,45 @@ class OpenCode {
     return this.request('POST', `/api/session/${encodeURIComponent(id)}/agent`, { agent })
   }
 
-  /** @param {string} id @param {{ providerID: string, id: string }} model */
+  /** @param {string} id @param {{ providerID: string, id: string, variant?: string }} model */
   async switchModel(id, model) {
     return this.request('POST', `/api/session/${encodeURIComponent(id)}/model`, {
-      model: { providerID: model.providerID, id: model.id },
+      model: { providerID: model.providerID, id: model.id, ...(model.variant ? { variant: model.variant } : {}) },
     })
+  }
+
+  /** A new session with the conversation before `before` (all of it when omitted). @param {string} id @param {string} [before] */
+  async fork(id, before) {
+    return (await this.request('POST', `/api/session/${encodeURIComponent(id)}/fork`, before ? { before } : {}))?.data
+  }
+
+  /** Hides a user message and what came after it, and restores the files (undo). @param {string} id @param {string} messageID */
+  async revertStage(id, messageID) {
+    return this.request('POST', `/api/session/${encodeURIComponent(id)}/revert/stage`, { messageID })
+  }
+
+  /** Brings back what a staged revert hid (redo). @param {string} id */
+  async revertClear(id) {
+    return this.request('DELETE', `/api/session/${encodeURIComponent(id)}/revert`)
+  }
+
+  /** Deletes the reverted messages for good. @param {string} id */
+  async revertCommit(id) {
+    return this.request('POST', `/api/session/${encodeURIComponent(id)}/revert/commit`)
+  }
+
+  /** Summarizes the conversation so far to free context. @param {string} id */
+  async compact(id) {
+    return this.request('POST', `/api/session/${encodeURIComponent(id)}/compact`, {}, 120_000)
+  }
+
+  /** Context window use: `{ used, limit, measured }`, or null when unknown. @param {string} id */
+  async contextUsage(id) {
+    const page = await this.request('GET', `/api/experimental/session/${encodeURIComponent(id)}/context/usage?includeText=false&topItems=1`)
+    const data = page?.data
+    if (!data || typeof data !== 'object' || !data.window) return null
+    const measured = Number(data.window.measured) > 0
+    return { used: measured ? Number(data.window.measured) : Number(data.estimatedTotal) || 0, limit: Number(data.window.limit) || 0, measured }
   }
 
   /** Files changed in the workspace (git). */

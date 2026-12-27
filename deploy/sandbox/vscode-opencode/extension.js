@@ -61,7 +61,13 @@ const REFRESH_EVENTS = new Set([
   'session.compaction.ended',
   'session.shell.ended',
   'session.inbox.delivered',
+  'session.compaction.started',
+  'session.revert.staged',
+  'session.revert.cleared',
+  'session.revert.committed',
 ])
+/** Largest image the chat attaches (OpenCode accepts up to 20 MB per file). */
+const MAX_ATTACHMENT = 10 * 1024 * 1024
 const CATALOG_EVENTS = new Set([
   'agent.updated',
   'model.updated',
@@ -129,6 +135,12 @@ class Chat {
     this.changed = 0
     /** @type {{ id: string, path: string, file?: boolean, startLine?: number, endLine?: number, code?: string, language?: string }[]} */
     this.context_ = []
+    /** @type {{ id: string, name: string, mime: string, uri: string, size: number }[]} pasted or dropped images */
+    this.attachments = []
+    /** The user message a staged revert starts at (undo), or undefined. @type {string | undefined} */
+    this.revert = undefined
+    /** @type {{ used: number, limit: number, measured: boolean } | null} */
+    this.usage = null
     this.useCurrentFile = true
     this.notified = new Set()
     /** A new chat waiting for its first message: no session is created until then. */
@@ -306,10 +318,16 @@ class Chat {
       if (all) this.busy = await this.api.active()
       const id = this.sessionID
       if (id && (all || what.messages)) {
-        const raw = await this.api.messages(id)
+        const [raw, info, usage] = await Promise.all([
+          this.api.messages(id),
+          this.api.session(id).catch(() => undefined),
+          this.api.contextUsage(id).catch(() => null),
+        ])
         if (id !== this.sessionID) return
         this.messages = projectMessages(raw)
         this.selection = sessionSelection(raw)
+        if (info) this.revert = typeof info.revert?.messageID === 'string' ? info.revert.messageID : undefined
+        this.usage = usage
         this.drafts = rebaseDrafts(this.drafts, this.messages)
         if (!all) this.busy = await this.api.active()
       }
@@ -336,6 +354,8 @@ class Chat {
         this.forms = []
         this.subagents = []
         this.goal = null
+        this.revert = undefined
+        this.usage = null
       }
       if (all || what.vcs) {
         this.changed = await this.api.vcsStatus().then(
@@ -442,6 +462,8 @@ class Chat {
     this.drafts = []
     this.goal = null
     this.subagents = []
+    this.revert = undefined
+    this.usage = null
     await this.context.workspaceState.update('osbOpencode.session', id)
     await this.refresh({ messages: true, requests: true })
   }
@@ -484,6 +506,8 @@ class Chat {
     this.drafts = []
     this.permissions = []
     this.forms = []
+    this.revert = undefined
+    this.usage = null
     this.selection = { agent: this.selection.agent, model: this.selection.model }
     await this.context.workspaceState.update('osbOpencode.session', undefined)
     this.updateStatus()
@@ -714,10 +738,12 @@ class Chat {
       const { agent, model } = this.selection
       if (agent && this.agents.some((a) => a.id === agent)) await this.api.switchAgent(id, agent).catch(() => undefined)
       const picked = model && this.models.models.find((m) => m.providerID === model.providerID && m.id === model.id)
-      if (picked && (!this.models.default || picked.id !== this.models.default.id || picked.providerID !== this.models.default.providerID)) {
-        await this.api.switchModel(id, picked).catch(() => undefined)
+      if (picked && (model.variant || !this.models.default || picked.id !== this.models.default.id || picked.providerID !== this.models.default.providerID)) {
+        await this.api.switchModel(id, { ...picked, variant: model.variant }).catch(() => undefined)
       }
     }
+    // Pasted or dropped images go along as data: URLs.
+    const images = this.attachments.map((a) => ({ uri: a.uri, name: a.name }))
     const items = [...this.context_]
     if (this.useCurrentFile) {
       const current = this.currentFile()
@@ -748,7 +774,7 @@ class Chat {
         mention: { start: m.start, end: m.end, text: m.text },
       }))
       const agents = agentMentions(built.text, this.allAgents)
-      ok = await this.guard(() => this.api.command(/** @type {string} */ (id), slash.name, built.text, { delivery, files, agents }))
+      ok = await this.guard(() => this.api.command(/** @type {string} */ (id), slash.name, built.text, { delivery, files: [...files, ...images], agents }))
       if (ok && slash.name === 'goal') this.schedule({ messages: true }, 400)
     } else {
       const built = buildPrompt(text, items)
@@ -759,15 +785,75 @@ class Chat {
       }))
       // @explore, @general…: suggests the agent to the model (a subagent).
       const agents = agentMentions(built.text, this.allAgents)
-      ok = await this.guard(() => this.api.prompt(/** @type {string} */ (id), built.text, { delivery, files, agents }))
+      ok = await this.guard(() => this.api.prompt(/** @type {string} */ (id), built.text, { delivery, files: [...files, ...images], agents }))
     }
     if (ok) {
       this.context_ = []
+      this.attachments = []
       this.busy.add(id)
       this.updateStatus()
       this.schedule({ messages: true }, 150)
     }
     return ok
+  }
+
+  /**
+   * Adds a pasted or dropped image. The webview sends a data: URL; only images up to
+   * MAX_ATTACHMENT are kept, at most 8 per message.
+   * @param {unknown} name @param {unknown} uri
+   */
+  attach(name, uri) {
+    const match = typeof uri === 'string' ? /^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/=]+)$/.exec(uri) : null
+    if (!match) return this.post({ toast: 'Only PNG, JPEG, GIF and WebP images can be attached.' })
+    const size = Math.floor((match[2].length * 3) / 4)
+    if (size > MAX_ATTACHMENT) return this.post({ toast: 'That image is larger than 10 MB.' })
+    if (this.attachments.length >= 8) return this.post({ toast: 'At most 8 images per message.' })
+    const clean = typeof name === 'string' ? name.replace(/[^\w.() -]/g, '').slice(0, 80) : ''
+    this.attachments = [...this.attachments, { id: crypto.randomUUID(), name: clean || `image.${match[1].split('/')[1]}`, mime: match[1], uri, size }]
+    this.post()
+  }
+
+  /** Forks the chat (from before `messageID`, or all of it) and opens the copy. @param {string} [messageID] */
+  async forkSession(messageID) {
+    const id = this.sessionID
+    if (!id) return
+    let created
+    if (!(await this.guard(async () => (created = await this.api.fork(id, messageID))))) return
+    if (!created?.id) return
+    this.sessions = [created, ...this.sessions.filter((s) => s.id !== created.id)]
+    this.trail = []
+    this.title = ''
+    await this.show(created.id)
+    this.schedule({ sessions: true }, 100)
+    this.post({ toast: 'Forked into a new chat.' })
+  }
+
+  /** Undo from a user message: hides it and what followed and restores the files. @param {string} messageID */
+  async revertTo(messageID) {
+    const id = this.sessionID
+    if (!id || this.busy.has(id)) return this.post({ toast: 'Wait for the reply to finish first.' })
+    const message = this.messages.find((m) => m.id === messageID && m.role === 'user')
+    if (!message) return
+    if (!(await this.guard(() => this.api.revertStage(id, messageID)))) return
+    this.revert = messageID
+    // Like OpenCode: the undone prompt comes back to the composer.
+    this.post({ restore: message.text })
+    this.schedule({ messages: true, vcs: true }, 100)
+  }
+
+  /** Redo (clear) or keep (commit) a staged revert. @param {boolean} commit */
+  async finishRevert(commit) {
+    const id = this.sessionID
+    if (!id || !this.revert) return
+    if (!(await this.guard(() => (commit ? this.api.revertCommit(id) : this.api.revertClear(id))))) return
+    this.revert = undefined
+    this.schedule({ messages: true, vcs: true }, 100)
+  }
+
+  async compactSession() {
+    const id = this.sessionID
+    if (!id) return
+    if (await this.guard(() => this.api.compact(id))) this.schedule({ messages: true }, 300)
   }
 
   /** @param {{ id: string, path: string, file?: boolean, startLine?: number, endLine?: number, code?: string, language?: string }} item */
@@ -815,6 +901,9 @@ class Chat {
       workspaceName: path.basename(this.config.workspace) || this.config.workspace,
       draft: !this.sessionID,
       autoApprove: this.autoApprove,
+      revert: this.revert,
+      usage: this.usage,
+      attachments: this.attachments.map((a) => ({ id: a.id, name: a.name, size: a.size })),
       ...extra,
     })
   }
@@ -887,14 +976,35 @@ class Chat {
         const providerID = str(message.providerID, 128)
         const id = str(message.id, 256)
         const model = this.models.models.find((m) => m.providerID === providerID && m.id === id)
+        // A variant ("high", "max"…) must be one the model offers; '' is the default.
+        const variant = typeof message.variant === 'string' && model?.variants?.includes(message.variant) ? message.variant : undefined
         if (model) {
-          if (!this.sessionID || (await this.guard(() => this.api.switchModel(/** @type {string} */ (this.sessionID), model)))) {
-            this.selection.model = { providerID: model.providerID, id: model.id }
+          const ref = { providerID: model.providerID, id: model.id, ...(variant ? { variant } : {}) }
+          if (!this.sessionID || (await this.guard(() => this.api.switchModel(/** @type {string} */ (this.sessionID), ref)))) {
+            this.selection.model = ref
             this.post()
           }
         }
         return
       }
+      case 'fork':
+        return void this.forkSession(str(message.messageID, 128))
+      case 'revert': {
+        const id = str(message.messageID, 128)
+        if (id) await this.revertTo(id)
+        return
+      }
+      case 'redo':
+        return void this.finishRevert(false)
+      case 'keepRevert':
+        return void this.finishRevert(true)
+      case 'compact':
+        return void this.compactSession()
+      case 'attach':
+        return this.attach(message.name, str(message.uri, 15_000_000))
+      case 'removeAttachment':
+        this.attachments = this.attachments.filter((a) => a.id !== message.id)
+        return this.post()
       case 'permission': {
         const id = str(message.requestID, 128)
         const decision = ['once', 'always', 'reject'].includes(message.decision) ? message.decision : undefined

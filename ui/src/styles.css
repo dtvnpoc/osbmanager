@@ -421,6 +421,89 @@ button {
   height: 32px;
 }
 
+.osb-setup-code {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  font-size: 12.5px;
+}
+.osb-setup-code .osb-text-action {
+  margin-left: auto;
+}
+
+/* Device sign-in (DeviceAuth.tsx): an OAuth-style consent screen. */
+.osb-consent-who {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.osb-consent-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  background: var(--pill);
+  color: var(--text);
+}
+.osb-consent-name {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.osb-consent-name span {
+  color: var(--muted);
+  font-size: 12px;
+}
+.osb-consent-text {
+  margin: 0;
+  color: var(--muted);
+}
+.osb-consent-list {
+  margin: 0;
+  padding-left: 18px;
+  list-style: disc;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.osb-consent-code {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 12px;
+}
+.osb-consent-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.osb-consent-loading,
+.osb-consent-result {
+  display: flex;
+  justify-content: center;
+  padding: 18px 0;
+}
+.osb-consent-result.is-approved {
+  color: #4ade80;
+}
+.osb-consent-result.is-denied {
+  color: var(--muted);
+}
+.osb-consent-home {
+  align-self: center;
+  color: var(--faint);
+  font-size: 12px;
+}
+
 /* ---------- Shell ---------- */
 
 .osb-shell {
@@ -824,6 +907,30 @@ button {
   height: 1px;
   margin: 10px 4px;
   background: var(--line);
+}
+
+.osb-side-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.osb-side-nav .osb-side-divider {
+  margin: 8px 4px 6px;
+}
+.osb-side-more:disabled {
+  cursor: default;
+}
+.osb-side-more-chev {
+  margin-left: auto;
+  transition: transform 0.15s;
+}
+.osb-side-more-chev.is-open {
+  transform: rotate(180deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .osb-side-more-chev {
+    transition: none;
+  }
 }
 
 .osb-scrim {

@@ -1,13 +1,13 @@
 export { SettingsPage } from './sync/SettingsPage'
-import { useMemo, useState, type RefObject } from 'react'
-import { Checkbox, Switch } from '@chakra-ui/react'
+import { useCallback, useEffect, useMemo, useState, type RefObject } from 'react'
+import { Switch } from '@chakra-ui/react'
 import { LuArchive, LuCode, LuPlus, LuSearch, LuUpload, LuX } from 'react-icons/lu'
 import { letterOf, projectFor, projectLabel, shortId, syncErrorText, timeAgo, inProject } from './format'
 import { PluginSlot } from './plugins/PluginViews'
 import { SessionBadge } from './LiveBadges'
 import { VscodeProfileCard } from './VscodeProfile'
 import { GitProfileCard } from './GitProfile'
-import type { Device, ManagerViewProps, Sandbox } from './types'
+import type { ManagerViewProps, Sandbox, SyncApi } from './types'
 import {
   Block,
   Btn,
@@ -91,19 +91,50 @@ function DockerSwitch({
 /* ---------- Connect guide ---------- */
 
 /** osbplugin release whose installer the Connect page offers; matches OSBPLUGIN_REF in deploy/Dockerfile. */
-// npm dist-tag for the newest published installer. Pin a version again once the
-// npm workflow can publish (it needs a Trusted Publisher on npmjs.com).
-const SETUP_VERSION = 'latest'
+const SETUP_VERSION = '0.2.117'
+// The GitHub release tarball: npm's @thedtvn/osb-setup is stuck at an old
+// version until its workflow can publish (Trusted Publisher on npmjs.com).
+const SETUP_PACKAGE = `https://github.com/dtvnpoc/osbplugin/releases/download/v${SETUP_VERSION}/thedtvn-osb-setup-${SETUP_VERSION}.tgz`
 
 function isLocalUrl(url: string) {
   return /^https?:\/\/(localhost|127\.|\[::1\]|0\.0\.0\.0)/i.test(url)
 }
 
-export function ConnectGuide({ publicUrl }: { publicUrl: string }) {
+const SETUP_CODE_MS = 10 * 60 * 1000
+
+export function ConnectGuide({ publicUrl, api }: { publicUrl: string; api?: SyncApi }) {
   const [copied, setCopied] = useState(false)
+  // A one-time 6-digit code: the computer that runs the command is connected at once.
+  const [setup, setSetup] = useState<{ code: string; expires: number } | null>(null)
+  const [codeError, setCodeError] = useState('')
+  const [now, setNow] = useState(() => Date.now())
   const url = publicUrl.trim().replace(/\/+$/, '')
+
+  const newCode = useCallback(async () => {
+    if (!api) return
+    setCodeError('')
+    try {
+      const made = await api<{ code: string; expires_in: number }>('/api/devices/setup-code', 'POST')
+      setSetup({ code: made.code, expires: Date.now() + made.expires_in * 1000 })
+    } catch (caught) {
+      setCodeError(caught instanceof Error ? caught.message : 'Could not make a setup code')
+    }
+  }, [api])
+
+  useEffect(() => {
+    void newCode()
+  }, [newCode])
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [])
+  const left = setup ? Math.max(0, setup.expires - now) : 0
+  const expired = !!setup && left === 0
+
   // The npm installer of the release this manager was built for.
-  const command = `npx --yes @thedtvn/osb-setup@${SETUP_VERSION} --host ${url || '<publicUrl>'} --sync`
+  const command =
+    `npx --yes --package=${SETUP_PACKAGE} -- setup-osb --host ${url || '<publicUrl>'} --sync` +
+    (setup && !expired ? ` --code ${setup.code}` : '')
   const insecure = url !== '' && !url.toLowerCase().startsWith('https://') && !isLocalUrl(url)
   const local = url !== '' && isLocalUrl(url)
 
@@ -129,6 +160,25 @@ export function ConnectGuide({ publicUrl }: { publicUrl: string }) {
             {copied ? 'Copied' : 'Copy'}
           </Btn>
         </div>
+        {api ? (
+          <div className="osb-setup-code">
+            {setup && !expired ? (
+              <>
+                <span>
+                  Setup code <span className="osb-code-chip osb-mono">{setup.code}</span>
+                </span>
+                <span className="osb-hint">
+                  One computer, expires in {Math.floor(left / 60000)}:{String(Math.floor((left % 60000) / 1000)).padStart(2, '0')}
+                </span>
+              </>
+            ) : (
+              <span className="osb-hint">{expired ? 'The setup code expired.' : codeError || 'Making a setup code…'}</span>
+            )}
+            <button type="button" className="osb-text-action" onClick={() => void newCode()}>
+              New code
+            </button>
+          </div>
+        ) : null}
 
         {!url ? (
           <Notice tone="warning">
@@ -151,18 +201,18 @@ export function ConnectGuide({ publicUrl }: { publicUrl: string }) {
 
         <ol className="osb-steps">
           <li>
-            <strong>Run the command.</strong> This enables settings, skills and login sync. Add{' '}
-            <code>--no-sync-auth</code> to keep logins local.
+            <strong>Run the command</strong> on that computer. Its setup code connects it right away,
+            with no approval step. Add <code>--no-sync-auth</code> to keep logins local.
           </li>
           <li>
-            <strong>Open OpenCode.</strong> In Desktop, enable the OSB Manager extension and run{' '}
-            <em>Connect to OSB Manager</em> from the command palette. In TUI, use /osb-auth.
-          </li>
-          <li>
-            <strong>Approve it here.</strong> The request appears under <em>Devices</em> with its
-            name, location and code. Check that the code matches the dialog, then approve.
+            <strong>Open or reload OpenCode.</strong> The computer appears under Clients within a few
+            seconds.
           </li>
         </ol>
+        <p className="osb-hint">
+          Without a code (or after it expires), run <em>Connect to OSB Manager</em> in OpenCode
+          (/osb-auth in TUI). It opens a sign-in page here where you allow the computer.
+        </p>
         <p className="osb-hint">
           The plugin connects outwards to this manager, so the machine needs no open ports. Works
           through any public HTTPS address, for example a Cloudflare Tunnel pointing at this server.
@@ -175,6 +225,7 @@ export function ConnectGuide({ publicUrl }: { publicUrl: string }) {
 /* ---------- Home: search, sessions, selected client ---------- */
 
 export function HomePage({
+  syncApi,
   clients,
   settings,
   publicUrl,
@@ -238,7 +289,7 @@ export function HomePage({
         title="Welcome"
         hint="No OpenCode client is connected yet. Follow the steps below to add the first one."
       >
-        <ConnectGuide publicUrl={publicUrl} />
+        <ConnectGuide publicUrl={publicUrl} api={syncApi} />
       </Page>
     )
   }
@@ -443,108 +494,6 @@ export function HomePage({
         )}
       </div>
     </div>
-  )
-}
-
-/* ---------- Devices ---------- */
-
-function DeviceCard({
-  device,
-  highlighted,
-  busy,
-  onApprove,
-  onDeny,
-}: {
-  device: Device
-  highlighted: boolean
-  busy: boolean
-  onApprove: (code: string) => void
-  onDeny: (code: string) => void
-}) {
-  const [ack, setAck] = useState(false)
-
-  return (
-    <div className={'osb-device' + (highlighted ? ' is-highlighted' : '')}>
-      <div className="osb-device-top">
-        <span className="osb-code-chip" aria-label={`Device code ${device.user_code}`}>
-          {device.user_code}
-        </span>
-        {highlighted ? <Tag>from your link</Tag> : null}
-      </div>
-      <dl className="osb-facts">
-        <div>
-          <dt>Device name</dt>
-          <dd>{device.name || 'Unnamed device'}</dd>
-        </div>
-        <div>
-          <dt>Location</dt>
-          <dd className="osb-mono osb-wrap">{device.location || 'Not reported'}</dd>
-        </div>
-      </dl>
-      <p className="osb-hint">
-        Compare the code with the Auth dialog in OpenCode before approving.
-      </p>
-      <Checkbox.Root
-        className="osb-check"
-        size="sm"
-        colorPalette="gray"
-        checked={ack}
-        onCheckedChange={(d) => setAck(d.checked === true)}
-      >
-        <Checkbox.HiddenInput />
-        <Checkbox.Control />
-        <Checkbox.Label>
-          I started this enrollment and the code matches what the device shows. It will get access
-          to managed settings and keys.
-        </Checkbox.Label>
-      </Checkbox.Root>
-      <div className="osb-device-actions">
-        <Btn variant="primary" disabled={!ack || busy} onClick={() => onApprove(device.user_code)}>
-          Approve
-        </Btn>
-        <Btn variant="outline" disabled={busy} onClick={() => onDeny(device.user_code)}>
-          Deny
-        </Btn>
-      </div>
-    </div>
-  )
-}
-
-export function DevicesPage({ devices, approvalCode, busy, onApprove, onDeny }: ManagerViewProps) {
-  const clean = (s: string) => s.replace(/[^a-z0-9]/gi, '').toUpperCase()
-  const linked = approvalCode
-    ? devices.find((d) => clean(d.user_code) === clean(approvalCode))
-    : undefined
-  const ordered = linked ? [linked, ...devices.filter((d) => d !== linked)] : devices
-
-  return (
-    <Page
-      title="Devices"
-      hint="Plugins request access with a short code. Only approve codes you started yourself."
-    >
-      {approvalCode && !linked ? (
-        <Notice tone="warning">
-          Code <span className="osb-mono">{approvalCode}</span> is not pending. It may have expired
-          or already been handled.
-        </Notice>
-      ) : null}
-      {ordered.length === 0 ? (
-        <Empty>No devices waiting for approval.</Empty>
-      ) : (
-        <div className="osb-device-grid">
-          {ordered.map((d) => (
-            <DeviceCard
-              key={d.user_code}
-              device={d}
-              highlighted={d === linked}
-              busy={busy}
-              onApprove={onApprove}
-              onDeny={onDeny}
-            />
-          ))}
-        </div>
-      )}
-    </Page>
   )
 }
 

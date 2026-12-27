@@ -37,6 +37,12 @@ CREATE TABLE IF NOT EXISTS device_grants (
     decision BIGINT NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS setup_codes (
+    code_hash TEXT PRIMARY KEY,
+    expires_at BIGINT NOT NULL,
+    failures BIGINT NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     snapshot TEXT NOT NULL

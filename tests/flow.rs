@@ -126,6 +126,102 @@ async fn admin_routes_require_a_session() {
 }
 
 #[tokio::test]
+async fn setup_codes_approve_once_and_resist_guessing() {
+    let harness = Harness::start().await;
+    let admin = harness.login().await;
+    let enroll = |code: String| {
+        let http = harness.http.clone();
+        let url = harness.url("/oauth/device/code");
+        async move {
+            let response = http
+                .post(url)
+                .form(&[
+                    ("client_id", "osbplugin"),
+                    ("name", "desk"),
+                    ("location", "/home/me"),
+                    ("setup_code", code.as_str()),
+                ])
+                .send()
+                .await
+                .unwrap();
+            let status = response.status();
+            (status, response.json::<Value>().await.unwrap())
+        }
+    };
+    let new_code = || async {
+        let response = harness
+            .http
+            .post(harness.url("/api/devices/setup-code"))
+            .bearer_auth(&admin)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        let body: Value = response.json().await.unwrap();
+        body["code"].as_str().unwrap().to_owned()
+    };
+
+    // Only the admin makes codes.
+    let anonymous = harness
+        .http
+        .post(harness.url("/api/devices/setup-code"))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(anonymous, 401);
+
+    // A valid code: a client token right away, nothing waiting for approval.
+    let code = new_code().await;
+    assert!(
+        code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()),
+        "{code}"
+    );
+    let (status, issued) = enroll(code.clone()).await;
+    assert_eq!(status, 200, "{issued}");
+    let token = issued["access_token"].as_str().unwrap();
+    assert_eq!(token.len(), 64);
+    let clients: Value = harness
+        .http
+        .get(harness.url("/api/clients"))
+        .bearer_auth(&admin)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(clients[0]["name"], "desk");
+    let pending: Value = harness
+        .http
+        .get(harness.url("/api/devices/pending"))
+        .bearer_auth(&admin)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(pending, json!([]));
+
+    // Single use.
+    let (status, again) = enroll(code).await;
+    assert_eq!(status, 403);
+    assert_eq!(again["error"], "invalid_setup_code");
+
+    // Ten wrong guesses drop every live code.
+    let live = new_code().await;
+    for guess in 0..10 {
+        let wrong = format!(
+            "{:06}",
+            (live.parse::<u32>().unwrap() + 1 + guess) % 1_000_000
+        );
+        assert_eq!(enroll(wrong).await.0, 403);
+    }
+    assert_eq!(enroll(live).await.0, 403);
+}
+
+#[tokio::test]
 async fn device_enrollment_websocket_rpc_and_revocation() {
     let harness = Harness::start().await;
     let admin = harness.login().await;
@@ -150,7 +246,35 @@ async fn device_enrollment_websocket_rpc_and_revocation() {
     assert!(device["verification_uri_complete"]
         .as_str()
         .unwrap()
-        .ends_with(&format!("?user_code={user_code}")));
+        .ends_with(&format!("/auth/device/{user_code}")));
+
+    // The approval page loads the request by its code (admin only).
+    let page = harness
+        .http
+        .get(harness.url(&format!(
+            "/api/devices/request/{}",
+            user_code.to_lowercase()
+        )))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(page, 401);
+    let one: Value = harness
+        .http
+        .get(harness.url(&format!(
+            "/api/devices/request/{}",
+            user_code.to_lowercase()
+        )))
+        .bearer_auth(&admin)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(one["name"], "laptop");
+    assert_eq!(one["user_code"], user_code.as_str());
 
     // Polling before approval is pending.
     let (status, body) = harness.token_poll(&device_code).await;

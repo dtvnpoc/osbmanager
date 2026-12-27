@@ -4,6 +4,8 @@ import { Link, useLocation, useNavigate } from 'react-router'
 import { parseRoute, routePath, type View } from './routes'
 import {
   LuMonitorSmartphone,
+  LuChevronDown,
+  LuEllipsis,
   LuBraces,
   LuWrench,
   LuSquarePen,
@@ -22,7 +24,8 @@ import {
 } from 'react-icons/lu'
 import { buildCommands, type SlashCommand } from './commands'
 import { letterOf, projectFor, shortId, timeAgo } from './format'
-import { ConnectGuide, DevicesPage, HomePage, SandboxesPage, SettingsPage } from './pages'
+import { ConnectGuide, HomePage, SandboxesPage, SettingsPage } from './pages'
+import { OpenCodeApps } from './OpenCodeApps'
 import { usePlugins } from './plugins/PluginHost'
 import { PluginDialog, PluginSlot, PluginsPage } from './plugins/PluginViews'
 import { SessionPage, type SessionIntent } from './Session'
@@ -62,7 +65,6 @@ export type {
   Client,
   Credential,
   Delivery,
-  Device,
   FormAnswer,
   ManagerViewProps,
   Message,
@@ -244,7 +246,7 @@ const VIEW_TITLES: Record<Exclude<View, 'session'>, string> = {
   home: 'Sessions',
   archives: 'Archived sessions',
   import: 'Import session',
-  devices: 'Devices',
+  apps: 'OpenCode apps',
   settings: 'Settings sync',
   sandboxes: 'Sandboxes',
   connect: 'Connect a client',
@@ -260,13 +262,11 @@ export function ManagerView(props: ManagerViewProps) {
     error,
     notice,
     clients,
-    devices,
     projects,
     sessions,
     permissions,
     forms,
     catalog,
-    approvalCode,
     selectedClient,
     selectedSession,
     onLogout,
@@ -327,12 +327,6 @@ export function ManagerView(props: ManagerViewProps) {
   )
   const apiSpec = useCallback<ApiConsoleProps['spec']>(() => clientRpc!('api.spec'), [clientRpc])
 
-  // A device link (?user_code=...) opens Devices, once.
-  useEffect(() => {
-    if (approvalCode) navigate(`/devices${window.location.search}`, { replace: true })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
   // Unknown paths go home.
   useEffect(() => {
     if (!route) navigate('/', { replace: true })
@@ -360,7 +354,7 @@ export function ManagerView(props: ManagerViewProps) {
   useEffect(() => {
     if (!route || !selectedClient || route.clientId === selectedClient) return
     if (route.clientId) return // the address wins; the effect above switches the client
-    if (['devices', 'settings', 'sandboxes', 'connect'].includes(route.view)) return
+    if (['apps', 'settings', 'sandboxes', 'connect'].includes(route.view)) return
     setView(route.view, { replace: true })
   }, [route, selectedClient, setView])
 
@@ -756,7 +750,6 @@ export function ManagerView(props: ManagerViewProps) {
           }}
           onCloseTab={(tab) => closeTab(tab.clientId, tab.id)}
           bindSession={sessionMenu.bind}
-          deviceCount={devices.length}
           email={email}
           busy={busy}
           onRefresh={onRefresh}
@@ -880,7 +873,13 @@ export function ManagerView(props: ManagerViewProps) {
             />
           ) : null}
           {view === 'settings' ? <SettingsPage {...props} /> : null}
-          {view === 'devices' ? <DevicesPage {...props} /> : null}
+          {view === 'apps' ? (
+            <div className="osb-scroll">
+              <div className="osb-page">
+                <OpenCodeApps api={props.syncApi} />
+              </div>
+            </div>
+          ) : null}
           {view === 'sandboxes' ? <SandboxesPage {...props} /> : null}
           {view === 'workspace' ? (
             <Page title="Workspace" hint={client?.name}>
@@ -949,7 +948,7 @@ export function ManagerView(props: ManagerViewProps) {
               title="Connect a client"
               hint="Enroll another machine that runs OpenCode with the plugin."
             >
-              <ConnectGuide publicUrl={props.publicUrl} />
+              <ConnectGuide publicUrl={props.publicUrl} api={props.syncApi} />
             </Page>
           ) : null}
         </main>
@@ -1087,6 +1086,62 @@ export function AddProjectForm({
 }
 
 /** A sidebar page link: a real link (new tab, copy address) that opens in place on a plain click. */
+/**
+ * Manager pages, most used first. The first three always show; the rest fold
+ * under "More" (kept open across reloads, and open while one of them is shown).
+ */
+const NAV: { view: View; label: string; icon: React.ReactNode }[] = [
+  { view: 'sandboxes', label: 'Sandboxes', icon: <LuBox {...ICON} /> },
+  { view: 'workspace', label: 'Workspace', icon: <LuWrench {...ICON} /> },
+  { view: 'settings', label: 'Settings sync', icon: <LuSettings {...ICON} /> },
+  { view: 'apps', label: 'OpenCode apps', icon: <LuMonitorSmartphone {...ICON} /> },
+  { view: 'connect', label: 'Connect a client', icon: <LuPlug {...ICON} /> },
+  { view: 'plugins', label: 'Plugins', icon: <LuPuzzle {...ICON} /> },
+  { view: 'api', label: 'OpenCode API', icon: <LuBraces {...ICON} /> },
+]
+const NAV_SHOWN = 3
+const NAV_MORE_KEY = 'osb.nav.more'
+
+function SideNav({ view, clientId, onNavigate }: { view: View; clientId: string; onNavigate: (view: View) => void }) {
+  const [open, setOpen] = useState(() => localStorage.getItem(NAV_MORE_KEY) === '1')
+  const hiddenActive = NAV.slice(NAV_SHOWN).some((item) => item.view === view)
+  const expanded = open || hiddenActive
+  const toggle = () => {
+    const next = !expanded
+    setOpen(next)
+    localStorage.setItem(NAV_MORE_KEY, next ? '1' : '0')
+  }
+  const item = (entry: (typeof NAV)[number]) => (
+    <NavItem key={entry.view} view={entry.view} current={view} clientId={clientId} onNavigate={onNavigate}>
+      {entry.icon}
+      <span className="osb-ellipsis">{entry.label}</span>
+    </NavItem>
+  )
+  return (
+    <nav className="osb-side-nav" aria-label="Manager">
+      {NAV.slice(0, NAV_SHOWN).map(item)}
+      <button
+        type="button"
+        className="osb-side-item osb-side-more"
+        aria-expanded={expanded}
+        aria-controls="osb-side-more"
+        disabled={hiddenActive}
+        onClick={toggle}
+      >
+        <LuEllipsis {...ICON} />
+        <span className="osb-ellipsis">{expanded ? 'Less' : 'More…'}</span>
+        <LuChevronDown {...ICON_SMALL} className={'osb-ico osb-side-more-chev' + (expanded ? ' is-open' : '')} />
+      </button>
+      {expanded ? (
+        <div id="osb-side-more" className="osb-side-group">
+          {NAV.slice(NAV_SHOWN).map(item)}
+        </div>
+      ) : null}
+      <div className="osb-side-divider" />
+    </nav>
+  )
+}
+
 function NavItem({
   view,
   current,
@@ -1130,7 +1185,6 @@ function Sidebar({
   tabs,
   onOpenTab,
   onCloseTab,
-  deviceCount,
   email,
   busy,
   onRefresh,
@@ -1151,7 +1205,6 @@ function Sidebar({
   tabs: Tab[]
   onOpenTab: (tab: Tab) => void
   onCloseTab: (tab: Tab) => void
-  deviceCount: number
   email: string
   busy: boolean
   onRefresh: () => void
@@ -1220,12 +1273,13 @@ function Sidebar({
     <aside className={'osb-sidebar' + (open ? ' is-open' : '')}>
       <div className="osb-side-scroll">
         <PluginSlot name="sidebar.header" />
+        <SideNav view={view} clientId={selectedClient} onNavigate={onNavigate} />
         <div className="osb-side-label">
           <span>Clients</span>
         </div>
 
         {clients.length === 0 ? (
-          <p className="osb-side-empty">No clients yet. Use ?Connect a client? below.</p>
+          <p className="osb-side-empty">No clients yet. Use “Connect a client” above.</p>
         ) : (
           clients.map((c) => (
             <button
@@ -1290,38 +1344,6 @@ function Sidebar({
             })}
           </ul>
         ) : null}
-
-        <div className="osb-side-divider" />
-
-        <NavItem view="devices" current={view} clientId={selectedClient} onNavigate={onNavigate}>
-          <LuMonitorSmartphone {...ICON} />
-          <span className="osb-ellipsis">Devices</span>
-          {deviceCount ? <Count value={deviceCount} tone="alert" /> : null}
-        </NavItem>
-        <NavItem view="settings" current={view} clientId={selectedClient} onNavigate={onNavigate}>
-          <LuSettings {...ICON} />
-          <span className="osb-ellipsis">Settings sync</span>
-        </NavItem>
-        <NavItem view="sandboxes" current={view} clientId={selectedClient} onNavigate={onNavigate}>
-          <LuBox {...ICON} />
-          <span className="osb-ellipsis">Sandboxes</span>
-        </NavItem>
-        <NavItem view="plugins" current={view} clientId={selectedClient} onNavigate={onNavigate}>
-          <LuPuzzle {...ICON} />
-          <span className="osb-ellipsis">Plugins</span>
-        </NavItem>
-        <NavItem view="workspace" current={view} clientId={selectedClient} onNavigate={onNavigate}>
-          <LuWrench {...ICON} />
-          <span className="osb-ellipsis">Workspace</span>
-        </NavItem>
-        <NavItem view="api" current={view} clientId={selectedClient} onNavigate={onNavigate}>
-          <LuBraces {...ICON} />
-          <span className="osb-ellipsis">OpenCode API</span>
-        </NavItem>
-        <NavItem view="connect" current={view} clientId={selectedClient} onNavigate={onNavigate}>
-          <LuPlug {...ICON} />
-          <span className="osb-ellipsis">Connect a client</span>
-        </NavItem>
 
         <PluginSlot name="sidebar.section" />
       </div>

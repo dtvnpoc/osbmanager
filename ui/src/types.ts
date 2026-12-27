@@ -66,7 +66,6 @@ export type Settings = {
   message: string
 }
 
-export type Device = { user_code: string; name: string; location: string }
 export type Delivery = 'steer' | 'queue'
 
 export type Sandbox = {
@@ -291,7 +290,6 @@ export type ManagerViewProps = {
   email: string
   clients: Client[]
   settings: Settings | null
-  devices: Device[]
   sessions: Session[]
   messages: Message[]
   sandboxes: Sandbox[]
@@ -307,7 +305,6 @@ export type ManagerViewProps = {
   notice: string
   /** Closes the error notice. */
   onDismissError?: () => void
-  approvalCode: string
   publicUrl: string
   onLogout: () => void
   onRefresh: () => void
@@ -337,8 +334,6 @@ export type ManagerViewProps = {
   onSettings: (settings: Settings) => void
   onSync: (id: string) => void
   onRevoke: (id: string) => void
-  onApprove: (code: string) => void
-  onDeny: (code: string) => void
   onCreateSandbox: (name: string) => void
   onSandboxAction: (id: string, action: SandboxAction) => void
   /** Runs a server command (init, review, goal, automation, custom). */

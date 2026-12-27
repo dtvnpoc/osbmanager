@@ -93,7 +93,11 @@ async fn run() -> Result<(), BoxError> {
         "/settings",
         "/sandboxes",
         "/connect",
+        "/apps",
         "/c/{*page}",
+        // The device sign-in page a computer's "Connect to OSB Manager" opens.
+        "/auth/device",
+        "/auth/device/{code}",
     ] {
         app = app.route_service(page, index.clone());
     }

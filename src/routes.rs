@@ -29,6 +29,12 @@ const DEVICE_CLIENT_ID: &str = "osbplugin";
 const DEVICE_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const DEVICE_EXPIRY_SECONDS: i64 = 10 * 60;
 const MAX_PENDING_DEVICES: i64 = 128;
+/// A setup code from the Connect page approves the computer that uses it.
+const SETUP_CODE_SECONDS: i64 = 10 * 60;
+const MAX_SETUP_CODES: i64 = 20;
+/// Wrong setup codes tried while codes are live; at this many, every live code
+/// is dropped, so guessing 6 digits has at most this many tries per code.
+const SETUP_CODE_FAILURES: i64 = 10;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -41,6 +47,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/devices/pending", get(pending_devices))
         .route("/api/devices/approve", post(approve_device))
         .route("/api/devices/deny", post(deny_device))
+        .route("/api/devices/setup-code", post(create_setup_code))
+        .route("/api/devices/request/{code}", get(device_request))
         .route("/api/clients", get(clients))
         .route("/api/clients/{id}", delete(revoke_client))
         .route("/api/client/retire", post(retire_client))
@@ -121,6 +129,9 @@ struct DeviceCodeRequest {
     client_id: String,
     name: String,
     location: String,
+    /// One-time code from the Connect page's setup command: approved at once.
+    #[serde(default)]
+    setup_code: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -171,6 +182,25 @@ async fn device_code(
         return Err(ApiError::unavailable("Manager setup is required"));
     }
 
+    // Setup command from the Connect page: the admin already approved it by
+    // making the code, so the computer gets its token right away.
+    if let Some(code) = request.setup_code.as_deref() {
+        let mut conn = state.db.lock()?;
+        if !take_setup_code(&conn, code)? {
+            return Err(ApiError::new(StatusCode::FORBIDDEN, "invalid_setup_code"));
+        }
+        let transaction = conn.transaction()?;
+        let (client_id, access_token) = insert_client(&transaction, name, &request.location)?;
+        transaction.commit()?;
+        drop(conn);
+        state.bridge.disconnect(&client_id);
+        return Ok(Json(json!({
+            "access_token": access_token,
+            "token_type": "Bearer",
+            "client_id": client_id,
+        })));
+    }
+
     let device_code = auth::random_token();
     let user_code = new_user_code();
     let conn = state.db.lock()?;
@@ -199,14 +229,108 @@ async fn device_code(
         ],
     )?;
 
+    let base = state.config.public_url.trim_end_matches('/');
     Ok(Json(json!({
         "device_code": device_code,
         "user_code": user_code,
-        "verification_uri": state.config.public_url,
-        "verification_uri_complete": format!("{}?user_code={user_code}", state.config.public_url),
+        "verification_uri": format!("{base}/auth/device"),
+        // Its own sign-in page (ui/src/DeviceAuth.tsx), like an OAuth consent screen.
+        "verification_uri_complete": format!("{base}/auth/device/{user_code}"),
         "expires_in": DEVICE_EXPIRY_SECONDS,
         "interval": 5,
     })))
+}
+
+/// Uses up a setup code. A wrong code counts against every live code; each
+/// is dropped after [`SETUP_CODE_FAILURES`] wrong tries, so its 6 digits
+/// cannot be guessed.
+fn take_setup_code(conn: &duckdb::Connection, code: &str) -> Result<bool> {
+    let now = auth::now();
+    conn.execute("DELETE FROM setup_codes WHERE expires_at <= ?1", [now])?;
+    let valid = code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit());
+    let used = valid
+        && conn.execute(
+            "DELETE FROM setup_codes WHERE code_hash = ?1",
+            [auth::token_hash(code)],
+        )? == 1;
+    if !used {
+        conn.execute("UPDATE setup_codes SET failures = failures + 1", [])?;
+        conn.execute(
+            "DELETE FROM setup_codes WHERE failures >= ?1",
+            [SETUP_CODE_FAILURES],
+        )?;
+    }
+    Ok(used)
+}
+
+/// A one-time 6-digit code for the Connect page's setup command.
+async fn create_setup_code(State(state): State<AppState>, headers: HeaderMap) -> Result<Response> {
+    state.authorize_admin(&headers)?;
+    let conn = state.db.lock()?;
+    let now = auth::now();
+    conn.execute("DELETE FROM setup_codes WHERE expires_at <= ?1", [now])?;
+    let live: i64 = conn.query_row("SELECT count(*) FROM setup_codes", [], |r| r.get(0))?;
+    if live >= MAX_SETUP_CODES {
+        // The oldest goes; a page left open keeps working until it is replaced.
+        conn.execute(
+            "DELETE FROM setup_codes WHERE code_hash = (SELECT code_hash FROM setup_codes ORDER BY expires_at LIMIT 1)",
+            [],
+        )?;
+    }
+    let code = loop {
+        let code = format!("{:06}", rand::rngs::OsRng.next_u32() % 1_000_000);
+        let taken: i64 = conn.query_row(
+            "SELECT count(*) FROM setup_codes WHERE code_hash = ?1",
+            [auth::token_hash(&code)],
+            |r| r.get(0),
+        )?;
+        if taken == 0 {
+            break code;
+        }
+    };
+    conn.execute(
+        "INSERT INTO setup_codes (code_hash, expires_at) VALUES (?1, ?2)",
+        params![auth::token_hash(&code), now + SETUP_CODE_SECONDS],
+    )?;
+    let mut response =
+        Json(json!({ "code": code, "expires_in": SETUP_CODE_SECONDS })).into_response();
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    Ok(response)
+}
+
+/// One waiting sign-in request, for the approval page.
+async fn device_request(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(code): Path<String>,
+) -> Result<Json<Value>> {
+    state.authorize_admin(&headers)?;
+    let code: String = code.chars().filter(char::is_ascii_alphanumeric).collect();
+    let conn = state.db.lock()?;
+    conn.query_row(
+        "SELECT user_code, name, location, expires_at FROM device_grants
+         WHERE upper(user_code) = upper(?1) AND decision = 0 AND expires_at > ?2",
+        params![code, auth::now()],
+        |row| {
+            Ok(json!({
+                "user_code": row.get::<_, String>(0)?,
+                "name": row.get::<_, String>(1)?,
+                "location": row.get::<_, String>(2)?,
+                "expires_at": row.get::<_, i64>(3)?,
+            }))
+        },
+    )
+    .optional()?
+    .map(Json)
+    .ok_or_else(|| {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            "This sign-in request was not found. It may have expired or already been handled.",
+        )
+    })
 }
 
 fn new_user_code() -> String {

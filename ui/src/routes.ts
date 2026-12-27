@@ -7,7 +7,8 @@
  *   /c/:client/s/:session      a session
  *   /c/:client/new             a new session draft
  *   /c/:client/archives | import | plugins | workspace | opencode-api
- *   /devices | /settings | /sandboxes | /connect
+ *   /apps | /settings | /sandboxes | /connect
+ *   /auth/device[/:code]       device sign-in page (DeviceAuth.tsx, outside the shell)
  */
 
 export type View =
@@ -15,7 +16,7 @@ export type View =
   | 'session'
   | 'archives'
   | 'import'
-  | 'devices'
+  | 'apps'
   | 'settings'
   | 'sandboxes'
   | 'connect'
@@ -34,7 +35,9 @@ const CLIENT_PAGES: Record<string, View> = {
 }
 
 const GLOBAL_PAGES: Record<string, View> = {
-  devices: 'devices',
+  apps: 'apps',
+  // Before OpenCode apps replaced it; old bookmarks land there.
+  devices: 'apps',
   settings: 'settings',
   sandboxes: 'sandboxes',
   connect: 'connect',

@@ -18,6 +18,7 @@ import type { PluginBundle } from './plugins/host'
 import { PluginHost, type PluginApi, type PluginListEntry } from './plugins/PluginHost'
 import type { HostState, RpcReply } from './plugins/protocol'
 import { parseRoute } from './routes'
+import { DeviceAuthPage, deviceCodeFromPath } from './DeviceAuth'
 import { transferSession } from './sessionTransfer'
 import {
   type AddProjectResult,
@@ -27,7 +28,6 @@ import {
   type Catalog,
   type Client,
   type Delivery,
-  type Device,
   type FormAnswer,
   type Message,
   type PendingForm,
@@ -106,7 +106,6 @@ export default function App() {
 
   const [clients, setClients] = useState<Client[]>([])
   const [settings, setSettings] = useState<Settings | null>(null)
-  const [devices, setDevices] = useState<Device[]>([])
   const [sandboxes, setSandboxes] = useState<Sandbox[]>([])
 
   const [projects, setProjects] = useState<Project[]>([])
@@ -162,12 +161,15 @@ export default function App() {
   sessionsRef.current = sessions
   messagesRef.current = messages
 
-  // Read once: the Devices page drops the query from the address.
-  const [approvalCode] = useState(
-    () => new URLSearchParams(window.location.search).get('user_code') ?? '',
-  )
-  const devicesRef = useRef(0)
-  devicesRef.current = devices.length
+  // `/auth/device/<code>`: the device sign-in page. Older plugins link to `/?user_code=`.
+  const [deviceAuthCode] = useState(() => {
+    const legacy = new URLSearchParams(window.location.search).get('user_code')
+    if (legacy !== null) {
+      window.history.replaceState(null, '', `/auth/device/${encodeURIComponent(legacy)}`)
+      return legacy
+    }
+    return deviceCodeFromPath(window.location.pathname)
+  })
   const selectedOnline = clients.some((client) => client.id === selectedClient && client.online)
   const version = clients.find((c) => c.id === selectedClient)?.plugin_version
   const versionRef = useRef(version)
@@ -205,7 +207,6 @@ export default function App() {
     setEmail('')
     setClients([])
     setSettings(null)
-    setDevices([])
     setSandboxes([])
     setProjects([])
     setSessions([])
@@ -273,9 +274,8 @@ export default function App() {
   }, [token, creatingSandbox])
 
   const refresh = useCallback(async (requestToken: string, includeSettings = false) => {
-    const [nextClients, nextDevices, nextSandboxes] = await Promise.all([
+    const [nextClients, nextSandboxes] = await Promise.all([
       request<Client[]>(requestToken, '/api/clients'),
-      request<Device[]>(requestToken, '/api/devices/pending'),
       request<Sandbox[]>(requestToken, '/api/sandboxes'),
     ])
 
@@ -284,7 +284,6 @@ export default function App() {
     }
 
     setClients(nextClients)
-    setDevices(nextDevices)
     setSandboxes(nextSandboxes)
 
     if (includeSettings) {
@@ -372,9 +371,9 @@ export default function App() {
       if (document.visibilityState === 'visible') soon()
     }
     document.addEventListener('visibilitychange', onFocus)
-    // Fallback only: while the live socket is down, or while device approvals may be waiting.
+    // Fallback only: while the live socket is down.
     const timer = window.setInterval(() => {
-      if (live.getSnapshot().connection !== 'live' || devicesRef.current > 0 || approvalCode) poll()
+      if (live.getSnapshot().connection !== 'live') poll()
     }, FALLBACK_MS)
     return () => {
       active = false
@@ -383,7 +382,7 @@ export default function App() {
       offClients()
       document.removeEventListener('visibilitychange', onFocus)
     }
-  }, [handleError, refresh, token, approvalCode])
+  }, [handleError, refresh, token])
 
   // One live socket per tab while signed in.
   useEffect(() => {
@@ -1073,6 +1072,11 @@ export default function App() {
     return null
   }
 
+  // A computer's "Connect to OSB Manager" opens its own page (after sign-in).
+  if (token && deviceAuthCode !== null) {
+    return <DeviceAuthPage token={token} code={deviceAuthCode} email={email} />
+  }
+
   if (!token && setupRequired) {
     return (
       <SetupView
@@ -1144,7 +1148,6 @@ export default function App() {
         publicUrl={window.location.origin}
         clients={clients}
         settings={settings}
-        devices={devices}
         projects={projects}
         sessions={liveSessions}
         messages={shownMessages}
@@ -1208,7 +1211,6 @@ export default function App() {
         error={error}
         notice={notice}
         onDismissError={() => setError('')}
-        approvalCode={approvalCode}
         onLogout={() =>
           void perform(async () => {
             try {
@@ -1639,18 +1641,6 @@ export default function App() {
             }
             await refresh(token)
           }, 'Client revoked')
-        }
-        onApprove={(userCode) =>
-          void perform(async () => {
-            await api('/api/devices/approve', 'POST', { user_code: userCode })
-            await refresh(token)
-          }, 'Device approved')
-        }
-        onDeny={(userCode) =>
-          void perform(async () => {
-            await api('/api/devices/deny', 'POST', { user_code: userCode })
-            await refresh(token)
-          }, 'Device denied')
         }
         onCreateSandbox={(name) =>
           void perform(async () => {

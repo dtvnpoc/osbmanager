@@ -2,7 +2,7 @@
   "name": "osb-opencode",
   "displayName": "OpenCode (OSB)",
   "description": "Chat with this sandbox's OpenCode in the right side bar, see its GUI plugins, and keep VS Code settings, extensions, snippets and themes the same in every OSB sandbox.",
-  "version": "0.2.110",
+  "version": "0.2.120",
   "publisher": "osb",
   "license": "MIT",
   "private": true,

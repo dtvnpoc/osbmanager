@@ -48,8 +48,57 @@
     for (const child of children) if (child !== null && child !== undefined && child !== false) el.append(child)
     return el
   }
+  // 16px line icons in the style of VS Code's codicons, drawn inline: no icon font is loaded
+  // and the strokes follow `currentColor`, so they match every theme.
+  const ICONS = /** @type {Record<string, string>} */ ({
+    add: '<path d="M8 3v10M3 8h10"/>',
+    send: '<path d="M2.2 2.4 14 8 2.2 13.6l1.9-5.6z"/><path d="M4.1 8H9"/>',
+    stop: '<rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor" stroke="none"/>',
+    close: '<path d="m4 4 8 8M12 4l-8 8"/>',
+    down: '<path d="m4 6.2 4 4 4-4"/>',
+    right: '<path d="m6.2 4 4 4-4 4"/>',
+    left: '<path d="M10 3.5 5.5 8l4.5 4.5"/>',
+    check: '<path d="m3.2 8.4 3 3 6.6-7"/>',
+    error: '<circle cx="8" cy="8" r="5.6"/><path d="M8 5v3.6M8 10.9v.1"/>',
+    file: '<path d="M4 1.8h5l3.2 3.2v9.2H4z"/><path d="M9 1.8V5h3.2"/>',
+    edit: '<path d="m2.6 13.4.7-3L10.8 3a1.4 1.4 0 0 1 2 2l-7.5 7.5z"/><path d="m9.6 4.2 2 2"/>',
+    terminal: '<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="m5 6.6 2 1.6-2 1.6M8.6 10h2.4"/>',
+    search: '<circle cx="7" cy="7" r="4.2"/><path d="m10.2 10.2 3.6 3.6"/>',
+    folder: '<path d="M1.8 3.8h4.1l1.4 1.6h6.9v7.3H1.8z"/>',
+    globe: '<circle cx="8" cy="8" r="5.8"/><path d="M2.2 8h11.6M8 2.2c-2.4 2.2-2.4 9.4 0 11.6M8 2.2c2.4 2.2 2.4 9.4 0 11.6"/>',
+    bot: '<rect x="3" y="5.2" width="10" height="7.4" rx="2"/><path d="M8 5.2V3M6.2 8.6v.6M9.8 8.6v.6M1.8 8.4v1.4M14.2 8.4v1.4"/>',
+    tool: '<path d="M9.6 3.2a3 3 0 0 0-2.9 4L2.6 11.3l2.1 2.1 4.1-4.1a3 3 0 0 0 4-2.9l-1.8 1.8-1.7-.4-.5-1.7z"/>',
+    question: '<circle cx="8" cy="8" r="5.8"/><path d="M6.2 6.3a1.9 1.9 0 1 1 3 1.5C8.5 8.3 8 8.7 8 9.5M8 11.4v.1"/>',
+    shield: '<path d="M8 1.8 13 3.6v4.1c0 3-2 5-5 6.5-3-1.5-5-3.5-5-6.5V3.6z"/>',
+    diff: '<path d="M3 5.2h6M6 2.4v5.6M7 11.6h6"/>',
+    target: '<circle cx="8" cy="8" r="5.8"/><circle cx="8" cy="8" r="2.4"/>',
+    undo: '<path d="M3.4 6.4h6.1a3.3 3.3 0 0 1 0 6.6H6"/><path d="M5.6 3.8 3 6.4l2.6 2.6"/>',
+    image: '<rect x="2" y="3" width="12" height="10" rx="1.5"/><circle cx="5.8" cy="6.4" r="1"/><path d="m2.4 12 3.6-3.4 2.6 2.4 2-1.8 3 2.8"/>',
+    eye: '<path d="M1.6 8S3.9 3.8 8 3.8 14.4 8 14.4 8 12.1 12.2 8 12.2 1.6 8 1.6 8z"/><circle cx="8" cy="8" r="1.9"/>',
+    list: '<path d="m3 4.4 1 1 1.8-2M3 10.6l1 1 1.8-2M8 4.8h5.2M8 11h5.2"/>',
+    clip: '<path d="m12.6 7.6-4.8 4.8a2.7 2.7 0 0 1-3.8-3.8l5.2-5.2a1.8 1.8 0 0 1 2.6 2.6L6.6 11a.9.9 0 0 1-1.3-1.3l4.6-4.6"/>',
+    open: '<path d="M9 2.8h4.2V7M13.2 2.8 7.4 8.6M11 9.4v3.8H2.8V5h3.8"/>',
+    copy: '<rect x="5.4" y="5.4" width="8" height="8.4" rx="1.3"/><path d="M10.6 5.4V3.8a1.3 1.3 0 0 0-1.3-1.3H4.1a1.3 1.3 0 0 0-1.3 1.3v6.1a1.3 1.3 0 0 0 1.3 1.3h1.3"/>',
+    fork: '<circle cx="4.6" cy="3.6" r="1.5"/><circle cx="11.4" cy="3.6" r="1.5"/><circle cx="8" cy="12.6" r="1.5"/><path d="M4.6 5.1v1.2c0 .8.6 1.4 1.4 1.4h4c.8 0 1.4-.6 1.4-1.4V5.1M8 7.7v3.4"/>',
+    more: '<g fill="currentColor" stroke="none"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></g>',
+    sparkle: '<path d="M7 2.2c.5 2.8 1.6 4 4.4 4.6-2.8.6-3.9 1.8-4.4 4.6-.5-2.8-1.6-4-4.4-4.6C5.4 6.2 6.5 5 7 2.2z"/><path d="M12 10.6c.2 1.1.6 1.6 1.7 1.8-1.1.2-1.5.7-1.7 1.8-.2-1.1-.6-1.6-1.7-1.8 1.1-.2 1.5-.7 1.7-1.8z"/>',
+    circle: '<circle cx="8" cy="8" r="4.6"/>',
+    dot: '<circle cx="8" cy="8" r="4.6"/><circle cx="8" cy="8" r="1.8" fill="currentColor" stroke="none"/>',
+  })
   /** @param {string} name */
-  const icon = (name) => h('span', { class: `codicon-lite i-${name}`, 'aria-hidden': 'true' })
+  function icon(name) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    svg.setAttribute('viewBox', '0 0 16 16')
+    svg.setAttribute('class', `icon i-${name}`)
+    svg.setAttribute('aria-hidden', 'true')
+    svg.setAttribute('fill', 'none')
+    svg.setAttribute('stroke', 'currentColor')
+    svg.setAttribute('stroke-width', '1.3')
+    svg.setAttribute('stroke-linecap', 'round')
+    svg.setAttribute('stroke-linejoin', 'round')
+    svg.innerHTML = ICONS[name] || ICONS.tool // fixed strings above, never user data
+    return /** @type {any} */ (svg)
+  }
   const post = (/** @type {any} */ message) => vscode.postMessage(message)
 
   /** @param {number} ms */
@@ -86,58 +135,97 @@
     webfetch: 'globe',
     websearch: 'globe',
     task: 'bot',
+    subagent: 'bot',
+    todowrite: 'list',
+    todoread: 'list',
   })
+  // [while running, when done]: "Reading a.ts" then "Read a.ts".
+  const TOOL_VERB = /** @type {Record<string, [string, string]>} */ ({
+    shell: ['Running', 'Ran'],
+    bash: ['Running', 'Ran'],
+    read: ['Reading', 'Read'],
+    write: ['Writing', 'Wrote'],
+    edit: ['Editing', 'Edited'],
+    patch: ['Patching', 'Patched'],
+    multiedit: ['Editing', 'Edited'],
+    glob: ['Finding files', 'Found files'],
+    grep: ['Searching', 'Searched'],
+    list: ['Listing', 'Listed'],
+    webfetch: ['Fetching', 'Fetched'],
+    websearch: ['Searching the web', 'Searched the web'],
+    task: ['Running subagent', 'Subagent'],
+    subagent: ['Running subagent', 'Subagent'],
+    todowrite: ['Updating todos', 'Updated todos'],
+    todoread: ['Reading todos', 'Read todos'],
+  })
+  const FILE_TOOLS = /^(read|write|edit|patch|multiedit)$/i
+
+  /** @param {any} tool @param {boolean} running */
+  function toolLabel(tool, running) {
+    const key = String(tool.name).toLowerCase()
+    const verb = TOOL_VERB[key]
+    const name = String(tool.name)
+    const text = verb ? verb[running ? 0 : 1] : name.charAt(0).toUpperCase() + name.slice(1)
+    const subject = String(tool.subject || '')
+    const shell = key === 'shell' || key === 'bash'
+    const base = FILE_TOOLS.test(key) && subject ? subject.split(/[\\/]/).filter(Boolean).pop() || subject : subject
+    return { text, subject: base, shell }
+  }
 
   /** @param {any} tool */
   function toolRow(tool) {
     const open = openTools.has(tool.id)
     const running = tool.status === 'running' || tool.status === 'streaming'
     const hasBody = !!(tool.output || tool.error)
+    const label = toolLabel(tool, running)
     const toggle = () => {
       open ? openTools.delete(tool.id) : openTools.add(tool.id)
       renderTranscript()
     }
-    return h('div', { class: 'tool' + (tool.status === 'error' ? ' is-error' : ''), dataset: { tool: tool.id } }, [
-      h(
-        'button',
-        {
-          type: 'button',
-          class: 'tool-head',
-          'aria-expanded': hasBody ? String(open) : undefined,
-          disabled: !hasBody,
-          onclick: toggle,
-        },
-        [
-          icon(TOOL_ICON[String(tool.name).toLowerCase()] || 'tool'),
-          h('span', { class: 'tool-name', text: tool.name }),
-          h('span', { class: 'tool-subject', text: tool.subject || '', title: tool.subject || '' }),
-          running
-            ? h('span', { class: 'spinner', role: 'img', 'aria-label': 'Running' })
-            : tool.status === 'error'
-              ? icon('error')
-              : icon('check'),
-        ],
-      ),
-      tool.file
-        ? h('button', {
-            type: 'button',
-            class: 'tool-open link',
-            text: 'Open file',
-            title: tool.file,
-            onclick: () => post({ type: 'openFile', path: tool.file }),
-          })
-        : null,
-      tool.background
-        ? h('div', { class: 'tool-bg' }, [h('span', { class: 'spinner', 'aria-hidden': 'true' }), 'Running in the background'])
-        : null,
-      tool.child
-        ? h('button', {
-            type: 'button',
-            class: 'tool-open link',
-            text: `Open ${tool.agent ? '@' + tool.agent : 'subagent'}`,
-            title: 'Show what the subagent is doing',
-            onclick: () => post({ type: 'subagent', sessionID: tool.child }),
-          })
+    const lead = running
+      ? h('span', { class: 'spinner', role: 'img', 'aria-label': 'Running' })
+      : tool.status === 'error'
+        ? icon('error')
+        : icon(TOOL_ICON[String(tool.name).toLowerCase()] || 'tool')
+    const head = h(
+      'button',
+      {
+        type: 'button',
+        class: 'tool-head',
+        'aria-expanded': hasBody ? String(open) : undefined,
+        'aria-label': `${label.text} ${tool.subject || ''}`.trim() + (tool.status === 'error' ? ' (failed)' : running ? ' (running)' : ''),
+        title: tool.subject || undefined,
+        disabled: !hasBody,
+        onclick: toggle,
+      },
+      [
+        lead,
+        h('span', { class: 'tool-name', text: label.text }),
+        label.subject ? h('span', { class: 'tool-subject' + (label.shell ? ' is-code' : ''), text: label.subject }) : null,
+        h('span', { class: 'tool-end' }, [
+          h('span', { class: 'tool-chev' }, hasBody ? [icon(open ? 'down' : 'right')] : []),
+          running || tool.status === 'error' ? null : h('span', { class: 'tool-done' }, [icon('check')]),
+        ]),
+      ],
+    )
+    return h('div', { class: 'tool' + (tool.status === 'error' ? ' is-error' : '') + (running ? ' is-running' : '') + (open ? ' is-open' : ''), dataset: { tool: tool.id } }, [
+      h('div', { class: 'tool-line' }, [
+        head,
+        tool.file
+          ? h('button', { type: 'button', class: 'icon-btn small tool-file', title: `Open ${tool.file}`, 'aria-label': `Open file ${tool.file}`, onclick: () => post({ type: 'openFile', path: tool.file }) }, [icon('open')])
+          : null,
+      ]),
+      tool.child || tool.background
+        ? h('div', { class: 'tool-extra' }, [
+            tool.child
+              ? h(
+                  'button',
+                  { type: 'button', class: 'link', title: 'Show what the subagent is doing', onclick: () => post({ type: 'subagent', sessionID: tool.child }) },
+                  [icon('bot'), `Open ${tool.agent ? '@' + tool.agent : 'subagent'}`],
+                )
+              : null,
+            tool.background ? h('span', { class: 'tool-bg' }, [h('span', { class: 'spinner', 'aria-hidden': 'true' }), 'Running in the background']) : null,
+          ])
         : null,
       open && hasBody ? h('pre', { class: 'tool-out' + (tool.error ? ' is-error' : ''), text: tool.error || tool.output }) : null,
     ])
@@ -250,29 +338,21 @@
   function messageView(m, reverted) {
     if (m.role === 'user') {
       const blocked = state.busy ? 'Wait for the reply to finish' : ''
+      const act = (/** @type {string} */ name, /** @type {string} */ title, /** @type {() => void} */ fn, /** @type {boolean} */ off = false) =>
+        h('button', { type: 'button', class: 'icon-btn small', title, 'aria-label': title, disabled: off, onclick: fn }, [icon(name)])
       return h('div', { class: 'msg user' + (reverted ? ' is-reverted' : ''), dataset: { id: m.id } }, [
-        h('div', { class: 'bubble', text: m.text }),
-        m.files && m.files.length ? h('div', { class: 'files', text: m.files.join(', ') }) : null,
+        h('div', { class: 'bubble' }, [
+          h('div', { class: 'bubble-text', text: m.text }),
+          m.files && m.files.length
+            ? h('div', { class: 'files' }, m.files.map((/** @type {string} */ f) => h('span', { class: 'file-chip', title: f }, [icon('file'), h('span', { class: 'ellipsis', text: f })])))
+            : null,
+        ]),
         reverted || m.pending
           ? null
           : h('div', { class: 'msg-actions' }, [
-              h('button', { type: 'button', class: 'link', text: 'Copy', title: 'Copy this message', onclick: () => post({ type: 'copy', text: m.text }) }),
-              h('button', {
-                type: 'button',
-                class: 'link',
-                text: 'Fork',
-                title: blocked || 'New chat with the conversation before this message',
-                disabled: !!blocked,
-                onclick: () => post({ type: 'fork', messageID: m.id }),
-              }),
-              h('button', {
-                type: 'button',
-                class: 'link',
-                text: 'Undo',
-                title: blocked || 'Undo this message, its replies and their file changes',
-                disabled: !!blocked,
-                onclick: () => post({ type: 'revert', messageID: m.id }),
-              }),
+              act('copy', 'Copy this message', () => post({ type: 'copy', text: m.text })),
+              act('fork', blocked || 'Fork: new chat with the conversation before this message', () => post({ type: 'fork', messageID: m.id }), !!blocked),
+              act('undo', blocked || 'Undo this message, its replies and their file changes', () => post({ type: 'revert', messageID: m.id }), !!blocked),
             ]),
       ])
     }
@@ -281,24 +361,25 @@
     const box = h('div', { class: 'msg assistant' + (m.pending ? ' is-pending' : '') + (reverted ? ' is-reverted' : ''), dataset: { id: m.id } })
     if (m.reasoning) {
       const open = openReasoning.has(m.id)
+      const live = m.pending && !m.text
       box.append(
         h(
           'button',
           {
             type: 'button',
-            class: 'thinking',
+            class: 'thinking' + (live ? ' is-live' : ''),
             'aria-expanded': String(open),
             onclick: () => {
               open ? openReasoning.delete(m.id) : openReasoning.add(m.id)
               renderTranscript()
             },
           },
-          [icon(open ? 'down' : 'right'), m.pending && !m.text ? 'Thinking…' : 'Thinking'],
+          [icon(open ? 'down' : 'right'), h('span', { class: 'thinking-label', text: live ? 'Thinking…' : 'Thought' })],
         ),
       )
       if (open) box.append(h('div', { class: 'thinking-body', text: m.reasoning }))
     }
-    for (const tool of m.tools || []) box.append(toolRow(tool))
+    if ((m.tools || []).length) box.append(h('div', { class: 'tools' }, m.tools.map(toolRow)))
     if (m.text) {
       const body = h('div', { class: 'md' })
       body.innerHTML = renderMarkdown(m.text) // escapes everything; only safe tags are added
@@ -319,11 +400,20 @@
     const nodes = []
     const seen = new Set()
     if (!state.messages.length) {
+      const suggestions = ['Explain this codebase', 'Find and fix a bug', 'Write tests for the current file', 'Review my changes']
       nodes.push(
         h('div', { class: 'empty' }, [
-          h('div', { class: 'empty-title', text: state.draft ? 'New chat' : 'Ask OpenCode' }),
-          h('div', { class: 'muted', text: `It works in ${state.workspaceName || 'this workspace'} and can read and edit files there.` }),
-          h('div', { class: 'muted small', text: state.draft ? 'The chat is saved when you send the first message.' : '' }),
+          h('div', { class: 'empty-icon' }, [icon('sparkle')]),
+          h('div', { class: 'empty-title', text: 'Ask OpenCode' }),
+          h('div', { class: 'empty-help', text: `It works in ${state.workspaceName || 'this workspace'} and can read and edit files there. Type @ for agents, / for commands.` }),
+          state.draft ? h('div', { class: 'empty-note', text: 'The chat is saved when you send the first message.' }) : null,
+          h(
+            'div',
+            { class: 'suggestions' },
+            suggestions.map((text) =>
+              h('button', { type: 'button', class: 'suggestion', text, onclick: () => fillPrompt(text) }),
+            ),
+          ),
         ]),
       )
     }
@@ -370,14 +460,16 @@
   /** @param {any} p */
   function permissionCard(p) {
     const reply = (/** @type {string} */ decision) => post({ type: 'permission', requestID: p.id, decision })
+    const sub = !!(state.trail && state.trail.length)
     return h('div', { class: 'card permission', role: 'group', 'aria-label': 'Permission request', dataset: { permission: p.id } }, [
-      h('div', { class: 'card-title' }, [icon('shield'), h('span', { text: `Allow ${p.action}?` })]),
-      p.resources.length ? h('div', { class: 'card-body mono', text: p.resources.join('\n') }) : null,
+      h('div', { class: 'card-eyebrow' }, [icon(sub ? 'bot' : 'shield'), sub ? 'Subagent asks for permission' : 'OpenCode asks for permission']),
+      h('div', { class: 'card-title' }, [h('span', { text: `Allow ${p.action}?` })]),
+      p.resources.length ? h('pre', { class: 'card-code', text: p.resources.join('\n') }) : null,
       p.message ? h('div', { class: 'card-body', text: p.message }) : null,
       h('div', { class: 'card-actions' }, [
-        h('button', { type: 'button', class: 'primary', text: 'Allow once', onclick: () => reply('once') }),
-        h('button', { type: 'button', text: 'Always allow', onclick: () => reply('always') }),
-        h('button', { type: 'button', class: 'danger', text: 'Deny', onclick: () => reply('reject') }),
+        h('button', { type: 'button', class: 'btn primary', text: 'Allow', title: 'Allow this once', onclick: () => reply('once') }),
+        h('button', { type: 'button', class: 'btn', text: 'Always allow', title: 'Allow this and similar requests from now on', onclick: () => reply('always') }),
+        h('button', { type: 'button', class: 'btn', text: 'Deny', onclick: () => reply('reject') }),
       ]),
     ])
   }
@@ -408,7 +500,8 @@
       ['string', 'number', 'integer', 'boolean', 'multiselect', 'external'].includes(f.type),
     )
     const card = h('form', { class: 'card form', dataset: { form: form.id }, 'aria-label': form.title })
-    card.append(h('div', { class: 'card-title' }, [icon('question'), h('span', { text: form.title })]))
+    card.append(h('div', { class: 'card-eyebrow' }, [icon('question'), state.trail && state.trail.length ? 'Subagent has a question' : 'OpenCode has a question']))
+    card.append(h('div', { class: 'card-title' }, [h('span', { text: form.title })]))
     if (!supported) {
       card.append(h('div', { class: 'card-body', text: 'This question needs the OSB dashboard to answer.' }))
       return card
@@ -434,7 +527,7 @@
         label = h('div', { class: 'field-label', text: title })
         control =
           f.url && /^https?:/i.test(f.url)
-            ? h('button', { type: 'button', class: 'link', text: 'Open link', onclick: () => post({ type: 'openLink', url: f.url }) })
+            ? h('button', { type: 'button', class: 'link', onclick: () => post({ type: 'openLink', url: f.url }) }, [icon('open'), 'Open link'])
             : null
       } else if (f.type === 'boolean') {
         label = h('label', { class: 'choice' }, [
@@ -521,8 +614,8 @@
     refresh()
     card.append(
       h('div', { class: 'card-actions' }, [
-        h('button', { type: 'submit', class: 'primary', text: 'Submit' }),
-        h('button', { type: 'button', text: 'Dismiss', onclick: () => post({ type: 'form', formID: form.id, cancel: true }) }),
+        h('button', { type: 'submit', class: 'btn primary', text: 'Submit' }),
+        h('button', { type: 'button', class: 'btn', text: 'Dismiss', onclick: () => post({ type: 'form', formID: form.id, cancel: true }) }),
       ]),
     )
     card.addEventListener('submit', (e) => {
@@ -571,7 +664,7 @@
       'button',
       {
         type: 'button',
-        class: 'chip picker ' + cls,
+        class: 'ghost picker ' + cls,
         'aria-haspopup': 'listbox',
         'aria-label': `${label}: ${shown}`,
         title: `${label}: ${shown}`,
@@ -680,11 +773,12 @@
     h('textarea', {
       id: 'prompt',
       class: 'prompt',
-      rows: '3',
+      rows: '1',
       'aria-label': 'Message',
       oninput: () => {
         draftText = prompt.value
         vscode.setState({ draft: draftText })
+        autosize()
         renderSend()
       },
       onkeydown: (/** @type {KeyboardEvent} */ e) => {
@@ -770,6 +864,7 @@
     prompt.value = prompt.value.slice(0, suggest.start) + insert + prompt.value.slice(caret)
     const pos = suggest.start + insert.length
     prompt.setSelectionRange(pos, pos)
+    autosize()
     draftText = prompt.value
     vscode.setState({ draft: draftText })
     prompt.focus()
@@ -848,7 +943,22 @@
     true,
   )
 
-  const sendButton = h('button', { type: 'button', class: 'send primary', onclick: () => send() }, [icon('send')])
+  const sendButton = h('button', { type: 'button', class: 'send primary', onclick: () => (state?.busy && !draftText.trim() ? post({ type: 'stop' }) : send()) }, [icon('send')])
+  const fileInput = /** @type {HTMLInputElement} */ (
+    h('input', {
+      type: 'file',
+      accept: IMAGE_TYPES.join(','),
+      multiple: true,
+      hidden: true,
+      tabindex: '-1',
+      'aria-hidden': 'true',
+      onchange: () => {
+        attachFiles(fileInput.files ? [...fileInput.files] : [])
+        fileInput.value = ''
+      },
+    })
+  )
+  const attachButton = h('button', { type: 'button', class: 'icon-btn small attach', title: 'Attach an image', 'aria-label': 'Attach an image', onclick: () => fileInput.click() }, [icon('clip'), fileInput])
 
   const ui = {
     header: h('div', { class: 'header' }),
@@ -863,22 +973,56 @@
     changes: h('div', { class: 'changes-slot' }),
     chips: h('div', { class: 'chips' }),
     pickers: h('div', { class: 'pickers' }),
+    usage: h('div', { class: 'usage-slot' }),
   }
   ui.transcript.addEventListener('scroll', () => {
     const t = ui.transcript
     stick = t.scrollHeight - t.scrollTop - t.clientHeight < 60
   })
-  const composer = h('div', { class: 'composer' }, [ui.suggest, ui.chips, prompt, h('div', { class: 'toolbar' }, [ui.pickers, h('span', { class: 'grow' }), sendButton])])
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(() => {
+      if (stick) ui.transcript.scrollTop = ui.transcript.scrollHeight
+    }).observe(ui.transcript)
+  }
+  const composer = h('div', { class: 'composer' }, [
+    ui.suggest,
+    ui.chips,
+    prompt,
+    h('div', { class: 'toolbar' }, [attachButton, ui.pickers, h('span', { class: 'grow' }), ui.usage, sendButton]),
+  ])
   app.replaceChildren(ui.header, ui.banner, ui.goal, ui.subagents, ui.todos, ui.transcript, ui.inbox, ui.requests, ui.changes, composer)
 
   function renderSend() {
-    const label = state?.busy ? 'Steer the running agent' : 'Send'
-    sendButton.title = `${label} (Enter)`
-    sendButton.setAttribute('aria-label', label)
-    sendButton.toggleAttribute('disabled', sending || !draftText.trim())
-    prompt.placeholder = state?.busy
-      ? 'Steer the running agent… (Enter to send)'
-      : 'Ask OpenCode… (/ commands, @ agents, ! shell, Enter to send)'
+    const stopping = !!state?.busy && !draftText.trim()
+    const label = stopping ? 'Stop' : state?.busy ? 'Steer the running agent' : 'Send'
+    sendButton.title = stopping ? 'Stop the agent' : `${label} (Enter)`
+    sendButton.setAttribute('aria-label', stopping ? 'Stop the agent' : label)
+    sendButton.classList.toggle('is-stop', stopping)
+    sendButton.replaceChildren(icon(stopping ? 'stop' : 'send'))
+    sendButton.toggleAttribute('disabled', !stopping && (sending || !draftText.trim()))
+    prompt.placeholder = state?.busy ? 'Steer the running agent… (Enter to send)' : 'Ask OpenCode… (@ agents, / commands)'
+  }
+
+  /** @param {number} percent */
+  function usageRing(percent) {
+    const ring = h('span', { class: 'usage-ring', 'aria-hidden': 'true' })
+    ring.style.setProperty('--p', String(percent)) // CSSOM is allowed by the CSP; style attributes are not
+    return ring
+  }
+
+  /** Grows the prompt with its text, up to the CSS max-height. */
+  function autosize() {
+    prompt.style.height = 'auto'
+    prompt.style.height = Math.min(prompt.scrollHeight + 2, Math.round(window.innerHeight * 0.4)) + 'px'
+  }
+
+  /** @param {string} text */
+  function fillPrompt(text) {
+    prompt.value = draftText = text
+    vscode.setState({ draft: draftText })
+    autosize()
+    renderSend()
+    prompt.focus()
   }
 
   function render() {
@@ -910,7 +1054,7 @@
       const more = h(
         'button',
         { type: 'button', class: 'icon-btn more', title: 'More actions', 'aria-label': 'More actions', 'aria-haspopup': 'menu' },
-        [h('span', { class: 'dots', text: '⋯', 'aria-hidden': 'true' })],
+        [icon('more')],
       )
       more.addEventListener('click', (e) => {
         e.stopPropagation()
@@ -941,32 +1085,25 @@
           else if (v === 'slash') {
             prompt.value = draftText = '/'
             vscode.setState({ draft: draftText })
+            autosize()
             prompt.focus()
             updateSuggest()
-          }
-          else post({ type: v })
+          } else post({ type: v })
         }, 'Action')
       })
       ui.header.replaceChildren(
-        h('div', { class: 'header-row' }, [
-          chat,
-          // replaceChildren would turn null into the text "null".
-          state.busy
-            ? h('button', { type: 'button', class: 'icon-btn stop', title: 'Stop the agent', 'aria-label': 'Stop the agent', onclick: () => post({ type: 'stop' }) }, [icon('stop')])
-            : '',
-          h('button', { type: 'button', class: 'new-chat', title: 'Start a new chat', onclick: () => post({ type: 'new' }) }, [icon('add'), h('span', { text: 'New' })]),
-          more,
-        ]),
         trail.length
-          ? h('div', { class: 'header-row sub subagent-trail' }, [
-              h('button', { type: 'button', class: 'link', title: 'Back to the chat that started this subagent', onclick: () => post({ type: 'back' }) }, [
+          ? h('div', { class: 'header-row subagent-trail' }, [
+              h('button', { type: 'button', class: 'ghost', title: 'Back to the chat that started this subagent', 'aria-label': 'Back to the parent chat', onclick: () => post({ type: 'back' }) }, [
                 icon('left'),
                 h('span', { text: 'Back' }),
               ]),
               icon('bot'),
               h('span', { class: 'ellipsis', text: state.title || 'Subagent', title: state.title || '' }),
+              h('span', { class: 'grow' }),
+              more,
             ])
-          : '',
+          : h('div', { class: 'header-row' }, [chat, h('span', { class: 'grow' }), more]),
         h('div', { class: 'header-row sub' }, [
           h(
             'button',
@@ -1023,14 +1160,14 @@
               'button',
               {
                 type: 'button',
-                class: 'chip ctx' + (state.useCurrentFile ? ' is-on' : ''),
+                class: 'chip ctx current' + (state.useCurrentFile ? ' is-on' : ''),
                 'aria-pressed': String(state.useCurrentFile),
                 title: state.useCurrentFile
                   ? 'Sent with your message. Click to leave it out.'
                   : 'Click to send the current file with your message.',
                 onclick: () => post({ type: 'toggleCurrentFile', on: !state.useCurrentFile }),
               },
-              [icon('file'), h('span', { class: 'ellipsis', text: state.currentFile })],
+              [icon(state.useCurrentFile ? 'eye' : 'file'), h('span', { class: 'ellipsis', text: state.currentFile })],
             )
           : '',
         ...state.context.map((/** @type {any} */ c) =>
@@ -1058,6 +1195,17 @@
       const variants = current?.variants || []
       const usage = state.usage
       const percent = usage && usage.limit > 0 ? Math.min(100, Math.round((usage.used / usage.limit) * 100)) : null
+      ui.usage.replaceChildren(
+        percent !== null
+          ? h('button', {
+              type: 'button',
+              class: 'ghost usage' + (percent >= 80 ? ' is-high' : ''),
+              title: `Context: ${usage.used.toLocaleString()} of ${usage.limit.toLocaleString()} tokens${usage.measured ? '' : ' (estimated)'}. Click to compact the conversation.`,
+              'aria-label': `Context ${percent}% used. Compact the conversation`,
+              onclick: () => post({ type: 'compact' }),
+            }, [usageRing(percent), `${percent}%`])
+          : '',
+      )
       ui.pickers.replaceChildren(
         agents.length ? picker('Agent', state.agent || agents[0].value, agents, (agent) => post({ type: 'agent', agent }), 'agent-picker') : '',
         models.length
@@ -1082,21 +1230,13 @@
               'variant-picker',
             )
           : '',
-        percent !== null
-          ? h('button', {
-              type: 'button',
-              class: 'chip usage' + (percent >= 80 ? ' is-high' : ''),
-              text: `${percent}%`,
-              title: `Context: ${usage.used.toLocaleString()} of ${usage.limit.toLocaleString()} tokens${usage.measured ? '' : ' (estimated)'}. Click to compact the conversation.`,
-              'aria-label': `Context ${percent}% used. Compact the conversation`,
-              onclick: () => post({ type: 'compact' }),
-            })
-          : '',
       )
       if (menu && !menu.anchor?.isConnected) closeMenu()
     })
 
     renderSend()
+    // Sections below the transcript (chips, cards) change its height: stay at the bottom.
+    if (stick) ui.transcript.scrollTop = ui.transcript.scrollHeight
   }
 
   function send() {
@@ -1132,6 +1272,7 @@
     if (msg.sent) {
       draftText = ''
       prompt.value = ''
+      autosize()
       vscode.setState({ draft: '' })
       stick = true
       suggest = null
@@ -1141,6 +1282,7 @@
     // An undone prompt comes back to an empty composer.
     if (typeof msg.restore === 'string' && !draftText.trim()) {
       draftText = prompt.value = msg.restore
+      autosize()
       vscode.setState({ draft: draftText })
       prompt.focus()
     }
@@ -1153,6 +1295,7 @@
     if (msg.focus) prompt.focus()
   })
 
+  autosize()
   renderSend()
   post({ type: 'ready' })
 })()

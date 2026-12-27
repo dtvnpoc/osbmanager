@@ -825,7 +825,7 @@
     sendButton.toggleAttribute('disabled', sending || !draftText.trim())
     prompt.placeholder = state?.busy
       ? 'Steer the running agent… (Enter to send)'
-      : 'Ask OpenCode… (/ for commands, @ for agents, Enter to send)'
+      : 'Ask OpenCode… (/ commands, @ agents, ! shell, Enter to send)'
   }
 
   function render() {
@@ -869,6 +869,7 @@
                 { value: 'rename', label: 'Rename chat…' },
                 { value: 'fork', label: 'Fork chat', hint: 'copy into a new chat' },
                 { value: 'compact', label: 'Compact conversation', hint: 'summarize to free context' },
+                ...(state.trail && state.trail.length ? [] : [{ value: 'archive', label: 'Archive chat', hint: 'hide, keep in OpenCode' }]),
                 { value: 'delete', label: 'Delete chat…' },
               ]
             : []),

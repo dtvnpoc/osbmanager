@@ -122,6 +122,10 @@ function fakeOpenCode() {
   const compacted = []
   /** @type {any[]} models switched to */
   const models = []
+  /** @type {any[]} */
+  const shells = []
+  /** @type {any[]} */
+  const patches = []
   /** @type {http.ServerResponse[]} open event streams */
   const streams = []
   const emit = (/** @type {any} */ event) => {
@@ -207,6 +211,14 @@ function fakeOpenCode() {
     if (url.pathname === '/api/experimental/session/ses_1/context/usage') {
       return json({ data: { sessionID: 'ses_1', estimatedTotal: 900, window: { measured: 1500, limit: 2000 }, buckets: [] } })
     }
+    if (url.pathname === '/api/session/ses_1/shell') {
+      shells.push(JSON.parse(body))
+      return json({ data: { id: 'msg_sh' } })
+    }
+    if (url.pathname === '/api/session/ses_1' && req.method === 'PATCH') {
+      patches.push(JSON.parse(body))
+      return json({ data: { id: 'ses_1' } })
+    }
     const switched = url.pathname.match(/^\/api\/session\/([^/]+)\/model$/)
     if (switched) {
       models.push(JSON.parse(body).model)
@@ -246,7 +258,7 @@ function fakeOpenCode() {
     if (url.pathname === '/api/rpc/wakacode/status') return json({ output: { ok: 1, directory: url.searchParams.get('location[directory]'), input: JSON.parse(body).input } })
     res.writeHead(404).end()
   })
-  return { server, prompts, requests, pending, replies, created, emit, commandsRun, goal, revert, forks, compacted, models }
+  return { server, prompts, requests, pending, replies, created, emit, commandsRun, goal, revert, forks, compacted, models, shells, patches }
 }
 
 test('manifest wires every contributed command and the chat view', () => {
@@ -260,7 +272,7 @@ test('manifest wires every contributed command and the chat view', () => {
 })
 
 test('activates, renders the chat and sends prompts with file attachments', async () => {
-  const { server, prompts, requests, pending: pendingRef, replies: repliesRef, created: createdRef, emit: emitRef, commandsRun, goal, revert, forks, compacted, models } = fakeOpenCode()
+  const { server, prompts, requests, pending: pendingRef, replies: repliesRef, created: createdRef, emit: emitRef, commandsRun, goal, revert, forks, compacted, models, shells, patches } = fakeOpenCode()
   await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)))
   const port = /** @type {import('node:net').AddressInfo} */ (server.address()).port
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'osb-ext-'))
@@ -512,6 +524,21 @@ test('activates, renders the chat and sends prompts with file attachments', asyn
     receive({ type: 'fork', messageID: 'msg_2' })
     await until((s) => s.sessionID === 'ses_new')
     assert.deepEqual(forks, [{ before: 'msg_2' }])
+    receive({ type: 'select', sessionID: 'ses_1' })
+    await until((s) => s.sessionID === 'ses_1')
+
+    // `!command` runs in the session's shell, not as a prompt.
+    const promptsBeforeShell = prompts.length
+    receive({ type: 'send', text: '!ls -la' })
+    for (let i = 0; i < 200 && !shells.length; i++) await new Promise((r) => setTimeout(r, 20))
+    assert.deepEqual(shells, [{ command: 'ls -la' }])
+    assert.equal(prompts.length, promptsBeforeShell)
+    assert.ok(requests.some((r) => /GET \/api\/session\?.*archived=false/.test(r)), 'archived chats are not listed')
+    // Archive hides the chat.
+    receive({ type: 'archive' })
+    for (let i = 0; i < 200 && !patches.length; i++) await new Promise((r) => setTimeout(r, 20))
+    assert.deepEqual(patches, [{ archived: true }])
+    await new Promise((r) => setTimeout(r, 300))
     receive({ type: 'select', sessionID: 'ses_1' })
     await until((s) => s.sessionID === 'ses_1')
 

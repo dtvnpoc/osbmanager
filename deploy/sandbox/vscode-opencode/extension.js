@@ -538,6 +538,20 @@ class Chat {
     await this.refresh({ sessions: true, messages: true, requests: true })
   }
 
+  /** Archives the open chat: it leaves the list but stays in OpenCode. */
+  async archiveSession() {
+    const id = this.sessionID
+    if (!id || this.trail.length) return
+    if (this.busy.has(id)) return this.post({ toast: 'Wait for the reply to finish first.' })
+    if (!(await this.guard(() => this.api.archiveSession(id)))) return
+    this.sessions = this.sessions.filter((s) => s.id !== id)
+    this.sessionID = this.sessions[0]?.id
+    this.drafts = []
+    await this.context.workspaceState.update('osbOpencode.session', this.sessionID)
+    await this.refresh({ sessions: true, messages: true, requests: true })
+    this.post({ toast: 'Chat archived. Restore it from Archived sessions in the OSB dashboard.' })
+  }
+
   /** Renames a session (the current one by default). @param {string} [id] */
   async renameSession(id = this.sessionID) {
     const session = this.sessions.find((s) => s.id === id)
@@ -757,6 +771,22 @@ class Chat {
       }
     }
     const delivery = this.busy.has(id) ? 'steer' : undefined
+    // `!command` runs in the session's shell, like OpenCode's shell mode.
+    if (text.startsWith('!') && text.slice(1).trim()) {
+      if (this.busy.has(id)) {
+        this.post({ toast: 'Wait for the reply to finish before running a command.' })
+        return false
+      }
+      const command = text.slice(1).trim()
+      this.busy.add(id)
+      this.updateStatus()
+      this.post({ sent: true })
+      const ran = await this.guard(() => this.api.shell(/** @type {string} */ (id), command))
+      this.busy.delete(id)
+      this.updateStatus()
+      this.schedule({ messages: true, vcs: true }, 100)
+      return ran && 'shell'
+    }
     let slash = parseSlashCommand(text, this.commands)
     // An unknown `/word` may be a command that loaded after the last refresh.
     if (!slash && /^\s*\/[\w.:-]+(\s|$)/.test(text)) {
@@ -958,9 +988,13 @@ class Chat {
         return void this.checkConfig().catch((error) => this.post({ toast: describe(error) }))
       case 'send': {
         const text = typeof message.text === 'string' ? message.text : ''
-        if (await this.send(text)) this.post({ sent: true })
+        const sent = await this.send(text)
+        // Shell commands already cleared the composer when they started.
+        if (sent === true) this.post({ sent: true })
         return
       }
+      case 'archive':
+        return void this.archiveSession()
       case 'agent': {
         const agent = str(message.agent, 128)
         if (agent && this.agents.some((a) => a.id === agent)) {

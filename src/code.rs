@@ -268,6 +268,11 @@ fn upstream_headers(headers: &HeaderMap, token: &str) -> HeaderMap {
     out
 }
 
+/// `…/static/node_modules/vsda/…`: the closed-source module VS Code probes for.
+fn is_vsda(path: &str) -> bool {
+    path.contains("/node_modules/vsda/")
+}
+
 fn bad_gateway(message: &str) -> Response {
     ApiError::new(StatusCode::BAD_GATEWAY, message).into_response()
 }
@@ -309,6 +314,21 @@ async fn proxy(
         && origin.is_some_and(|o| o != state.config.public_url && o != "null")
     {
         return StatusCode::FORBIDDEN.into_response();
+    }
+
+    // VS Code's web client asks for Microsoft's closed `vsda` module on every
+    // load; openvscode-server doesn't ship it. Answer at once with an empty,
+    // cacheable 404 instead of a round trip to the sandbox that leaves the
+    // unread error body holding a connection.
+    if is_vsda(request.uri().path()) {
+        return (
+            StatusCode::NOT_FOUND,
+            [
+                (header::CACHE_CONTROL, "private, max-age=86400"),
+                (header::CONTENT_LENGTH, "0"),
+            ],
+        )
+            .into_response();
     }
 
     let target = match resolve(&state, &id, false).await {
@@ -531,6 +551,16 @@ mod tests {
             ID,
             now
         ));
+    }
+
+    #[test]
+    fn vsda_probe_is_answered_locally() {
+        assert!(is_vsda(&format!(
+            "/sandbox/{ID}/code/stable-0725/static/node_modules/vsda/rust/web/vsda_bg.wasm"
+        )));
+        assert!(!is_vsda(&format!(
+            "/sandbox/{ID}/code/stable-0725/static/out/vs/code/browser/workbench/workbench.js"
+        )));
     }
 
     #[test]

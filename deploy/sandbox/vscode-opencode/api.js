@@ -113,7 +113,8 @@ class OpenCode {
 
   /** Sessions of the workspace, newest first (top-level only). */
   async sessions() {
-    const query = new URLSearchParams({ directory: this.directory, limit: '50', order: 'desc' })
+    // Without `archived` OpenCode lists archived sessions too.
+    const query = new URLSearchParams({ directory: this.directory, limit: '50', order: 'desc', archived: 'false' })
     const page = await this.request('GET', `/api/session?${query}`)
     return (page?.data ?? []).filter((s) => !s.parentID)
   }
@@ -304,6 +305,16 @@ class OpenCode {
   /** Deletes the reverted messages for good. @param {string} id */
   async revertCommit(id) {
     return this.request('POST', `/api/session/${encodeURIComponent(id)}/revert/commit`)
+  }
+
+  /** Runs a shell command in the session (OpenCode's `!command`). @param {string} id @param {string} command */
+  async shell(id, command) {
+    return this.request('POST', `/api/session/${encodeURIComponent(id)}/shell`, { command }, 300_000)
+  }
+
+  /** Archives a session (hidden from the list, kept). @param {string} id */
+  async archiveSession(id) {
+    return this.request('PATCH', `/api/session/${encodeURIComponent(id)}`, { archived: true })
   }
 
   /** Summarizes the conversation so far to free context. @param {string} id */

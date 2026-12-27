@@ -228,6 +228,8 @@ pub struct SandboxSpec {
     pub env: Vec<String>,
     pub extra_hosts: Vec<String>,
     pub network: Option<String>,
+    /// The internal bridge to the manager, joined before the worker starts.
+    pub link: Option<String>,
     /// Docker-in-Docker: privileged, with its own Docker data volume. Never the
     /// host's Docker socket.
     pub docker: bool,
@@ -238,22 +240,36 @@ pub fn docker_volume(sandbox: &str) -> String {
     format!("osb-sandbox-docker-{sandbox}")
 }
 
+/// What [`Engine::attach`] joins: the manager to the sandbox's internal link,
+/// and the worker (once it exists) to the same link.
+pub struct Attach<'a> {
+    pub manager: &'a str,
+    /// The worker's own bridge with a gateway (internet); the manager stays off it.
+    pub egress: &'a str,
+    /// Internal bridge shared by the manager and this worker only.
+    pub link: &'a str,
+    /// The worker container's ID, when it exists.
+    pub worker: Option<&'a str>,
+    pub sandbox: &'a str,
+    pub client: &'a str,
+}
+
 #[derive(Clone)]
 pub struct Engine {
     docker: Docker,
 }
 
 impl Engine {
-    /// One bridge per sandbox: the manager container is the only other
-    /// endpoint and joins it as [`MANAGER_ALIAS`].
-    pub async fn attach(
+    /// The sandbox's bridge with its labels checked, created when missing.
+    /// Returns its ID, whether it is internal, and the containers on it.
+    async fn ensure_network(
         &self,
-        manager: &str,
         name: &str,
         sandbox: &str,
         client: &str,
-    ) -> Result<()> {
-        let network = match self.docker.inspect_network(name, None).await {
+        internal: bool,
+    ) -> Result<(String, bool, Vec<String>)> {
+        match self.docker.inspect_network(name, None).await {
             Ok(network) => {
                 if network.driver.as_deref() != Some("bridge")
                     || !network
@@ -266,16 +282,11 @@ impl Engine {
                         "Refusing unrelated Docker network",
                     ));
                 }
-                if network
-                    .containers
-                    .as_ref()
-                    .is_some_and(|c| c.keys().any(|id| id.starts_with(manager)))
-                {
-                    return Ok(());
-                }
-                network
+                let id = network
                     .id
-                    .ok_or_else(|| ApiError::internal("Missing Docker network ID"))?
+                    .ok_or_else(|| ApiError::internal("Missing Docker network ID"))?;
+                let containers = network.containers.unwrap_or_default().into_keys().collect();
+                Ok((id, network.internal == Some(true), containers))
             }
             Err(DockerError::DockerResponseServerError {
                 status_code: 404, ..
@@ -283,26 +294,93 @@ impl Engine {
                 let request = NetworkCreateRequest {
                     name: name.into(),
                     driver: Some("bridge".into()),
+                    internal: Some(internal),
                     labels: Some(sandbox_labels(sandbox, client)),
                     ..Default::default()
                 };
-                self.docker
+                let id = self
+                    .docker
                     .create_network(request)
                     .await
                     .map_err(engine_error)?
-                    .id
+                    .id;
+                Ok((id, internal, Vec::new()))
             }
-            Err(e) => return Err(engine_error(e)),
-        };
+            Err(e) => Err(engine_error(e)),
+        }
+    }
+
+    /// One internal bridge per sandbox (its "link"): the manager container is
+    /// the only other endpoint and joins it as [`MANAGER_ALIAS`].
+    ///
+    /// It must be internal. A bridge with a gateway becomes the manager's
+    /// default gateway when it joins, and Docker then moves the manager's
+    /// published port off `docker_gwbridge`: every open connection to the
+    /// manager (all computers, the UI) drops, and again when it leaves on
+    /// delete. The sandbox reaches the internet over its own egress bridge,
+    /// which the manager never joins.
+    pub async fn attach(&self, join: Attach<'_>) -> Result<()> {
+        let Attach {
+            manager,
+            egress,
+            link,
+            worker,
+            sandbox,
+            client,
+        } = join;
+        let (egress_id, _, on_egress) = self.ensure_network(egress, sandbox, client, false).await?;
+        let (link_id, internal, on_link) = self.ensure_network(link, sandbox, client, true).await?;
+        if !internal {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "The sandbox link network must be internal",
+            ));
+        }
+        if !on_link.iter().any(|id| id.starts_with(manager)) {
+            self.join_network(&link_id, manager, Some(MANAGER_ALIAS))
+                .await?;
+        }
+        if let Some(worker) = worker {
+            if !on_link.iter().any(|id| id == worker) {
+                self.join_network(&link_id, worker, None).await?;
+            }
+        }
+        // Before 0.2.118 the manager joined the egress bridge itself. Leaving
+        // it moves the published port once more; from then on it never joins.
+        if on_egress.iter().any(|id| id.starts_with(manager)) {
+            self.leave_network(&egress_id, manager).await?;
+        }
+        Ok(())
+    }
+
+    async fn join_network(
+        &self,
+        network: &str,
+        container: &str,
+        alias: Option<&str>,
+    ) -> Result<()> {
         self.docker
             .connect_network(
-                &network,
+                network,
                 NetworkConnectRequest {
-                    container: manager.into(),
+                    container: container.into(),
                     endpoint_config: Some(EndpointSettings {
-                        aliases: Some(vec![MANAGER_ALIAS.into()]),
+                        aliases: alias.map(|a| vec![a.into()]),
                         ..Default::default()
                     }),
+                },
+            )
+            .await
+            .map_err(engine_error)
+    }
+
+    async fn leave_network(&self, network: &str, container: &str) -> Result<()> {
+        self.docker
+            .disconnect_network(
+                network,
+                NetworkDisconnectRequest {
+                    container: container.into(),
+                    force: Some(false),
                 },
             )
             .await
@@ -333,16 +411,7 @@ impl Engine {
         // The worker is gone, so this is normally only the manager, whichever
         // container it is now.
         for container in network.containers.unwrap_or_default().into_keys() {
-            self.docker
-                .disconnect_network(
-                    &id,
-                    NetworkDisconnectRequest {
-                        container,
-                        force: Some(false),
-                    },
-                )
-                .await
-                .map_err(engine_error)?;
+            self.leave_network(&id, &container).await?;
         }
         self.docker.remove_network(&id).await.map_err(engine_error)
     }
@@ -452,7 +521,13 @@ impl Engine {
             .create_container(Some(options), sandbox_body(spec))
             .await
             .map_err(engine_error)?;
-        if let Err(error) = self.start(&created.id).await {
+        let started = async {
+            if let Some(link) = &spec.link {
+                self.join_network(link, &created.id, None).await?;
+            }
+            self.start(&created.id).await
+        };
+        if let Err(error) = started.await {
             let _ = self.remove(&created.id).await;
             return Err(error);
         }
@@ -868,6 +943,7 @@ mod tests {
             env: vec!["OSB_WORKSPACE=/workspace".into()],
             extra_hosts: vec![],
             network: Some("osb-sandboxes".into()),
+            link: Some("osb-sandboxes-link".into()),
             docker: false,
         }
     }

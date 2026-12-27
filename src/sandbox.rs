@@ -1,6 +1,6 @@
 use crate::{
     auth,
-    docker::{CodeTarget, Engine, RuntimeState, SandboxSpec, StorageAction},
+    docker::{Attach, CodeTarget, Engine, RuntimeState, SandboxSpec, StorageAction},
     state::AppState,
     ApiError, Result,
 };
@@ -23,7 +23,14 @@ pub async fn reconnect(state: &AppState) -> Result<()> {
     let engine = engine().await?;
     for row in rows.iter().filter(|r| r.host_root.is_some()) {
         row.check_root(state)?;
-        if let Err(e) = attach(state, &engine, &row.id, row.client()?).await {
+        let client = row.client()?;
+        // Workers made before the internal link join it here, so they keep
+        // reaching the manager once it leaves their egress bridge.
+        let worker = engine
+            .managed_id(&row.container_name, &row.id, client)
+            .await
+            .unwrap_or(None);
+        if let Err(e) = attach(state, &engine, &row.id, client, worker.as_deref()).await {
             eprintln!("Could not reattach sandbox {}: {}", row.id, e.message());
         }
     }
@@ -501,7 +508,8 @@ async fn replace_container(state: &AppState, engine: &Engine, row: &StoredSandbo
         )
         .await?;
     let client = row.client()?;
-    attach(state, engine, &row.id, client).await?;
+    // The new container joins the link itself (SandboxSpec::link).
+    attach(state, engine, &row.id, client, None).await?;
     if let Some(old) = engine
         .managed_id(&row.container_name, &row.id, client)
         .await?
@@ -529,7 +537,7 @@ pub(crate) async fn code_target(state: &AppState, engine: &Engine, id: &str) -> 
         .config
         .manager_container
         .as_ref()
-        .map(|_| network_name(state, &row.id));
+        .map(|_| link_name(state, &row.id));
     engine.code_target(&container, network.as_deref()).await
 }
 
@@ -551,7 +559,7 @@ async fn provision(state: &AppState, engine: &Engine, id: &str, name: &str) -> R
             .storage(image, root, StorageAction::Create(id))
             .await?;
         created = true;
-        attach(state, engine, id, &client_id).await?;
+        attach(state, engine, id, &client_id, None).await?;
         {
             let conn = state.db.lock()?;
             conn.execute(
@@ -568,9 +576,7 @@ async fn provision(state: &AppState, engine: &Engine, id: &str, name: &str) -> R
     if let Err(error) = result {
         let _ = state.revoke_client(&client_id);
         if created {
-            let _ = engine
-                .detach(&network_name(state, id), id, &client_id)
-                .await;
+            let _ = detach(state, engine, id, &client_id).await;
             let _ = engine.storage(image, root, StorageAction::Remove(id)).await;
             state
                 .db
@@ -628,7 +634,7 @@ async fn change_state(
             }
             row.check_root(&state)?;
             publish(&state).await?;
-            attach(&state, &engine, &id, client).await?;
+            attach(&state, &engine, &id, client, Some(&container)).await?;
             engine.start(&container).await?
         }
         Action::Stop => engine.stop(&container).await?,
@@ -678,9 +684,7 @@ async fn delete_sandbox(
     // Its own Docker's images and containers (Docker-in-Docker), if it ever had them.
     engine.remove_docker_volume(&row.id).await?;
     state.revoke_client(client)?;
-    engine
-        .detach(&network_name(&state, &id), &id, client)
-        .await?;
+    detach(&state, &engine, &id, client).await?;
     engine
         .storage(
             &state.config.sandbox_image,
@@ -828,20 +832,47 @@ fn container_name(id: &str) -> String {
     format!("osb-sandbox-{id}")
 }
 
+/// The worker's own bridge, with a gateway to the internet.
 fn network_name(state: &AppState, id: &str) -> String {
     format!("{}-{id}", state.config.sandbox_network)
 }
 
-/// Joins the manager to the sandbox's own bridge. A manager running on the
-/// host has no bridge to join; its workers use the default network.
-async fn attach(state: &AppState, engine: &Engine, id: &str, client: &str) -> Result<()> {
+/// The internal bridge only the manager and this worker share.
+fn link_name(state: &AppState, id: &str) -> String {
+    format!("{}-{id}-link", state.config.sandbox_network)
+}
+
+/// Joins the manager (and the worker, when it exists) to the sandbox's
+/// internal link. A manager running on the host has no bridge to join; its
+/// workers use the default network.
+async fn attach(
+    state: &AppState,
+    engine: &Engine,
+    id: &str,
+    client: &str,
+    worker: Option<&str>,
+) -> Result<()> {
     match &state.config.manager_container {
         Some(manager) => {
-            let network = network_name(state, id);
-            engine.attach(manager, &network, id, client).await
+            engine
+                .attach(Attach {
+                    manager,
+                    egress: &network_name(state, id),
+                    link: &link_name(state, id),
+                    worker,
+                    sandbox: id,
+                    client,
+                })
+                .await
         }
         None => Ok(()),
     }
+}
+
+/// Removes both of a sandbox's bridges; its worker is gone.
+async fn detach(state: &AppState, engine: &Engine, id: &str, client: &str) -> Result<()> {
+    engine.detach(&link_name(state, id), id, client).await?;
+    engine.detach(&network_name(state, id), id, client).await
 }
 
 fn sandbox_spec(
@@ -886,6 +917,11 @@ fn sandbox_spec(
             .manager_container
             .as_ref()
             .map(|_| network_name(state, id)),
+        link: state
+            .config
+            .manager_container
+            .as_ref()
+            .map(|_| link_name(state, id)),
         docker: false,
     }
 }
@@ -910,6 +946,10 @@ mod tests {
         let a = sandbox_spec(&state, "a", "worker-a", "client-a", "token-a");
         let b = sandbox_spec(&state, "b", "worker-b", "client-b", "token-b");
         assert_ne!(a.network, b.network);
+        // The manager joins only the internal link, never the worker's egress bridge.
+        assert_eq!(a.network.as_deref(), Some("osb-sandboxes-a"));
+        assert_eq!(a.link.as_deref(), Some("osb-sandboxes-a-link"));
+        assert_ne!(a.link, b.link);
         assert_eq!(a.root, b.root);
         assert_eq!(a.root, "/srv/osb");
         assert!(a

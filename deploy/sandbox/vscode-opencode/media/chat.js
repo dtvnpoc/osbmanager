@@ -922,6 +922,7 @@
                 { value: 'rename', label: 'Rename chat…' },
                 { value: 'fork', label: 'Fork chat', hint: 'copy into a new chat' },
                 { value: 'sessionChanges', label: 'Changes in this chat…', hint: 'files it edited' },
+                { value: 'sessionPermissions', label: 'Permissions for this chat…', hint: 'allow, ask or deny' },
                 { value: 'compact', label: 'Compact conversation', hint: 'summarize to free context' },
                 ...(state.trail && state.trail.length ? [] : [{ value: 'archive', label: 'Archive chat', hint: 'hide, keep in OpenCode' }]),
                 { value: 'delete', label: 'Delete chat…' },

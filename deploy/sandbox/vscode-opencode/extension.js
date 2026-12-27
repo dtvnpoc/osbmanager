@@ -613,6 +613,68 @@ class Chat {
     }
   }
 
+  /**
+   * This chat's own permission rules (on top of the agent's; the last matching rule wins):
+   * list them, add one (action, resource pattern, allow/ask/deny), remove one, or clear all.
+   */
+  async editSessionPermissions() {
+    const id = this.sessionID
+    if (!id) return
+    const EFFECTS = /** @type {const} */ (['allow', 'ask', 'deny'])
+    for (;;) {
+      let info
+      try {
+        info = await this.api.session(id)
+      } catch (error) {
+        return this.post({ toast: `Could not load the chat: ${describe(error)}` })
+      }
+      /** @type {{ action: string, resource: string, effect: 'allow' | 'deny' | 'ask' }[]} */
+      const rules = (Array.isArray(info?.permissions) ? info.permissions : []).filter(
+        (r) => r && typeof r.action === 'string' && typeof r.resource === 'string' && EFFECTS.includes(r.effect),
+      )
+      const pick = await vscode.window.showQuickPick(
+        [
+          { label: '$(add) Add a rule…', value: 'add' },
+          ...(rules.length ? [{ label: '$(clear-all) Remove all rules', value: 'clear' }] : []),
+          ...rules.map((r, i) => ({ label: `$(trash) ${r.effect.toUpperCase()}  ${r.action}  ${r.resource}`, description: `rule ${i + 1}, click to remove`, value: String(i) })),
+        ],
+        {
+          title: 'Permissions for this chat',
+          placeHolder: rules.length ? 'Later rules win over earlier ones and over the agent' : 'No rules: the agent and config decide',
+        },
+      )
+      if (!pick) return
+      let next = rules
+      if (pick.value === 'add') {
+        const action = await vscode.window.showInputBox({
+          title: 'Action',
+          prompt: 'A tool or permission name: edit, read, bash, webfetch, external_directory… (* for all)',
+          value: 'edit',
+          validateInput: (v) => (/^[\w.*:-]{1,100}$/.test(v.trim()) ? undefined : 'Letters, digits, . _ : - and * only'),
+        })
+        if (!action) continue
+        const resource = await vscode.window.showInputBox({
+          title: 'Resource',
+          prompt: 'What it applies to: a path or command pattern, * for everything (e.g. src/**, git *)',
+          value: '*',
+          validateInput: (v) => (v.trim() && v.length <= 500 ? undefined : 'Enter a pattern (at most 500 characters)'),
+        })
+        if (!resource) continue
+        const effect = await vscode.window.showQuickPick(
+          EFFECTS.map((e) => ({ label: e, description: e === 'allow' ? 'run without asking' : e === 'ask' ? 'ask every time' : 'never allow' })),
+          { title: `${action.trim()} ${resource.trim()}` },
+        )
+        if (!effect) continue
+        next = [...rules, { action: action.trim(), resource: resource.trim(), effect: /** @type {any} */ (effect.label) }]
+      } else if (pick.value === 'clear') {
+        next = []
+      } else {
+        next = rules.filter((_, i) => String(i) !== pick.value)
+      }
+      if (!(await this.guard(() => this.api.setSessionPermissions(id, next.slice(0, 200))))) return
+    }
+  }
+
   /** Archives the open chat: it leaves the list but stays in OpenCode. */
   async archiveSession() {
     const id = this.sessionID
@@ -1085,6 +1147,8 @@ class Chat {
       }
       case 'sessionChanges':
         return void this.showSessionChanges()
+      case 'sessionPermissions':
+        return void this.editSessionPermissions()
       case 'agent': {
         const agent = str(message.agent, 128)
         if (agent && this.agents.some((a) => a.id === agent)) {

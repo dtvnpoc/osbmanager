@@ -122,6 +122,8 @@ function fakeOpenCode() {
   const compacted = []
   /** @type {any[]} models switched to */
   const models = []
+  /** @type {{ value: any[] }} ses_1's own permission rules */
+  const sessionRules = { value: [{ action: 'bash', resource: 'rm *', effect: 'deny' }] }
   /** @type {any[]} waiting messages of ses_1 */
   const inbox = [{ id: 'msg_q', delivery: 'queue', payload: { text: 'after that, run the tests' } }]
   /** @type {any[]} */
@@ -194,7 +196,7 @@ function fakeOpenCode() {
     }
     if (url.pathname === '/api/session/active') return json({ data: {} })
     if (url.pathname === '/api/session/ses_1' && req.method === 'GET') {
-      return json({ data: { id: 'ses_1', title: 'First', ...(revert.value ? { revert: { messageID: revert.value } } : {}) } })
+      return json({ data: { id: 'ses_1', title: 'First', permissions: sessionRules.value, ...(revert.value ? { revert: { messageID: revert.value } } : {}) } })
     }
     if (url.pathname === '/api/session/ses_1/fork') {
       forks.push(JSON.parse(body || '{}'))
@@ -235,6 +237,7 @@ function fakeOpenCode() {
     }
     if (url.pathname === '/api/session/ses_1' && req.method === 'PATCH') {
       patches.push(JSON.parse(body))
+      if (JSON.parse(body).permissions) sessionRules.value = JSON.parse(body).permissions
       return json({ data: { id: 'ses_1' } })
     }
     const switched = url.pathname.match(/^\/api\/session\/([^/]+)\/model$/)
@@ -566,6 +569,29 @@ test('activates, renders the chat and sends prompts with file attachments', asyn
     assert.match(docs[0].join('|'), /All changes\|.*src\/a\.ts/)
     assert.match(docs[1], /\+new/)
 
+    // Per-chat permission rules: add `edit src/** allow`, then remove the old deny, then close.
+    const picks = ['add', '0', undefined]
+    /** @type {string[][]} */
+    const shownRules = []
+    anyWin.window.showQuickPick = async (/** @type {any[]} */ items, /** @type {any} */ options) => {
+      if (options?.title === 'Permissions for this chat') {
+        shownRules.push(items.map((i) => i.label))
+        const want = picks.shift()
+        return want === undefined ? undefined : items.find((i) => i.value === (want === '0' ? String(items.filter((x) => /^\d+$/.test(x.value)).findIndex((x) => /bash/.test(x.label))) : want))
+      }
+      return items.find((i) => i.label === 'allow')
+    }
+    const inputs = ['edit', 'src/**']
+    anyWin.window.showInputBox = async () => inputs.shift()
+    const patchesBefore = patches.length
+    receive({ type: 'sessionPermissions' })
+    for (let i = 0; i < 300 && shownRules.length < 3; i++) await new Promise((r) => setTimeout(r, 20))
+    assert.deepEqual(patches.slice(patchesBefore), [
+      { permissions: [{ action: 'bash', resource: 'rm *', effect: 'deny' }, { action: 'edit', resource: 'src/**', effect: 'allow' }] },
+      { permissions: [{ action: 'edit', resource: 'src/**', effect: 'allow' }] },
+    ])
+    assert.match(shownRules[0].join('|'), /DENY {2}bash {2}rm \*/)
+
     // `!command` runs in the session's shell, not as a prompt.
     const promptsBeforeShell = prompts.length
     receive({ type: 'send', text: '!ls -la' })
@@ -574,9 +600,10 @@ test('activates, renders the chat and sends prompts with file attachments', asyn
     assert.equal(prompts.length, promptsBeforeShell)
     assert.ok(requests.some((r) => /GET \/api\/session\?.*archived=false/.test(r)), 'archived chats are not listed')
     // Archive hides the chat.
+    const patchesBeforeArchive = patches.length
     receive({ type: 'archive' })
-    for (let i = 0; i < 200 && !patches.length; i++) await new Promise((r) => setTimeout(r, 20))
-    assert.deepEqual(patches, [{ archived: true }])
+    for (let i = 0; i < 200 && patches.length === patchesBeforeArchive; i++) await new Promise((r) => setTimeout(r, 20))
+    assert.deepEqual(patches.slice(patchesBeforeArchive), [{ archived: true }])
     await new Promise((r) => setTimeout(r, 300))
     receive({ type: 'select', sessionID: 'ses_1' })
     await until((s) => s.sessionID === 'ses_1')

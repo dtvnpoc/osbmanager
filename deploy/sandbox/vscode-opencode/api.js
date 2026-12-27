@@ -332,6 +332,14 @@ class OpenCode {
     return (await this.request('GET', `/api/session/${encodeURIComponent(id)}/diff`, undefined, 60_000))?.data ?? []
   }
 
+  /**
+   * Replaces the session's own permission rules (applied after the agent's; last match wins).
+   * @param {string} id @param {{ action: string, resource: string, effect: 'allow' | 'deny' | 'ask' }[]} rules
+   */
+  async setSessionPermissions(id, rules) {
+    return this.request('PATCH', `/api/session/${encodeURIComponent(id)}`, { permissions: rules })
+  }
+
   /** Archives a session (hidden from the list, kept). @param {string} id */
   async archiveSession(id) {
     return this.request('PATCH', `/api/session/${encodeURIComponent(id)}`, { archived: true })

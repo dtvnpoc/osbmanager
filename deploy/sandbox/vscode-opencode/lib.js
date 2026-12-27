@@ -188,6 +188,39 @@ function subagentSession(name, input, metadata, output) {
   return /\bsessionID:\s*(ses[\w-]{1,200})/.exec(output || '')?.[1]
 }
 
+const TODO_STATUS = new Set(['pending', 'in_progress', 'completed', 'cancelled'])
+
+/**
+ * The latest todo list the agent wrote (`todowrite`), oldest message first; [] when
+ * there is none or it was cleared.
+ * @param {any[]} items raw messages
+ */
+function latestTodos(items) {
+  let todos = []
+  for (const m of [...(items || [])].sort((a, b) => (a.time?.created ?? 0) - (b.time?.created ?? 0))) {
+    if (m.type !== 'assistant') continue
+    for (const part of m.content || []) {
+      if (part.type !== 'tool' || part.name !== 'todowrite') continue
+      const list = part.state?.input?.todos ?? part.state?.metadata?.todos
+      if (!Array.isArray(list)) continue
+      todos = list
+        .filter((t) => t && typeof t.content === 'string' && TODO_STATUS.has(t.status))
+        .slice(0, 50)
+        .map((t) => ({ content: truncate(t.content, 300), status: t.status }))
+    }
+  }
+  return todos
+}
+
+/** Waiting inbox messages (queued or steering) as `{ id, text, delivery }`. @param {any[]} items */
+function projectInbox(items) {
+  return (items || [])
+    .filter((i) => i && i.type === 'user' && typeof i.id === 'string' && (i.delivery === 'queue' || i.delivery === 'steer'))
+    .sort((a, b) => (a.time?.created ?? 0) - (b.time?.created ?? 0))
+    .slice(0, 30)
+    .map((i) => ({ id: i.id, text: truncate(String(i.payload?.text ?? ''), 500), delivery: i.delivery }))
+}
+
 /** One `type: "tool"` content part of an assistant message. */
 function projectTool(part) {
   const state = part.state || {}
@@ -866,6 +899,8 @@ function extensionChanges(installed, server, lastApplied) {
 }
 
 module.exports = {
+  latestTodos,
+  projectInbox,
   parseJsonc,
   escapeHtml,
   renderMarkdown,

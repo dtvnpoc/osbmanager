@@ -371,3 +371,27 @@ test('subagent tool rows carry the child session', () => {
   assert.equal(row.subject, 'Look around')
   assert.equal(lib.projectTool({ id: 't2', name: 'read', state: { content: 'sessionID: ses_x' } }).child, undefined)
 })
+
+test('latestTodos: the last todowrite wins, statuses checked, cleared list is empty', () => {
+  const tool = (created, todos) => ({ id: `m${created}`, type: 'assistant', time: { created }, content: [{ type: 'tool', name: 'todowrite', state: { status: 'completed', input: { todos } } }] })
+  const items = [
+    tool(3, [{ content: 'Write tests', status: 'in_progress' }, { content: 'Ship', status: 'pending' }, { content: 'bad', status: 'weird' }]),
+    tool(1, [{ content: 'Old', status: 'pending' }]),
+    { id: 'u', type: 'user', time: { created: 2 }, text: 'go' },
+  ]
+  assert.deepEqual(lib.latestTodos(items), [{ content: 'Write tests', status: 'in_progress' }, { content: 'Ship', status: 'pending' }])
+  assert.deepEqual(lib.latestTodos([...items, tool(4, [])]), [])
+  assert.deepEqual(lib.latestTodos([]), [])
+})
+
+test('projectInbox: waiting user messages only, oldest first', () => {
+  const items = [
+    { id: 'msg_b', type: 'user', time: { created: 2 }, delivery: 'queue', payload: { text: 'then this' } },
+    { id: 'msg_a', type: 'user', time: { created: 1 }, delivery: 'steer', payload: { text: 'now' } },
+    { id: 'msg_c', type: 'compaction', time: { created: 3 } },
+  ]
+  assert.deepEqual(lib.projectInbox(items), [
+    { id: 'msg_a', text: 'now', delivery: 'steer' },
+    { id: 'msg_b', text: 'then this', delivery: 'queue' },
+  ])
+})

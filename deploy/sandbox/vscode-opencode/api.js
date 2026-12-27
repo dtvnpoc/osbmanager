@@ -312,6 +312,26 @@ class OpenCode {
     return this.request('POST', `/api/session/${encodeURIComponent(id)}/shell`, { command }, 300_000)
   }
 
+  /** Messages waiting to be delivered (queued or steering). @param {string} id */
+  async inbox(id) {
+    return (await this.request('GET', `/api/session/${encodeURIComponent(id)}/inbox`))?.data ?? []
+  }
+
+  /** @param {string} id @param {string} inboxID @param {'steer' | 'queue'} delivery */
+  async setInboxDelivery(id, inboxID, delivery) {
+    return this.request('PATCH', `/api/session/${encodeURIComponent(id)}/inbox/${encodeURIComponent(inboxID)}`, { delivery })
+  }
+
+  /** Takes back a message that was not delivered yet. @param {string} id @param {string} inboxID */
+  async cancelInbox(id, inboxID) {
+    return this.request('DELETE', `/api/session/${encodeURIComponent(id)}/inbox/${encodeURIComponent(inboxID)}`)
+  }
+
+  /** Files this session changed: `{ file, additions, deletions, status, patch }`. @param {string} id */
+  async sessionDiff(id) {
+    return (await this.request('GET', `/api/session/${encodeURIComponent(id)}/diff`, undefined, 60_000))?.data ?? []
+  }
+
   /** Archives a session (hidden from the list, kept). @param {string} id */
   async archiveSession(id) {
     return this.request('PATCH', `/api/session/${encodeURIComponent(id)}`, { archived: true })

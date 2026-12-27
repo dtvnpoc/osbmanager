@@ -169,6 +169,57 @@
     )
   }
 
+  const TODO_MARK = /** @type {Record<string, string>} */ ({ completed: '✓', in_progress: '◐', pending: '○', cancelled: '✕' })
+
+  /** The agent's todo list (todowrite), collapsed to a count when everything is done. */
+  function renderTodos() {
+    const todos = state.todos || []
+    if (!todos.length) return ui.todos.replaceChildren('')
+    const done = todos.filter((/** @type {any} */ t) => t.status === 'completed').length
+    const active = todos.find((/** @type {any} */ t) => t.status === 'in_progress')
+    ui.todos.replaceChildren(
+      h('details', { class: 'todos', open: done < todos.length ? true : undefined }, [
+        h('summary', {}, [
+          h('span', { text: `Todos ${done}/${todos.length}` }),
+          active ? h('span', { class: 'muted small ellipsis', text: active.content }) : '',
+        ]),
+        h(
+          'ul',
+          { class: 'todo-list' },
+          todos.map((/** @type {any} */ t) =>
+            h('li', { class: `todo is-${t.status}` }, [
+              h('span', { class: 'todo-mark', 'aria-label': t.status.replace('_', ' '), text: TODO_MARK[t.status] || '○' }),
+              h('span', { class: 'todo-text', text: t.content }),
+            ]),
+          ),
+        ),
+      ]),
+    )
+  }
+
+  /** Messages waiting for the agent: steering (next model call) or queued (after the turn). */
+  function renderInbox() {
+    const items = state.inbox || []
+    if (!items.length) return ui.inbox.replaceChildren('')
+    const act = (/** @type {any} */ item, /** @type {string} */ action) => post({ type: 'inbox', inboxID: item.id, action })
+    ui.inbox.replaceChildren(
+      h(
+        'div',
+        { class: 'inbox', role: 'list', 'aria-label': 'Waiting messages' },
+        items.map((/** @type {any} */ item) =>
+          h('div', { class: `inbox-item is-${item.delivery}`, role: 'listitem' }, [
+            h('span', { class: 'pill', text: item.delivery === 'steer' ? 'Steering' : 'Queued' }),
+            h('span', { class: 'ellipsis grow', text: item.text, title: item.text }),
+            item.delivery === 'queue'
+              ? h('button', { type: 'button', class: 'link', text: 'Steer now', title: 'Deliver before the next model call', onclick: () => act(item, 'steer') })
+              : h('button', { type: 'button', class: 'link', text: 'Queue', title: 'Wait until the current work is done', onclick: () => act(item, 'queue') }),
+            h('button', { type: 'button', class: 'link', text: 'Cancel', title: 'Take this message back', onclick: () => act(item, 'cancel') }),
+          ]),
+        ),
+      ),
+    )
+  }
+
   function renderSubagents() {
     const list = state.subagents || []
     const running = list.filter((/** @type {any} */ s) => s.running)
@@ -804,6 +855,8 @@
     banner: h('div', { class: 'banner-slot' }),
     goal: h('div', { class: 'goal-slot' }),
     subagents: h('div', { class: 'subagents-slot' }),
+    todos: h('div', { class: 'todos-slot' }),
+    inbox: h('div', { class: 'inbox-slot' }),
     suggest: h('div', { class: 'suggest', role: 'listbox', 'aria-label': 'Suggestions', hidden: true }),
     transcript: h('div', { class: 'transcript', role: 'log', 'aria-live': 'polite', 'aria-label': 'Conversation' }),
     requests: h('div', { class: 'requests' }),
@@ -816,7 +869,7 @@
     stick = t.scrollHeight - t.scrollTop - t.clientHeight < 60
   })
   const composer = h('div', { class: 'composer' }, [ui.suggest, ui.chips, prompt, h('div', { class: 'toolbar' }, [ui.pickers, h('span', { class: 'grow' }), sendButton])])
-  app.replaceChildren(ui.header, ui.banner, ui.goal, ui.subagents, ui.transcript, ui.requests, ui.changes, composer)
+  app.replaceChildren(ui.header, ui.banner, ui.goal, ui.subagents, ui.todos, ui.transcript, ui.inbox, ui.requests, ui.changes, composer)
 
   function renderSend() {
     const label = state?.busy ? 'Steer the running agent' : 'Send'
@@ -868,6 +921,7 @@
             ? [
                 { value: 'rename', label: 'Rename chat…' },
                 { value: 'fork', label: 'Fork chat', hint: 'copy into a new chat' },
+                { value: 'sessionChanges', label: 'Changes in this chat…', hint: 'files it edited' },
                 { value: 'compact', label: 'Compact conversation', hint: 'summarize to free context' },
                 ...(state.trail && state.trail.length ? [] : [{ value: 'archive', label: 'Archive chat', hint: 'hide, keep in OpenCode' }]),
                 { value: 'delete', label: 'Delete chat…' },
@@ -945,6 +999,8 @@
 
     section('goal', state.goal, renderGoal)
     section('subagents', state.subagents, renderSubagents)
+    section('todos', state.todos, renderTodos)
+    section('inbox', state.inbox, renderInbox)
     section('transcript', [state.messages, state.busy, state.sessionID, state.draft, state.workspaceName, state.revert], renderTranscript)
     section('requests', [state.permissions, state.forms], renderRequests)
 

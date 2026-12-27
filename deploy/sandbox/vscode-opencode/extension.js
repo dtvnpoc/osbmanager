@@ -25,6 +25,8 @@ const {
   agentMentions,
   projectSubagents,
   projectGoal,
+  latestTodos,
+  projectInbox,
 } = require('./lib')
 const { PluginsView } = require('./plugins')
 
@@ -80,7 +82,17 @@ const CATALOG_EVENTS = new Set([
   'config.updated',
 ])
 const GOAL_EVENT = 'rpc.opencode.goal.changed'
-const REQUEST_EVENTS = new Set(['permission.asked', 'permission.replied', 'form.created', 'form.replied', 'form.cancelled'])
+const REQUEST_EVENTS = new Set([
+  'permission.asked',
+  'permission.replied',
+  'form.created',
+  'form.replied',
+  'form.cancelled',
+  'session.inbox.enqueued',
+  'session.inbox.delivery.changed',
+  'session.inbox.cancelled',
+  'session.inbox.delivered',
+])
 const DELTA_EVENTS = new Set([
   'session.text.delta',
   'session.reasoning.delta',
@@ -141,6 +153,10 @@ class Chat {
     this.revert = undefined
     /** @type {{ used: number, limit: number, measured: boolean } | null} */
     this.usage = null
+    /** @type {{ content: string, status: string }[]} the agent's latest todo list */
+    this.todos = []
+    /** @type {{ id: string, text: string, delivery: 'steer' | 'queue' }[]} messages not delivered yet */
+    this.inbox = []
     this.useCurrentFile = true
     this.notified = new Set()
     /** A new chat waiting for its first message: no session is created until then. */
@@ -179,7 +195,7 @@ class Chat {
       (state, error) => {
         const was = this.connected
         this.connected = state === 'connected'
-        this.error = this.connected ? '' : error ? describe(error) : 'Reconnecting to OpenCode…'
+        this.error = this.connected ? '' : error ? describe(error) : 'Reconnecting to OpenCodeâ€¦'
         if (this.connected && !was) void this.refresh({ all: true })
         else this.post()
       },
@@ -306,7 +322,7 @@ class Chat {
         this.agents = agents.filter((a) => a.mode !== 'subagent').map(({ id, name }) => ({ id, name }))
         this.models = models
         this.commands = commands
-        // Plugin commands (`/goal`, `/review`…) appear once the instance has
+        // Plugin commands (`/goal`, `/review`â€¦) appear once the instance has
         // loaded its plugins; an early list can be empty.
         this.commandRetries = commands.length ? 0 : (this.commandRetries ?? 0) + 1
         // Own timer: `schedule` is debounced and would delay other refreshes.
@@ -325,6 +341,7 @@ class Chat {
         ])
         if (id !== this.sessionID) return
         this.messages = projectMessages(raw)
+        this.todos = latestTodos(raw)
         this.selection = sessionSelection(raw)
         if (info) this.revert = typeof info.revert?.messageID === 'string' ? info.revert.messageID : undefined
         this.usage = usage
@@ -341,9 +358,15 @@ class Chat {
         if (goal !== undefined) this.goal = projectGoal(goal)
       }
       if (id && (all || what.requests || what.messages)) {
-        const [permissions, forms] = await Promise.all([this.api.permissions(id), this.api.forms(id)])
+        const [permissions, forms, inbox] = await Promise.all([
+          this.api.permissions(id),
+          this.api.forms(id),
+          this.api.inbox(id).catch(() => []),
+        ])
+        if (id !== this.sessionID) return
         this.permissions = permissions
         this.forms = forms.map(projectForm)
+        this.inbox = projectInbox(inbox)
         // Requests from before auto-approve was on, or missed while disconnected.
         if (this.autoApprove && permissions.some((p) => !this.approved.has(p.id))) void this.approvePending(id)
       }
@@ -356,6 +379,8 @@ class Chat {
         this.goal = null
         this.revert = undefined
         this.usage = null
+        this.todos = []
+        this.inbox = []
       }
       if (all || what.vcs) {
         this.changed = await this.api.vcsStatus().then(
@@ -464,6 +489,8 @@ class Chat {
     this.subagents = []
     this.revert = undefined
     this.usage = null
+    this.todos = []
+    this.inbox = []
     await this.context.workspaceState.update('osbOpencode.session', id)
     await this.refresh({ messages: true, requests: true })
   }
@@ -508,6 +535,8 @@ class Chat {
     this.forms = []
     this.revert = undefined
     this.usage = null
+    this.todos = []
+    this.inbox = []
     this.selection = { agent: this.selection.agent, model: this.selection.model }
     await this.context.workspaceState.update('osbOpencode.session', undefined)
     this.updateStatus()
@@ -536,6 +565,52 @@ class Chat {
       await this.context.workspaceState.update('osbOpencode.session', this.sessionID)
     }
     await this.refresh({ sessions: true, messages: true, requests: true })
+  }
+
+  /**
+   * What this chat changed (not the whole repository): a pick list of files with
+   * +/- counts; choosing one opens the file, "All changes" opens the combined patch.
+   */
+  async showSessionChanges() {
+    const id = this.sessionID
+    if (!id) return
+    let diffs = []
+    try {
+      diffs = await this.api.sessionDiff(id)
+    } catch (error) {
+      return this.post({ toast: `Could not load the changes: ${describe(error)}` })
+    }
+    if (!diffs.length) return void vscode.window.showInformationMessage('This chat has not changed any files.')
+    const ALL = '__all__'
+    const pick = await vscode.window.showQuickPick(
+      [
+        { label: '$(diff) All changes', description: `${diffs.length} file${diffs.length === 1 ? '' : 's'}`, file: ALL },
+        ...diffs.slice(0, 500).map((d) => ({
+          label: `${d.status === 'added' ? '$(diff-added)' : d.status === 'deleted' ? '$(diff-removed)' : '$(diff-modified)'} ${d.file}`,
+          description: `+${d.additions ?? 0} −${d.deletions ?? 0}`,
+          file: d.file,
+        })),
+      ],
+      { title: 'Changes made in this chat', matchOnDescription: true },
+    )
+    if (!pick) return
+    if (pick.file === ALL) {
+      const patch = diffs.map((d) => d.patch || `# ${d.file}: ${d.status}`).join('\n')
+      const doc = await vscode.workspace.openTextDocument({ language: 'diff', content: patch })
+      return void vscode.window.showTextDocument(doc, { preview: true })
+    }
+    const full = path.resolve(this.config.workspace, pick.file)
+    if (!this.relative(full)) return
+    const diff = diffs.find((d) => d.file === pick.file)
+    if (diff?.status === 'deleted') {
+      const doc = await vscode.workspace.openTextDocument({ language: 'diff', content: diff.patch || `${pick.file} was deleted` })
+      return void vscode.window.showTextDocument(doc, { preview: true })
+    }
+    try {
+      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(vscode.Uri.file(full)), { preview: true })
+    } catch (error) {
+      this.post({ toast: `Could not open ${pick.file}: ${describe(error)}` })
+    }
   }
 
   /** Archives the open chat: it leaves the list but stays in OpenCode. */
@@ -614,7 +689,7 @@ class Chat {
     } catch (error) {
       this.post({ toast: `Could not list projects: ${describe(error)}` })
     }
-    items.push({ label: '$(folder-opened) Choose a folder…', browse: true })
+    items.push({ label: '$(folder-opened) Choose a folderâ€¦', browse: true })
     const pick = await vscode.window.showQuickPick(items, {
       title: 'OpenCode workspace',
       placeHolder: `Now: ${this.config.workspace}`,
@@ -687,13 +762,13 @@ class Chat {
       ...list(plugins).filter((p) => p?.source?.type !== 'builtin').map(
         (p) =>
           `- \`${p.id || p.source?.target || p.source?.path || p.source?.type}\`: ${p.state?.status ?? '?'}` +
-          `${p.features?.gui ? ' (GUI)' : ''}${p.state?.error ? ` — ${p.state.error}` : ''}`,
+          `${p.features?.gui ? ' (GUI)' : ''}${p.state?.error ? ` â€” ${p.state.error}` : ''}`,
       ),
       '',
       '## MCP servers',
       '',
       ...(list(mcp).length
-        ? list(mcp).map((m) => `- \`${m.name}\`: ${m.status?.status ?? m.status ?? '?'}${m.status?.error ? ` — ${m.status.error}` : ''}`)
+        ? list(mcp).map((m) => `- \`${m.name}\`: ${m.status?.status ?? m.status ?? '?'}${m.status?.error ? ` â€” ${m.status.error}` : ''}`)
         : ['None.']),
       '',
       '## Config files (lowest to highest priority, secrets hidden)',
@@ -795,7 +870,7 @@ class Chat {
     }
     let ok
     if (slash) {
-      // `/goal …`, `/review`, skills, MCP prompts: OpenCode runs the command.
+      // `/goal â€¦`, `/review`, skills, MCP prompts: OpenCode runs the command.
       // Attached files go along; their @mentions are positions in `text`.
       const built = buildPrompt(slash.text, items)
       const files = built.mentions.map((m) => ({
@@ -813,7 +888,7 @@ class Chat {
         name: m.path,
         mention: { start: m.start, end: m.end, text: m.text },
       }))
-      // @explore, @general…: suggests the agent to the model (a subagent).
+      // @explore, @generalâ€¦: suggests the agent to the model (a subagent).
       const agents = agentMentions(built.text, this.allAgents)
       ok = await this.guard(() => this.api.prompt(/** @type {string} */ (id), built.text, { delivery, files: [...files, ...images], agents }))
     }
@@ -933,6 +1008,8 @@ class Chat {
       autoApprove: this.autoApprove,
       revert: this.revert,
       usage: this.usage,
+      todos: this.todos,
+      inbox: this.inbox,
       attachments: this.attachments.map((a) => ({ id: a.id, name: a.name, size: a.size })),
       ...extra,
     })
@@ -995,6 +1072,19 @@ class Chat {
       }
       case 'archive':
         return void this.archiveSession()
+      case 'inbox': {
+        // Steer now, move to the queue, or take back a waiting message.
+        const item = this.inbox.find((i) => i.id === message.inboxID)
+        const id = this.sessionID
+        if (!item || !id) return
+        if (message.action === 'cancel') await this.guard(() => this.api.cancelInbox(id, item.id))
+        else if (message.action === 'steer' || message.action === 'queue') await this.guard(() => this.api.setInboxDelivery(id, item.id, message.action))
+        else return
+        this.schedule({ requests: true }, 50)
+        return
+      }
+      case 'sessionChanges':
+        return void this.showSessionChanges()
       case 'agent': {
         const agent = str(message.agent, 128)
         if (agent && this.agents.some((a) => a.id === agent)) {
@@ -1010,7 +1100,7 @@ class Chat {
         const providerID = str(message.providerID, 128)
         const id = str(message.id, 256)
         const model = this.models.models.find((m) => m.providerID === providerID && m.id === id)
-        // A variant ("high", "max"…) must be one the model offers; '' is the default.
+        // A variant ("high", "max"â€¦) must be one the model offers; '' is the default.
         const variant = typeof message.variant === 'string' && model?.variants?.includes(message.variant) ? message.variant : undefined
         if (model) {
           const ref = { providerID: model.providerID, id: model.id, ...(variant ? { variant } : {}) }

@@ -122,6 +122,10 @@ function fakeOpenCode() {
   const compacted = []
   /** @type {any[]} models switched to */
   const models = []
+  /** @type {any[]} waiting messages of ses_1 */
+  const inbox = [{ id: 'msg_q', delivery: 'queue', payload: { text: 'after that, run the tests' } }]
+  /** @type {any[]} */
+  const inboxCalls = []
   /** @type {any[]} */
   const shells = []
   /** @type {any[]} */
@@ -211,6 +215,20 @@ function fakeOpenCode() {
     if (url.pathname === '/api/experimental/session/ses_1/context/usage') {
       return json({ data: { sessionID: 'ses_1', estimatedTotal: 900, window: { measured: 1500, limit: 2000 }, buckets: [] } })
     }
+    if (url.pathname === '/api/session/ses_1/inbox') {
+      return json({ data: inbox.map((i) => ({ ...i, sessionID: 'ses_1', type: 'user', time: { created: 1 } })) })
+    }
+    const inboxItem = url.pathname.match(/^\/api\/session\/ses_1\/inbox\/([^/]+)$/)
+    if (inboxItem) {
+      inboxCalls.push({ method: req.method, id: inboxItem[1], ...(body ? JSON.parse(body) : {}) })
+      const at = inbox.findIndex((i) => i.id === inboxItem[1])
+      if (req.method === 'DELETE') inbox.splice(at, 1)
+      else inbox[at].delivery = JSON.parse(body).delivery
+      return res.writeHead(204).end()
+    }
+    if (url.pathname === '/api/session/ses_1/diff') {
+      return json({ data: [{ file: 'src/a.ts', additions: 2, deletions: 1, status: 'modified', patch: '--- a/src/a.ts\n+++ b/src/a.ts\n@@\n-old\n+new' }] })
+    }
     if (url.pathname === '/api/session/ses_1/shell') {
       shells.push(JSON.parse(body))
       return json({ data: { id: 'msg_sh' } })
@@ -258,7 +276,7 @@ function fakeOpenCode() {
     if (url.pathname === '/api/rpc/wakacode/status') return json({ output: { ok: 1, directory: url.searchParams.get('location[directory]'), input: JSON.parse(body).input } })
     res.writeHead(404).end()
   })
-  return { server, prompts, requests, pending, replies, created, emit, commandsRun, goal, revert, forks, compacted, models, shells, patches }
+  return { server, prompts, requests, pending, replies, created, emit, commandsRun, goal, revert, forks, compacted, models, shells, patches, inbox, inboxCalls }
 }
 
 test('manifest wires every contributed command and the chat view', () => {
@@ -272,7 +290,7 @@ test('manifest wires every contributed command and the chat view', () => {
 })
 
 test('activates, renders the chat and sends prompts with file attachments', async () => {
-  const { server, prompts, requests, pending: pendingRef, replies: repliesRef, created: createdRef, emit: emitRef, commandsRun, goal, revert, forks, compacted, models, shells, patches } = fakeOpenCode()
+  const { server, prompts, requests, pending: pendingRef, replies: repliesRef, created: createdRef, emit: emitRef, commandsRun, goal, revert, forks, compacted, models, shells, patches, inboxCalls } = fakeOpenCode()
   await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)))
   const port = /** @type {import('node:net').AddressInfo} */ (server.address()).port
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'osb-ext-'))
@@ -526,6 +544,27 @@ test('activates, renders the chat and sends prompts with file attachments', asyn
     assert.deepEqual(forks, [{ before: 'msg_2' }])
     receive({ type: 'select', sessionID: 'ses_1' })
     await until((s) => s.sessionID === 'ses_1')
+
+    // Waiting messages are listed; Steer now / Cancel change them.
+    const waiting = await until((s) => s.inbox?.length === 1)
+    assert.deepEqual(waiting.inbox, [{ id: 'msg_q', text: 'after that, run the tests', delivery: 'queue' }])
+    receive({ type: 'inbox', inboxID: 'msg_q', action: 'steer' })
+    await until((s) => s.inbox?.[0]?.delivery === 'steer')
+    receive({ type: 'inbox', inboxID: 'msg_q', action: 'drop table' })
+    receive({ type: 'inbox', inboxID: 'msg_q', action: 'cancel' })
+    await until((s) => s.inbox?.length === 0)
+    assert.deepEqual(inboxCalls.map((c) => [c.method, c.id, c.delivery]), [['PATCH', 'msg_q', 'steer'], ['DELETE', 'msg_q', undefined]])
+    // "Changes in this chat" lists the session's own diff; "All changes" opens the patch.
+    /** @type {any[]} */
+    const docs = []
+    const anyWin = /** @type {any} */ (stub)
+    anyWin.window.showQuickPick = async (/** @type {any[]} */ items) => (docs.push(items.map((i) => i.label)), items[0])
+    anyWin.workspace.openTextDocument = async (/** @type {any} */ doc) => (docs.push(doc.content), doc)
+    anyWin.window.showTextDocument = async () => undefined
+    receive({ type: 'sessionChanges' })
+    for (let i = 0; i < 200 && docs.length < 2; i++) await new Promise((r) => setTimeout(r, 20))
+    assert.match(docs[0].join('|'), /All changes\|.*src\/a\.ts/)
+    assert.match(docs[1], /\+new/)
 
     // `!command` runs in the session's shell, not as a prompt.
     const promptsBeforeShell = prompts.length

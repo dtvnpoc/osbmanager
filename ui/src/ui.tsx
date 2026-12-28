@@ -302,9 +302,14 @@ function visibleBox(el: HTMLElement) {
   const x = el.getBoundingClientRect().left + 8
   for (const bar of document.elementsFromPoint(x, top + 1)) {
     if (!(bar instanceof HTMLElement) || bar.contains(el)) continue
+    // A popup's own backdrop (fixed, full screen) or the popup itself is not a bar:
+    // counting it made every composer picker think there was no room above.
+    if (bar.closest('.osb-pop, .osb-pop-backdrop')) continue
     const position = getComputedStyle(bar).position
-    if (position === 'fixed' || position === 'sticky')
-      top = Math.max(top, bar.getBoundingClientRect().bottom)
+    if (position !== 'fixed' && position !== 'sticky') continue
+    const rect = bar.getBoundingClientRect()
+    if (rect.height >= window.innerHeight / 2) continue
+    top = Math.max(top, rect.bottom)
   }
   return { top, bottom }
 }
@@ -353,7 +358,8 @@ export function Popup({
       const above = box.top - limitTop - 12
       const below = limitBottom - box.bottom - 12
       const wanted = Math.min(420, window.innerHeight * 0.6)
-      const flip = above < Math.min(wanted, 240) && below > above
+      // Open downwards only when there really is more room there (composer high on the page).
+      const flip = above < Math.min(wanted, 240) && below > above && below >= 200
       const max = Math.max(120, Math.min(wanted, flip ? below : above))
       setFit((old) => (old && old.below === flip && old.max === max ? old : { below: flip, max }))
     }

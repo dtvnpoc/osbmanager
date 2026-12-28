@@ -1375,6 +1375,18 @@ button {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  /* A long question or several requests scroll here, so the composer under
+     them stays on screen (the dock itself never scrolls). */
+  max-height: min(55dvh, 520px);
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+}
+
+.osb-perms > * {
+  flex: none;
 }
 
 .osb-perm {
@@ -2591,6 +2603,9 @@ button {
 /* ---------- Ephemeral cards (btw, usage, mcp) and forms ---------- */
 
 .osb-card-eph {
+  max-height: min(50dvh, 480px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 8px 10px 10px 12px;
   border: 1px solid #333;
   border-radius: 10px;

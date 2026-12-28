@@ -58,6 +58,7 @@ import {
 } from './format'
 import { usePlugins } from './plugins/PluginHost'
 import { PluginSlot } from './plugins/PluginViews'
+import { BtwPanel, type BtwEntry } from './BtwPanel'
 import { MessageView, splitUserText, type AttachmentSource, type MessageAction } from './Transcript'
 import type {
   Delivery,
@@ -99,15 +100,6 @@ export type SessionIntent = {
 type PopupKind = null | 'plus' | 'agent' | 'model' | 'menu'
 
 type CardState =
-  | {
-      id: number
-      kind: 'btw'
-      question: string
-      status: 'loading' | 'done' | 'error'
-      answer?: string
-      cost?: number
-      error?: string
-    }
   | { id: number; kind: 'usage' }
   | { id: number; kind: 'context'; clientID: string; sessionID: string }
   | { id: number; kind: 'raw-context'; clientID: string; sessionID: string }
@@ -118,7 +110,6 @@ type CardState =
 
 /** A card before it gets an id. Written out per kind because Omit does not distribute over unions. */
 type NewCard =
-  | { kind: 'btw'; question: string; status: 'loading' }
   | { kind: 'usage' }
   | { kind: 'context'; clientID: string; sessionID: string }
   | { kind: 'raw-context'; clientID: string; sessionID: string }
@@ -705,30 +696,30 @@ export function SessionPage(
 
   const note = (message: string) => addCard({ kind: 'note', text: message })
 
+  /* /btw: side questions live in their own panel, per session, never in the transcript. */
+  const [btw, setBtw] = useState<{ key: string; entries: BtwEntry[] }>({ key: '', entries: [] })
+  const [btwOpen, setBtwOpen] = useState(false)
+  const btwKey = `${selectedClient}:${selectedSession}`
+  const btwEntries = btw.key === btwKey ? btw.entries : []
+  const btwId = useRef(0)
   const startBtw = (question: string) => {
-    const id = addCard({ kind: 'btw', question, status: 'loading' })
-    onBtw(question)
-      .then((result) =>
-        setCards((current) =>
-          current.map((card) =>
-            card.id === id && card.kind === 'btw'
-              ? { ...card, status: 'done', answer: result.text, cost: result.cost }
-              : card,
-          ),
-        ),
+    const id = ++btwId.current
+    const key = btwKey
+    const patch = (change: Partial<BtwEntry>) =>
+      setBtw((current) =>
+        current.key === key
+          ? { key, entries: current.entries.map((e) => (e.id === id ? { ...e, ...change } : e)) }
+          : current,
       )
+    setBtw((current) => ({
+      key,
+      entries: [...(current.key === key ? current.entries : []), { id, question, status: 'loading' }],
+    }))
+    setBtwOpen(true)
+    onBtw(question)
+      .then((result) => patch({ status: 'done', answer: result.text, cost: result.cost }))
       .catch((caught: unknown) =>
-        setCards((current) =>
-          current.map((card) =>
-            card.id === id && card.kind === 'btw'
-              ? {
-                  ...card,
-                  status: 'error',
-                  error: caught instanceof Error ? caught.message : 'Request failed',
-                }
-              : card,
-          ),
-        ),
+        patch({ status: 'error', error: caught instanceof Error ? caught.message : 'Request failed' }),
       )
   }
 
@@ -784,7 +775,9 @@ export function SessionPage(
         return
       case 'btw':
         if (!arg) {
-          note('Usage: /btw <question>')
+          // No question: open the side panel to ask there.
+          clear()
+          setBtwOpen(true)
           return
         }
         clear()
@@ -1684,8 +1677,22 @@ export function SessionPage(
             directory={terminalDirectory} persistentSessionID={hasSession && atLeast(clientVersion, '0.2.103') ? selectedSession : undefined} rpc={props.clientRpc} onClose={() => setTerminalOpen(false)} />
         </Suspense>
       ) : null}
+      {btwOpen && hasSession ? (
+        <BtwPanel
+          entries={btwEntries}
+          onAsk={startBtw}
+          onClose={() => setBtwOpen(false)}
+          onClear={() => setBtw({ key: btwKey, entries: btwEntries.filter((e) => e.status === 'loading') })}
+        />
+      ) : null}
       <div className={'osb-dock' + (drafting ? ' osb-draft-center' : '')}>
         {contextMenu.menu}
+        {btwEntries.length && !btwOpen && hasSession ? (
+          <button type="button" className="osb-btw-pill" onClick={() => setBtwOpen(true)}>
+            {btwEntries.some((e) => e.status === 'loading') ? <Spinner /> : <LuSparkles {...ICON_SMALL} />}
+            <span>By the way · {btwEntries.length}</span>
+          </button>
+        ) : null}
         {awayFromEnd && !drafting && hasSession ? (
           <button
             type="button"
@@ -1789,31 +1796,6 @@ export function SessionPage(
           </div>
         ) : null}
         {cards.map((card) => {
-          if (card.kind === 'btw') {
-            return (
-              <CardFrame
-                key={card.id}
-                title={`/btw ${card.question}`}
-                onClose={() => closeCard(card.id)}
-              >
-                {card.status === 'loading' ? (
-                  <p className="osb-card-wait">
-                    <Spinner /> Thinking…
-                  </p>
-                ) : card.status === 'error' ? (
-                  <p className="osb-msg-error">{card.error}</p>
-                ) : (
-                  <>
-                    <div className="osb-card-answer">{card.answer}</div>
-                    <div className="osb-card-foot">
-                      One-shot answer, not added to the conversation
-                      {card.cost ? ` · ${formatCost(card.cost)}` : ''}
-                    </div>
-                  </>
-                )}
-              </CardFrame>
-            )
-          }
           if (card.kind === 'usage') {
             return <UsageCard key={card.id} info={info} onClose={() => closeCard(card.id)} />
           }

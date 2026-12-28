@@ -1,0 +1,204 @@
+/* /btw side questions: a right-side panel on wide screens, a bottom sheet on phones. */
+.osb-btw-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(0, 0, 0, 0.35);
+}
+
+.osb-btw {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 61;
+  display: flex;
+  flex-direction: column;
+  width: min(420px, 100vw);
+  border-left: 1px solid #2c2c2c;
+  background: #161616;
+  box-shadow: -12px 0 32px rgba(0, 0, 0, 0.45);
+}
+
+.osb-btw-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px 12px 10px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.osb-btw-title {
+  font-weight: 600;
+}
+
+.osb-btw-sub {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--faint);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.osb-btw-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.osb-btw-link:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.osb-btw-list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  padding: 14px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.osb-btw-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.osb-btw-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.osb-btw-q {
+  align-self: flex-end;
+  max-width: 90%;
+  padding: 7px 11px;
+  border-radius: 10px;
+  background: var(--pill);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.osb-btw-a {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.osb-btw-wait {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.osb-btw-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--faint);
+  font-size: 12px;
+}
+
+.osb-btw-ask {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  padding: 10px 12px calc(12px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+}
+
+.osb-btw-ask input {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid #2c2c2c;
+  border-radius: 10px;
+  background: var(--pill);
+  color: var(--text);
+  font: inherit;
+  /* 16px keeps iOS from zooming into the field. */
+  font-size: 16px;
+}
+
+.osb-btw-ask input:focus {
+  border-color: #4a4a4a;
+  outline: none;
+}
+
+.osb-btw-send {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--text);
+  color: #111;
+  cursor: pointer;
+}
+
+.osb-btw-send:disabled {
+  background: var(--send);
+  color: var(--faint);
+  cursor: default;
+}
+
+@media (max-width: 768px) {
+  .osb-btw {
+    top: auto;
+    left: 0;
+    width: 100%;
+    height: min(80dvh, 640px);
+    border-top: 1px solid #2c2c2c;
+    border-left: 0;
+    border-radius: 14px 14px 0 0;
+    box-shadow: 0 -12px 32px rgba(0, 0, 0, 0.5);
+  }
+}
+
+/* Reopens the panel; sits above the composer while the panel is closed. */
+.osb-btw-pill {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.osb-btw-pill:hover {
+  background: var(--hover);
+  color: var(--text);
+}

@@ -1366,3 +1366,13 @@
 /* session goal: see goal.css */
 
 
+
+/* Inside the scrolling request list, a long question keeps its buttons in view. */
+.osb-perms .osb-q-actions {
+  position: sticky;
+  bottom: -12px;
+  margin: 0 -12px -12px;
+  padding: 8px 12px 12px;
+  border-radius: 0 0 10px 10px;
+  background: var(--raise);
+}

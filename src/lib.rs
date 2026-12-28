@@ -1,4 +1,5 @@
 pub mod apps;
+pub mod automations;
 pub mod auth;
 pub mod bridge;
 mod code;

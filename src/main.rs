@@ -4,6 +4,7 @@ use axum::{
     serve::ListenerExt,
 };
 use osbmanager::{
+    automations,
     docker, routes,
     state::{AppConfig, AppState},
 };
@@ -105,6 +106,7 @@ async fn run() -> Result<(), BoxError> {
         "/devices",
         "/settings",
         "/sandboxes",
+        "/integrations",
         "/connect",
         "/apps",
         "/users",
@@ -117,7 +119,7 @@ async fn run() -> Result<(), BoxError> {
     }
     let app = app
         .fallback_service(spa)
-        .with_state(state)
+        .with_state(state.clone())
         // VS Code's assets set their own caching (code.rs); everything else is not cached.
         .layer(SetResponseHeaderLayer::if_not_present(
             HeaderName::from_static("cache-control"),
@@ -139,13 +141,42 @@ async fn run() -> Result<(), BoxError> {
         let _ = stream.set_nodelay(true);
     });
     eprintln!("Manager listening on http://{bind}");
+    // Automations: init now, deinit on SIGTERM/Ctrl-C before the server stops.
+    automations::manager_started(&state);
+    let stopping = state.clone();
     // The peer address keys rate limits for app credentials (apps.rs).
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        eprintln!("Stopping: running manager.stopping automations");
+        automations::manager_stopping(&stopping).await;
+    })
     .await?;
     Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
 }
 
 fn env_or(name: &str, default: &str) -> String {

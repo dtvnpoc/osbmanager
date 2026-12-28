@@ -7,6 +7,7 @@ import {
   LuChevronDown,
   LuEllipsis,
   LuUsers,
+  LuWorkflow,
   LuSquarePen,
   LuBox,
   LuFolder,
@@ -25,6 +26,7 @@ import { buildCommands, type SlashCommand } from './commands'
 import { letterOf, projectFor, shortId, timeAgo } from './format'
 import { ConnectGuide, HomePage, SandboxesPage, SettingsPage } from './pages'
 import { OpenCodeApps } from './OpenCodeApps'
+import { IntegrationsPage } from './Integrations'
 import { usePlugins } from './plugins/PluginHost'
 import { PluginDialog, PluginSlot, PluginsPage } from './plugins/PluginViews'
 import { SessionPage, type SessionIntent } from './Session'
@@ -247,6 +249,7 @@ const VIEW_TITLES: Record<Exclude<View, 'session'>, string> = {
   apps: 'OpenCode apps',
   settings: 'Settings sync',
   sandboxes: 'Sandboxes',
+  integrations: 'Integrations',
   connect: 'Connect a client',
   plugins: 'Plugins',
   users: 'Users',
@@ -342,7 +345,7 @@ export function ManagerView(props: ManagerViewProps) {
   useEffect(() => {
     if (!route || !selectedClient || route.clientId === selectedClient) return
     if (route.clientId) return // the address wins; the effect above switches the client
-    if (['apps', 'settings', 'sandboxes', 'connect'].includes(route.view)) return
+    if (['apps', 'settings', 'sandboxes', 'integrations', 'connect'].includes(route.view)) return
     setView(route.view, { replace: true })
   }, [route, selectedClient, setView])
 
@@ -873,6 +876,9 @@ export function ManagerView(props: ManagerViewProps) {
             </div>
           ) : null}
           {view === 'sandboxes' ? <SandboxesPage {...props} /> : null}
+          {view === 'integrations' && can.webhooks ? (
+            <IntegrationsPage api={props.syncApi} clients={clients} sandboxes={props.sandboxes} />
+          ) : null}
           {view === 'plugins' ? (
             <PluginsPage clientName={client?.name ?? ''} online={!!client?.online} />
           ) : null}
@@ -1026,6 +1032,7 @@ export function AddProjectForm({
 type NavEntry = { view: View; label: string; icon: React.ReactNode; needs?: keyof Capabilities }
 const NAV_ALL: NavEntry[] = [
   { view: 'sandboxes', label: 'Sandboxes', icon: <LuBox {...ICON} /> },
+  { view: 'integrations', label: 'Integrations', icon: <LuWorkflow {...ICON} />, needs: 'webhooks' },
   { view: 'settings', label: 'Settings sync', icon: <LuSettings {...ICON} />, needs: 'settings' },
   { view: 'connect', label: 'Connect a client', icon: <LuPlug {...ICON} />, needs: 'connect' },
   { view: 'apps', label: 'OpenCode apps', icon: <LuMonitorSmartphone {...ICON} />, needs: 'apps' },

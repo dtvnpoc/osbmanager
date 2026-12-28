@@ -640,6 +640,13 @@ async fn change_state(
     action: Action,
 ) -> Result<Json<SandboxSummary>> {
     state.access(&headers)?.require_sandbox(&id)?;
+    set_running(&state, id, matches!(action, Action::Start)).await.map(Json)
+}
+
+/// Starts or stops a sandbox (also used by automations, which have no request).
+pub(crate) async fn set_running(state: &AppState, id: String, start: bool) -> Result<SandboxSummary> {
+    let state = state.clone();
+    let action = if start { Action::Start } else { Action::Stop };
     let engine = engine().await?;
     let _guard = state.sandbox_lock.lock().await;
     let row = find_sandbox(&state, &id)?;
@@ -674,7 +681,7 @@ async fn change_state(
             state: "missing".into(),
             code: false,
         });
-    Ok(Json(SandboxSummary {
+    Ok(SandboxSummary {
         path: row.path(),
         id: row.id,
         name: row.name,
@@ -684,7 +691,7 @@ async fn change_state(
         code,
         vscode_sync: row.vscode_sync,
         docker: row.docker,
-    }))
+    })
 }
 
 async fn delete_sandbox(

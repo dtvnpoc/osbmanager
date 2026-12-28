@@ -594,6 +594,29 @@ async fn request(
     Err("HTTP 429: rate limited".into())
 }
 
+/// Posts plain text to a channel with the saved bot (automations). Mentions in
+/// the text work, since an admin wrote it.
+pub(crate) async fn send_text(state: &AppState, channel: &str, text: &str) -> std::result::Result<(), String> {
+    if !snowflake(channel) {
+        return Err("Invalid channel ID".into());
+    }
+    let token = bot_token(state).map_err(|e| e.message().to_owned())?;
+    let content = cut(text, 2000);
+    if content.trim().is_empty() {
+        return Err("Empty message".into());
+    }
+    let result = request(
+        Some(&token),
+        Method::POST,
+        &format!("/channels/{channel}/messages"),
+        Some(&json!({ "content": content, "allowed_mentions": { "parse": ["users", "roles", "everyone"] } })),
+    )
+    .await
+    .map(|_| ());
+    record(state, result.clone());
+    result
+}
+
 /* ---------- prompts: posted requests waiting for a click ---------- */
 
 #[derive(Clone, Debug)]

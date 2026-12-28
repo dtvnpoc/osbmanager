@@ -85,7 +85,7 @@ struct Hook {
     enabled: bool,
 }
 
-fn validate_url(url: &str) -> Result<url::Url> {
+pub(crate) fn validate_url(url: &str) -> Result<url::Url> {
     let parsed = url::Url::parse(url).map_err(|_| ApiError::bad_request("Invalid URL"))?;
     let http_ok = std::env::var("OSB_WEBHOOK_ALLOW_HTTP").is_ok_and(|v| v == "1");
     let scheme_ok = parsed.scheme() == "https" || (http_ok && parsed.scheme() == "http");
@@ -436,7 +436,7 @@ fn allowed_ip(ip: IpAddr) -> bool {
 }
 
 /// Resolves the host once and pins the address, so DNS cannot change between check and use.
-async fn resolve(url: &url::Url) -> std::result::Result<SocketAddr, String> {
+pub(crate) async fn resolve(url: &url::Url) -> std::result::Result<SocketAddr, String> {
     let host = url.host_str().ok_or("No host")?.to_owned();
     let port = url.port_or_known_default().ok_or("No port")?;
     let addrs: Vec<SocketAddr> = tokio::time::timeout(

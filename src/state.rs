@@ -71,6 +71,7 @@ pub struct AppState {
     pub(crate) streams: crate::streams::StreamRelay,
     pub webhooks: crate::webhooks::Webhooks,
     pub discord: crate::discord::Discord,
+    pub automations: crate::automations::Automations,
     /// Devices using the unified OpenCode API (apps.rs).
     pub apps: crate::apps::Apps,
     /// Plugin tunnels carrying unified-API traffic (tunnel.rs).
@@ -130,6 +131,7 @@ impl AppState {
             streams: Default::default(),
             webhooks: Default::default(),
             discord: Default::default(),
+            automations: Default::default(),
             apps: Default::default(),
             tunnels: Default::default(),
             unified: Default::default(),

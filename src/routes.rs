@@ -61,6 +61,7 @@ pub fn router() -> Router<AppState> {
         .merge(crate::streams::routes())
         .merge(crate::webhooks::routes())
         .merge(crate::discord::routes())
+        .merge(crate::automations::routes())
         .merge(crate::sandbox::routes())
         .merge(crate::code::routes())
         .merge(crate::vscode_profile::routes())
@@ -722,6 +723,7 @@ async fn run_client_socket(
     );
 
     state.live.client_online(&state, &client_id, &generation);
+    crate::automations::client_changed(&state, &client_id, true);
     let mut current_revision = -1;
     let (Ok(shared_config), Ok(computer)) = (
         crate::sandbox::shared_client(&state, &client_id),
@@ -849,6 +851,10 @@ async fn run_client_socket(
     state.bridge.unregister(&client_id, &generation);
     state.live.client_offline(&client_id, &generation);
     state.tunnels.client_offline(&client_id, &generation);
+    // Only when no newer socket took over.
+    if !state.bridge.is_online(&client_id) {
+        crate::automations::client_changed(&state, &client_id, false);
+    }
 }
 
 /// On-demand session events from a client (docs/events.md).
@@ -943,6 +949,7 @@ fn handle_client_frame(
             {
                 let transitions = state.live.apply_status(client_id, generation, &frame);
                 crate::discord::dispatch(state, &transitions);
+                crate::automations::dispatch(state, &transitions);
                 crate::webhooks::dispatch(state, transitions);
             }
         }

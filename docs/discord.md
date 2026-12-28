@@ -5,7 +5,7 @@ permission requests and questions from Discord. It only uses HTTP: messages go o
 the bot's REST API, and clicks come back to the **Interactions Endpoint URL**. No gateway
 connection is opened, so nothing has to stay online besides the manager.
 
-## Setup (Settings → Discord, admins only)
+## Setup (Integrations → Discord, admins only)
 
 1. Create an application at <https://discord.com/developers/applications> and add a bot.
 2. Copy the **Application ID**, the **Public Key** (General Information) and the **bot token**

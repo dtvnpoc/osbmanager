@@ -135,7 +135,7 @@ Admin API (`/api/webhooks`, admin auth): list, create, update, delete, test.
 
 Delivered from the status feed transitions:
 `session.busy`, `session.idle`, `session.failed`, `session.interrupted`,
-`permission.asked`, `form.created`, plus two tree events (plugin 0.2.121+, which reports
+`permission.asked`, `form.created`, plus two tree events (plugin 0.2.122+, which reports
 each subagent's `parent`): `session.done` when a session and every subagent under it are
 idle with nothing pending (sent for the top session), and `subagents.done` when every
 subagent under a session is. Each fires once until something in the tree runs again.

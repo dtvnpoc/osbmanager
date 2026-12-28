@@ -18,8 +18,6 @@ import { Providers } from './Providers'
 import { CONFIG_PATH, canonicalPath, strictObject, canonicalConfig } from './config'
 import { syncErrorText } from '../format'
 import { Select } from '../Select'
-import { WebhooksSettings } from '../Webhooks'
-import { DiscordSettings } from '../Discord'
 import { AppearanceSettings } from '../Appearance'
 import './sync.css'
 
@@ -38,8 +36,6 @@ const tabs = [
   'Skills',
   'Logins',
   'Files',
-  'Webhooks',
-  'Discord',
   'Appearance',
 ] as const
 type Tab = (typeof tabs)[number]
@@ -65,10 +61,7 @@ export function SettingsPage({
   syncApi: api,
   onSettings,
   onRefresh,
-  me,
 }: ManagerViewProps) {
-  // Webhooks and Discord are admin only.
-  const shown = tabs.filter((t) => (t !== 'Webhooks' && t !== 'Discord') || !!me?.can.webhooks)
   const [tab, setTab] = useState<Tab>('Overview')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -133,7 +126,7 @@ export function SettingsPage({
         >
           <div className="sync-tabs">
             <Tabs.List aria-label="Settings sections">
-              {shown.map((t) => (
+              {tabs.map((t) => (
                 <Tabs.Trigger key={t} value={t} disabled={busy}>
                   {t}
                 </Tabs.Trigger>
@@ -172,16 +165,6 @@ export function SettingsPage({
             <Tabs.Content value="Files">
               <Files {...props} />
             </Tabs.Content>
-            {me?.can.webhooks ? (
-              <Tabs.Content value="Webhooks">
-                <WebhooksSettings api={api} clients={clients} />
-              </Tabs.Content>
-            ) : null}
-            {me?.can.webhooks ? (
-              <Tabs.Content value="Discord">
-                <DiscordSettings api={api} clients={clients} />
-              </Tabs.Content>
-            ) : null}
             <Tabs.Content value="Appearance">
               <AppearanceSettings />
             </Tabs.Content>

@@ -7,7 +7,7 @@
  *   /c/:client/s/:session      a session
  *   /c/:client/new             a new session draft
  *   /c/:client/archives | import | plugins
- *   /apps | /settings | /sandboxes | /connect | /users
+ *   /apps | /settings | /sandboxes | /integrations | /connect | /users
  *   /auth/device[/:code]       device sign-in page (DeviceAuth.tsx, outside the shell)
  */
 
@@ -19,6 +19,7 @@ export type View =
   | 'apps'
   | 'settings'
   | 'sandboxes'
+  | 'integrations'
   | 'connect'
   | 'plugins'
   | 'users'
@@ -40,6 +41,7 @@ const GLOBAL_PAGES: Record<string, View> = {
   devices: 'apps',
   settings: 'settings',
   sandboxes: 'sandboxes',
+  integrations: 'integrations',
   connect: 'connect',
   users: 'users',
 }

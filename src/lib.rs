@@ -4,6 +4,7 @@ pub mod bridge;
 mod code;
 pub mod compression;
 pub mod db;
+pub mod discord;
 pub mod docker;
 pub mod error;
 mod git_profile;

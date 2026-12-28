@@ -75,6 +75,10 @@ struct Inner {
     empty_since: HashMap<String, Instant>,
     watch_jobs: HashMap<String, (u64, AbortHandle)>,
     next_job: u64,
+    /// (client, session) trees already reported done / with all subagents done,
+    /// until something in them starts again.
+    done_fired: HashSet<(String, String)>,
+    subagents_fired: HashSet<(String, String)>,
 }
 
 #[derive(Clone, Default)]
@@ -106,6 +110,8 @@ impl LiveHub {
             map.clear();
         }
         let mut changed = Vec::new();
+        let mut started = Vec::new();
+        let mut settled = Vec::new();
         for session in frame["sessions"].as_array().into_iter().flatten() {
             let Some(id) = session["id"].as_str().filter(|id| id.len() <= 256) else {
                 continue;
@@ -117,6 +123,13 @@ impl LiveHub {
             let previous = map.insert(id.to_owned(), session.clone());
             if !full {
                 transitions.extend(transitions_for(client, previous.as_ref(), &session));
+                let was = previous.as_ref().is_some_and(|p| p["state"] == "busy");
+                let is = session["state"] == "busy";
+                if is && !was {
+                    started.push(id.to_owned());
+                } else if was && !is {
+                    settled.push(id.to_owned());
+                }
             }
             changed.push(session);
         }
@@ -126,6 +139,24 @@ impl LiveHub {
                 if map.remove(id).is_some() {
                     removed.push(json!(id));
                 }
+            }
+        }
+        if !full {
+            let Inner {
+                status,
+                done_fired,
+                subagents_fired,
+                ..
+            } = &mut *inner;
+            if let Some(map) = status.get(client) {
+                transitions.extend(tree_transitions(
+                    client,
+                    map,
+                    &started,
+                    &settled,
+                    done_fired,
+                    subagents_fired,
+                ));
             }
         }
         let message = json!({
@@ -549,7 +580,7 @@ fn sanitize_session(session: &Value) -> Value {
         .filter(|s| matches!(*s, "busy" | "idle" | "failed" | "interrupted"))
         .unwrap_or("idle");
     let mut out = Map::new();
-    for (key, max) in [("id", 256), ("directory", 4096), ("title", 512)] {
+    for (key, max) in [("id", 256), ("directory", 4096), ("title", 512), ("parent", 256)] {
         if let Some(value) = text(key, max) {
             out.insert(key.into(), value);
         }
@@ -561,6 +592,13 @@ fn sanitize_session(session: &Value) -> Value {
     );
     if let Some(updated) = session["updated"].as_i64() {
         out.insert("updated".into(), json!(updated));
+    }
+    if session["asked"].is_object() {
+        let asked = |key: &str| session["asked"][key].as_u64().unwrap_or(0);
+        out.insert(
+            "asked".into(),
+            json!({ "permissions": asked("permissions"), "forms": asked("forms") }),
+        );
     }
     Value::Object(out)
 }
@@ -585,11 +623,22 @@ fn transitions_for(client: &str, previous: Option<&Value>, next: &Value) -> Vec<
             });
         }
     }
-    let grew = |key: &str| {
-        next["pending"][key].as_u64().unwrap_or(0)
-            > previous
-                .and_then(|p| p["pending"][key].as_u64())
-                .unwrap_or(0)
+    let count = |session: Option<&Value>, group: &str, key: &str| {
+        session.and_then(|s| s[group][key].as_u64()).unwrap_or(0)
+    };
+    // New requests: by the plugin's running count when it sends one (0.2.121+),
+    // so an answer and a new request in the same update still count.
+    let asked = |key: &str| {
+        if next["asked"].is_object() {
+            count(Some(next), "asked", key).saturating_sub(count(previous, "asked", key))
+        } else {
+            count(Some(next), "pending", key).saturating_sub(count(previous, "pending", key))
+        }
+    };
+    let grew = |key: &str| asked(key) > 0;
+    // Requests that went away: answered or cancelled somewhere.
+    let answered = |key: &str| {
+        count(previous, "pending", key) + asked(key) > count(Some(next), "pending", key)
     };
     if grew("permissions") {
         out.push(Transition {
@@ -604,6 +653,115 @@ fn transitions_for(client: &str, previous: Option<&Value>, next: &Value) -> Vec<
             event: "form.created",
             session: next.clone(),
         });
+    }
+    if answered("permissions") || answered("forms") {
+        // Internal: requests were answered somewhere; Discord updates its messages.
+        out.push(Transition {
+            client: client.to_owned(),
+            event: "requests.changed",
+            session: next.clone(),
+        });
+    }
+    out
+}
+
+const MAX_DEPTH: usize = 16;
+const MAX_FIRED: usize = 10_000;
+
+fn parent_of<'a>(map: &'a HashMap<String, Value>, id: &str) -> Option<&'a str> {
+    map.get(id).and_then(|s| s["parent"].as_str())
+}
+
+/// The top of a session's subagent tree (the session itself when it has no parent).
+fn root_of(map: &HashMap<String, Value>, id: &str) -> String {
+    let mut current = id.to_owned();
+    for _ in 0..MAX_DEPTH {
+        match parent_of(map, &current) {
+            Some(parent) if parent != current => current = parent.to_owned(),
+            _ => break,
+        }
+    }
+    current
+}
+
+fn ancestors(map: &HashMap<String, Value>, id: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = id.to_owned();
+    for _ in 0..MAX_DEPTH {
+        match parent_of(map, &current) {
+            Some(parent) if parent != current && !out.iter().any(|a| a == parent) => {
+                out.push(parent.to_owned());
+                current = parent.to_owned();
+            }
+            _ => break,
+        }
+    }
+    out
+}
+
+/// Not running and not waiting on a person.
+fn quiet(session: &Value) -> bool {
+    session["state"] != "busy"
+        && session["pending"]["permissions"].as_u64().unwrap_or(0) == 0
+        && session["pending"]["forms"].as_u64().unwrap_or(0) == 0
+}
+
+/// `session.done` when a whole tree (a session and every subagent under it) has
+/// settled, and `subagents.done` when every subagent under a session has; each
+/// once until something in the tree starts again.
+fn tree_transitions(
+    client: &str,
+    map: &HashMap<String, Value>,
+    started: &[String],
+    settled: &[String],
+    done_fired: &mut HashSet<(String, String)>,
+    subagents_fired: &mut HashSet<(String, String)>,
+) -> Vec<Transition> {
+    let key = |id: &str| (client.to_owned(), id.to_owned());
+    for id in started {
+        done_fired.remove(&key(&root_of(map, id)));
+        for ancestor in ancestors(map, id) {
+            subagents_fired.remove(&key(&ancestor));
+        }
+    }
+    if done_fired.len() > MAX_FIRED {
+        done_fired.clear();
+    }
+    if subagents_fired.len() > MAX_FIRED {
+        subagents_fired.clear();
+    }
+    let session = |id: &str| {
+        map.get(id)
+            .cloned()
+            .unwrap_or_else(|| json!({ "id": id, "state": "idle", "pending": {} }))
+    };
+    let mut out = Vec::new();
+    for id in settled {
+        for ancestor in ancestors(map, id) {
+            let descendants_quiet = map
+                .iter()
+                .filter(|(other, _)| ancestors(map, other).contains(&ancestor))
+                .all(|(_, s)| quiet(s));
+            if descendants_quiet && subagents_fired.insert(key(&ancestor)) {
+                out.push(Transition {
+                    client: client.to_owned(),
+                    event: "subagents.done",
+                    session: session(&ancestor),
+                });
+            }
+        }
+        let root = root_of(map, id);
+        let tree_quiet = map
+            .iter()
+            .filter(|(other, _)| root_of(map, other) == root)
+            .all(|(_, s)| quiet(s));
+        if tree_quiet && done_fired.insert(key(&root)) {
+            out.push(Transition {
+                client: client.to_owned(),
+                event: "session.done",
+                session: session(&root),
+            });
+        }
     }
     out
 }
@@ -848,9 +1006,10 @@ mod tests {
             "generation",
             &json!({"sessions":[{"id":"s","state":"idle"}]}),
         );
+        // The permission went away (answered) and the whole tree settled.
         assert_eq!(
             t.iter().map(|t| t.event).collect::<Vec<_>>(),
-            ["session.idle"]
+            ["session.idle", "requests.changed", "session.done"]
         );
         let t = hub.apply_status(
             "c",
@@ -858,6 +1017,54 @@ mod tests {
             &json!({"sessions":[{"id":"s","state":"evil"}]}),
         );
         assert!(t.is_empty(), "unknown states read as idle");
+    }
+
+    #[test]
+    fn whole_trees_and_subagents_report_done_once() {
+        let hub = LiveHub::default();
+        hub.lock().controls.insert("c".into(), "g".into());
+        let frame = |sessions: Value| json!({ "sessions": sessions });
+        let events = |t: Vec<Transition>| {
+            t.into_iter()
+                .filter(|t| t.event.ends_with(".done"))
+                .map(|t| format!("{}:{}", t.event, t.session["id"].as_str().unwrap()))
+                .collect::<Vec<_>>()
+        };
+        hub.apply_status("c", "g", &json!({"full": true, "sessions": []}));
+        let t = hub.apply_status(
+            "c",
+            "g",
+            &frame(json!([
+                {"id": "root", "state": "busy"},
+                {"id": "a", "parent": "root", "state": "busy"},
+                {"id": "b", "parent": "root", "state": "busy"},
+            ])),
+        );
+        assert!(events(t).is_empty());
+        let t = hub.apply_status("c", "g", &frame(json!([{"id": "a", "parent": "root", "state": "idle"}])));
+        assert!(events(t).is_empty(), "b still runs");
+        let t = hub.apply_status("c", "g", &frame(json!([{"id": "b", "parent": "root", "state": "idle"}])));
+        assert_eq!(events(t), ["subagents.done:root"], "root itself still runs");
+        let t = hub.apply_status(
+            "c",
+            "g",
+            &frame(json!([{"id": "root", "state": "idle", "pending": {"permissions": 0}}])),
+        );
+        assert_eq!(events(t), ["session.done:root"]);
+        let t = hub.apply_status("c", "g", &frame(json!([{"id": "a", "parent": "root", "state": "idle"}])));
+        assert!(events(t).is_empty(), "once");
+        // A new round: the tree runs again and settles again.
+        hub.apply_status("c", "g", &frame(json!([{"id": "root", "state": "busy"}])));
+        let t = hub.apply_status("c", "g", &frame(json!([{"id": "root", "state": "idle"}])));
+        assert_eq!(events(t), ["session.done:root"]);
+        // A session waiting on a question is not done.
+        hub.apply_status("c", "g", &frame(json!([{"id": "solo", "state": "busy"}])));
+        let t = hub.apply_status(
+            "c",
+            "g",
+            &frame(json!([{"id": "solo", "state": "idle", "pending": {"forms": 1}}])),
+        );
+        assert!(events(t).is_empty());
     }
 
     #[test]

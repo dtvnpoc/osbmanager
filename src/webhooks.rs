@@ -21,6 +21,8 @@ const MAX_WEBHOOKS: i64 = 20;
 const EVENTS: &[&str] = &[
     "session.busy",
     "session.idle",
+    "session.done",
+    "subagents.done",
     "session.failed",
     "session.interrupted",
     "permission.asked",

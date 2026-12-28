@@ -60,6 +60,7 @@ pub fn router() -> Router<AppState> {
         .route("/ws/ui", get(ui_socket))
         .merge(crate::streams::routes())
         .merge(crate::webhooks::routes())
+        .merge(crate::discord::routes())
         .merge(crate::sandbox::routes())
         .merge(crate::code::routes())
         .merge(crate::vscode_profile::routes())
@@ -941,6 +942,7 @@ fn handle_client_frame(
                 && state.bridge.current_generation(client_id).as_deref() == Some(generation)
             {
                 let transitions = state.live.apply_status(client_id, generation, &frame);
+                crate::discord::dispatch(state, &transitions);
                 crate::webhooks::dispatch(state, transitions);
             }
         }

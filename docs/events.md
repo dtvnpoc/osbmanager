@@ -21,13 +21,17 @@ It coalesces per session (latest state, flush at most every 250 ms) and sends:
 
 ```json
 { "type": "status", "sessions": [
-  { "id": "ses_…", "directory": "/abs", "title": "…", "state": "busy|idle|failed|interrupted",
-    "pending": { "permissions": 1, "forms": 0, "inbox": 2 }, "updated": 1798043280434 } ],
+  { "id": "ses_…", "directory": "/abs", "title": "…", "parent": "ses_… (subagents only)", "state": "busy|idle|failed|interrupted",
+    "pending": { "permissions": 1, "forms": 0, "inbox": 2 },
+    "asked": { "permissions": 3, "forms": 1 }, "updated": 1798043280434 } ],
   "removed": ["ses_…"] }
 ```
 
 On (re)connect it sends a full snapshot (`"full": true`) built from
 `/api/session/active`, pending permissions and forms.
+`asked` (plugin 0.2.121+) counts requests ever asked in the session since the plugin
+connected, so the manager sees a new request even when an answer and a new ask land in
+the same update.
 
 The manager keeps the latest map per client in memory, pushes changes to
 `/ws/ui` subscribers and fires webhooks on transitions.
@@ -131,7 +135,11 @@ Admin API (`/api/webhooks`, admin auth): list, create, update, delete, test.
 
 Delivered from the status feed transitions:
 `session.busy`, `session.idle`, `session.failed`, `session.interrupted`,
-`permission.asked`, `form.created`.
+`permission.asked`, `form.created`, plus two tree events (plugin 0.2.121+, which reports
+each subagent's `parent`): `session.done` when a session and every subagent under it are
+idle with nothing pending (sent for the top session), and `subagents.done` when every
+subagent under a session is. Each fires once until something in the tree runs again.
+Discord rules use the same events (docs/discord.md).
 
 ```json
 { "event": "session.idle", "client": { "id": "…", "name": "TheDT" },

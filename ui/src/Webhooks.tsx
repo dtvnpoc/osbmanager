@@ -23,6 +23,8 @@ type Draft = {
 }
 
 const EVENTS: { id: string; label: string }[] = [
+  { id: 'session.done', label: 'All work finished (with subagents)' },
+  { id: 'subagents.done', label: 'All subagents finished' },
   { id: 'session.idle', label: 'Reply finished' },
   { id: 'session.failed', label: 'Run failed' },
   { id: 'session.interrupted', label: 'Run stopped' },

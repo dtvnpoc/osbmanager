@@ -91,6 +91,7 @@ impl Database {
         let connection = Connection::open(path)?;
         connection.execute_batch(SCHEMA)?;
         connection.execute_batch(crate::webhooks::SCHEMA)?;
+        connection.execute_batch(crate::discord::SCHEMA)?;
         connection.execute_batch(crate::apps::SCHEMA)?;
         connection.execute_batch(crate::unified::SCHEMA)?;
         connection.execute_batch(crate::git_profile::SCHEMA)?;

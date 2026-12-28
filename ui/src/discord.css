@@ -1,0 +1,325 @@
+/* ---------- Discord settings ---------- */
+
+.osb-dc {
+  --dc: #5865f2;
+  --dc-soft: rgba(88, 101, 242, 0.14);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  min-width: 0;
+}
+
+/* Header strip: the one place the Discord color shows up. */
+.osb-dc-hero {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+  padding: 12px 14px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: radial-gradient(120% 140% at 0% 0%, var(--dc-soft), transparent 55%), var(--card);
+}
+.osb-dc-hero::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 2px;
+  background: #3a3a3a;
+  transition: background 0.2s ease;
+}
+.osb-dc-hero.is-on::before {
+  background: var(--dc);
+}
+.osb-dc-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: var(--dc);
+  color: #fff;
+  box-shadow: 0 6px 18px rgba(88, 101, 242, 0.28);
+}
+.osb-dc-hero:not(.is-on) .osb-dc-mark {
+  background: #2a2a2a;
+  color: var(--muted);
+  box-shadow: none;
+}
+.osb-dc-hero-text {
+  display: grid;
+  flex: 1 1 220px;
+  gap: 2px;
+  min-width: 0;
+}
+.osb-dc-hero-text strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+.osb-dc-hero-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.osb-dc-hero-tags .osb-tag {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Fields */
+.osb-dc-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 12px;
+  align-items: start;
+}
+.osb-dc .osb-dc-field {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px !important;
+  min-width: 0;
+}
+.osb-dc-field > span:first-child,
+.osb-dc-set legend {
+  color: var(--muted);
+  font-size: 12px;
+}
+.sync .osb-dc .osb-input,
+.osb-dc .osb-input {
+  flex: 1 1 auto;
+  height: 30px;
+  padding: 0 10px;
+  border-color: #303030;
+}
+.sync .osb-dc .osb-input[readonly] {
+  background: var(--bg);
+  color: var(--muted);
+}
+.osb-dc small .osb-spin {
+  vertical-align: -2px;
+  margin-right: 4px;
+}
+.osb-dc-copy {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.osb-dc-copy > .osb-btn {
+  flex: none;
+}
+.osb-dc .osb-dc-select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.osb-dc-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.osb-dc-row a.osb-btn {
+  text-decoration: none;
+}
+.osb-dc-muted {
+  color: var(--faint) !important;
+}
+
+/* Check lists */
+.osb-dc-set {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px !important;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.osb-dc-checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr));
+  gap: 4px 16px;
+}
+.osb-dc .osb-dc-check {
+  display: flex !important;
+  align-items: flex-start !important;
+  gap: 8px !important;
+  min-height: 28px;
+  padding: 4px 0;
+  cursor: pointer;
+}
+.osb-dc-event small {
+  color: var(--faint) !important;
+  font-size: 11.5px !important;
+  line-height: 1.35 !important;
+}
+.osb-dc-toggles {
+  display: grid;
+  gap: 2px;
+  align-self: end;
+}
+
+/* Rule cards */
+.osb-dc-rules {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.osb-dc-rule {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--raise);
+  transition: border-color 0.15s ease;
+}
+.osb-dc-rule.is-open {
+  border-color: #353535;
+  background: var(--card);
+}
+.osb-dc-rule.is-off:not(.is-open) {
+  opacity: 0.65;
+}
+.osb-dc-rule-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 4px 10px 4px 4px;
+}
+.osb-dc-rule-toggle {
+  display: flex;
+  flex: 1 1 220px;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.osb-dc-rule-toggle:hover {
+  background: var(--hover);
+}
+.osb-dc-rule-toggle:focus-visible {
+  outline: 2px solid var(--muted);
+  outline-offset: -2px;
+}
+.osb-dc-chevron {
+  margin-top: 2px;
+  color: var(--faint);
+  transform: rotate(-90deg);
+  transition: transform 0.15s ease;
+}
+.osb-dc-rule.is-open .osb-dc-chevron {
+  transform: none;
+}
+.osb-dc-rule-title {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.osb-dc-rule-title strong {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.osb-dc-rule-title small {
+  overflow: hidden;
+  color: var(--faint) !important;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.osb-dc-rule-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.osb-dc-rule-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  padding: 4px 14px 14px;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+  animation: osb-dc-open 0.16s ease-out;
+}
+.osb-dc-rule-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+/* Save bar sticks to the bottom of the page while there are unsaved changes. */
+.osb-dc-savebar {
+  position: sticky;
+  bottom: 8px;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px 8px 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(22, 22, 22, 0.92);
+  backdrop-filter: blur(8px);
+  transition:
+    border-color 0.2s ease,
+    box-shadow 0.2s ease;
+}
+.osb-dc-savebar.is-dirty {
+  border-color: rgba(88, 101, 242, 0.55);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+}
+.osb-dc-savebar-text {
+  flex: 1 1 160px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+@keyframes osb-dc-open {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .osb-dc-rule-body {
+    animation: none;
+  }
+  .osb-dc-chevron {
+    transition: none;
+  }
+}
+
+@media (max-width: 768px) {
+  .sync .osb-dc .osb-input,
+  .osb-dc .osb-input {
+    height: 40px;
+    font-size: 16px;
+  }
+  .osb-dc-rule-body {
+    padding: 12px;
+  }
+  .osb-dc-event small {
+    display: none !important;
+  }
+  .osb-dc-savebar {
+    bottom: calc(8px + env(safe-area-inset-bottom));
+  }
+}

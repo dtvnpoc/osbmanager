@@ -640,11 +640,17 @@ async fn change_state(
     action: Action,
 ) -> Result<Json<SandboxSummary>> {
     state.access(&headers)?.require_sandbox(&id)?;
-    set_running(&state, id, matches!(action, Action::Start)).await.map(Json)
+    set_running(&state, id, matches!(action, Action::Start))
+        .await
+        .map(Json)
 }
 
 /// Starts or stops a sandbox (also used by automations, which have no request).
-pub(crate) async fn set_running(state: &AppState, id: String, start: bool) -> Result<SandboxSummary> {
+pub(crate) async fn set_running(
+    state: &AppState,
+    id: String,
+    start: bool,
+) -> Result<SandboxSummary> {
     let state = state.clone();
     let action = if start { Action::Start } else { Action::Stop };
     let engine = engine().await?;

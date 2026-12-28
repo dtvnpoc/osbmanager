@@ -596,7 +596,11 @@ async fn request(
 
 /// Posts plain text to a channel with the saved bot (automations). Mentions in
 /// the text work, since an admin wrote it.
-pub(crate) async fn send_text(state: &AppState, channel: &str, text: &str) -> std::result::Result<(), String> {
+pub(crate) async fn send_text(
+    state: &AppState,
+    channel: &str,
+    text: &str,
+) -> std::result::Result<(), String> {
     if !snowflake(channel) {
         return Err("Invalid channel ID".into());
     }
@@ -848,7 +852,10 @@ struct Choice {
 
 impl Field {
     fn name(&self) -> &str {
-        self.title.as_deref().filter(|t| !t.is_empty()).unwrap_or(&self.key)
+        self.title
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .unwrap_or(&self.key)
     }
 
     fn answerable(&self) -> bool {
@@ -868,7 +875,11 @@ impl Field {
                     self.options
                         .iter()
                         .map(|o| {
-                            let label = if o.label.is_empty() { &o.value } else { &o.label };
+                            let label = if o.label.is_empty() {
+                                &o.value
+                            } else {
+                                &o.label
+                            };
                             (label.clone(), o.description.clone())
                         })
                         .collect(),
@@ -928,7 +939,11 @@ fn select(
 /// Option indexes chosen so far for field `index`, falling back to its default.
 fn chosen(field: &Field, answers: &Map<String, Value>, index: usize) -> Vec<String> {
     if let Some(list) = answers.get(&index.to_string()).and_then(Value::as_array) {
-        return list.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+        return list
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
     }
     let position = |value: &str| field.options.iter().position(|o| o.value == value);
     match (&field.default, field.kind.as_str()) {
@@ -965,7 +980,11 @@ fn form_message(prompt: &Prompt, mention: Option<&str>) -> Value {
             part.push_str(&cut(d, 600));
         }
         for option in field.options.iter().take(25) {
-            let label = if option.label.is_empty() { &option.value } else { &option.label };
+            let label = if option.label.is_empty() {
+                &option.value
+            } else {
+                &option.label
+            };
             part.push_str(&format!("\n• {}", cut(label, 100)));
             if let Some(d) = option.description.as_deref().filter(|d| !d.is_empty()) {
                 part.push_str(&format!(" — {}", cut(d, 200)));
@@ -981,7 +1000,9 @@ fn form_message(prompt: &Prompt, mention: Option<&str>) -> Value {
     let mut components = Vec::new();
     if inline(&form) {
         for (i, field) in form.fields.iter().enumerate() {
-            let Some(choices) = field.choices() else { continue };
+            let Some(choices) = field.choices() else {
+                continue;
+            };
             let chosen = chosen(field, &prompt.answers, i);
             components.push(json!({ "type": 1, "components": [
                 select(format!("osb:{token}:f{i}"), field, &choices, &chosen),
@@ -1004,7 +1025,11 @@ fn form_message(prompt: &Prompt, mention: Option<&str>) -> Value {
             button(token, "cancel", 2, "Dismiss"),
         ]}));
     }
-    let title = if form.title.is_empty() { "Question" } else { &form.title };
+    let title = if form.title.is_empty() {
+        "Question"
+    } else {
+        &form.title
+    };
     let mut message = json!({
         "embeds": [{
             "title": cut(&format!("❓ {title}"), 256),
@@ -1071,13 +1096,18 @@ fn modal(prompt: &Prompt, form: &Form) -> Value {
                 input
             }
         };
-        let mut label = json!({ "type": 18, "label": cut(field.name(), 45), "component": component });
+        let mut label =
+            json!({ "type": 18, "label": cut(field.name(), 45), "component": component });
         if let Some(d) = field.description.as_deref().filter(|d| !d.is_empty()) {
             label["description"] = json!(cut(d, 100));
         }
         labels.push(label);
     }
-    let title = if form.title.is_empty() { "Answer" } else { &form.title };
+    let title = if form.title.is_empty() {
+        "Answer"
+    } else {
+        &form.title
+    };
     json!({
         "type": 9,
         "data": {
@@ -1148,9 +1178,16 @@ fn build_answer(
                 let text = text.trim();
                 let bad = || format!("“{}” needs a number.", cut(field.name(), 60));
                 Some(match field.kind.as_str() {
-                    "number" => json!(text.parse::<f64>().ok().filter(|n| n.is_finite()).ok_or_else(bad)?),
+                    "number" => json!(text
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|n| n.is_finite())
+                        .ok_or_else(bad)?),
                     "integer" => json!(text.parse::<i64>().map_err(|_| bad())?),
-                    "boolean" => json!(matches!(text.to_ascii_lowercase().as_str(), "yes" | "y" | "true" | "1")),
+                    "boolean" => json!(matches!(
+                        text.to_ascii_lowercase().as_str(),
+                        "yes" | "y" | "true" | "1"
+                    )),
                     "multiselect" => json!(text
                         .split(',')
                         .map(str::trim)
@@ -1177,13 +1214,21 @@ fn build_answer(
 fn answer_summary(form: &Form, answer: &Map<String, Value>) -> String {
     let mut lines = Vec::new();
     for field in &form.fields {
-        let Some(value) = answer.get(&field.key) else { continue };
+        let Some(value) = answer.get(&field.key) else {
+            continue;
+        };
         let label = |v: &str| {
             field
                 .options
                 .iter()
                 .find(|o| o.value == v)
-                .map(|o| if o.label.is_empty() { o.value.clone() } else { o.label.clone() })
+                .map(|o| {
+                    if o.label.is_empty() {
+                        o.value.clone()
+                    } else {
+                        o.label.clone()
+                    }
+                })
                 .unwrap_or_else(|| v.to_owned())
         };
         let shown = match value {
@@ -1197,7 +1242,11 @@ fn answer_summary(form: &Form, answer: &Map<String, Value>) -> String {
                 .join(", "),
             other => other.to_string(),
         };
-        lines.push(format!("**{}**: {}", cut(field.name(), 80), cut(&shown, 300)));
+        lines.push(format!(
+            "**{}**: {}",
+            cut(field.name(), 80),
+            cut(&shown, 300)
+        ));
     }
     cut(&lines.join("\n"), 1700)
 }
@@ -1242,7 +1291,10 @@ pub fn dispatch(state: &AppState, transitions: &[Transition]) {
                 // Requests from subagents still need a person; run events are opt-in.
                 && (r.subagents || !subagent || is_request || transition.event.ends_with(".done"))
         }) {
-            if !targets.iter().any(|(channel, _)| channel == &rule.channel_id) {
+            if !targets
+                .iter()
+                .any(|(channel, _)| channel == &rule.channel_id)
+            {
                 targets.push((rule.channel_id.clone(), rule.mention.clone()));
             }
         }
@@ -1305,7 +1357,9 @@ async fn post_requests(
     };
     let meta = meta(state, &transition.client, &transition.session);
     for item in list.as_array().into_iter().flatten() {
-        let Some(request_id) = item["id"].as_str() else { continue };
+        let Some(request_id) = item["id"].as_str() else {
+            continue;
+        };
         for (channel, mention) in targets {
             let posted = prompts_where(
                 state,
@@ -1410,7 +1464,9 @@ async fn reconcile(state: &AppState, token: &str, transition: &Transition) {
 }
 
 async fn close_message(token: &str, prompt: &Prompt, text: &str) {
-    let Some(message) = &prompt.message_id else { return };
+    let Some(message) = &prompt.message_id else {
+        return;
+    };
     let _ = request(
         Some(token),
         Method::PATCH,
@@ -1466,11 +1522,7 @@ fn allowed(config: &Config, user: &str, roles: &[&str]) -> bool {
                 .any(|r| config.allowed_roles.iter().any(|a| a == r)))
 }
 
-async fn interactions(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
+async fn interactions(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     let Ok(current) = loaded(&state) else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
@@ -1518,7 +1570,9 @@ fn handle(state: &AppState, current: &Loaded, interaction: &Value) -> Value {
     {
         return ephemeral("You are not allowed to answer OSB Manager requests.");
     }
-    let custom = interaction["data"]["custom_id"].as_str().unwrap_or_default();
+    let custom = interaction["data"]["custom_id"]
+        .as_str()
+        .unwrap_or_default();
     let Some((key, action)) = custom
         .strip_prefix("osb:")
         .and_then(|rest| rest.split_once(':'))
@@ -1586,12 +1640,17 @@ fn handle(state: &AppState, current: &Loaded, interaction: &Value) -> Value {
         "open" if modal_fits(&form) => modal(&prompt, &form),
         "cancel" => {
             let params = json!({ "sessionID": prompt.session, "formID": prompt.request_id });
-            tokio::spawn(finish.clone().run(prompt, "forms.cancel", params, "✖️ Dismissed".into()));
+            tokio::spawn(
+                finish
+                    .clone()
+                    .run(prompt, "forms.cancel", params, "✖️ Dismissed".into()),
+            );
             json!({ "type": 6 })
         }
         pick if pick.starts_with('f') => {
             let index: Option<usize> = pick[1..].parse().ok();
-            let Some((index, field)) = index.and_then(|i| form.fields.get(i).map(|f| (i, f))) else {
+            let Some((index, field)) = index.and_then(|i| form.fields.get(i).map(|f| (i, f)))
+            else {
                 return ephemeral("Unknown question.");
             };
             let count = field.choices().map(|c| c.len()).unwrap_or(0);
@@ -1607,7 +1666,10 @@ fn handle(state: &AppState, current: &Loaded, interaction: &Value) -> Value {
             if let Ok(conn) = state.db.lock() {
                 let _ = conn.execute(
                     "UPDATE discord_prompts SET answers = ?2 WHERE token = ?1",
-                    params![prompt.token, Value::Object(prompt.answers.clone()).to_string()],
+                    params![
+                        prompt.token,
+                        Value::Object(prompt.answers.clone()).to_string()
+                    ],
                 );
             }
             json!({ "type": 7, "data": form_message(&prompt, None) })
@@ -1641,7 +1703,12 @@ impl Finish {
             &siblings.iter().map(|p| p.token.clone()).collect::<Vec<_>>(),
         );
         let result = match crate::bridge::validate_rpc(method, &params) {
-            Ok(()) => state.bridge.call(&prompt.client, method.into(), params).await,
+            Ok(()) => {
+                state
+                    .bridge
+                    .call(&prompt.client, method.into(), params)
+                    .await
+            }
             Err(error) => Err(error),
         };
         match result {
@@ -1716,11 +1783,20 @@ mod tests {
         };
         let now = 1_800_000_000;
         assert!(verify(&key, &signed("1800000000", body), body, now));
-        assert!(!verify(&key, &signed("1800000000", body), b"{\"type\":2}", now), "tampered");
-        assert!(!verify(&key, &signed("1799999000", body), body, now), "stale");
+        assert!(
+            !verify(&key, &signed("1800000000", body), b"{\"type\":2}", now),
+            "tampered"
+        );
+        assert!(
+            !verify(&key, &signed("1799999000", body), body, now),
+            "stale"
+        );
         assert!(!verify(&key, &HeaderMap::new(), body, now), "unsigned");
         let other = hex::encode([7_u8; 32]);
-        assert!(!verify(&other, &signed("1800000000", body), body, now), "other key");
+        assert!(
+            !verify(&other, &signed("1800000000", body), body, now),
+            "other key"
+        );
     }
 
     #[test]
@@ -1791,7 +1867,10 @@ mod tests {
         assert_eq!(rows.len(), 4, "three selects and the buttons");
         assert_eq!(rows[0]["components"][0]["custom_id"], "osb:tok:f0");
         assert_eq!(rows[1]["components"][0]["max_values"], 2);
-        assert!(message["embeds"][0]["description"].as_str().unwrap().contains("• CPython"));
+        assert!(message["embeds"][0]["description"]
+            .as_str()
+            .unwrap()
+            .contains("• CPython"));
         let modal = modal(&prompt, &form());
         assert_eq!(modal["data"]["components"].as_array().unwrap().len(), 3);
         assert_eq!(modal["data"]["components"][0]["type"], 18);
@@ -1816,8 +1895,16 @@ mod tests {
         assert_eq!(next.config.rules[0].name, "Ping");
         assert!(!next.config.rules[0].id.is_empty());
         let kept = apply(&next, input(json!({ "bot_token": "" }))).unwrap();
-        assert_eq!(kept.token.as_deref(), Some("abc.def"), "empty keeps the token");
-        assert!(apply(&next, input(json!({ "rules": [{ "events": ["nope"], "channel_id": "55555" }] }))).is_err());
+        assert_eq!(
+            kept.token.as_deref(),
+            Some("abc.def"),
+            "empty keeps the token"
+        );
+        assert!(apply(
+            &next,
+            input(json!({ "rules": [{ "events": ["nope"], "channel_id": "55555" }] }))
+        )
+        .is_err());
         assert!(apply(&next, input(json!({ "allowed_users": ["<@1>"] }))).is_err());
     }
 }

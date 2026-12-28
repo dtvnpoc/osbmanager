@@ -4,8 +4,7 @@ use axum::{
     serve::ListenerExt,
 };
 use osbmanager::{
-    automations,
-    docker, routes,
+    automations, docker, routes,
     state::{AppConfig, AppState},
 };
 use std::{env, net::SocketAddr, path::PathBuf, time::Duration};

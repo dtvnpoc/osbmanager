@@ -580,7 +580,12 @@ fn sanitize_session(session: &Value) -> Value {
         .filter(|s| matches!(*s, "busy" | "idle" | "failed" | "interrupted"))
         .unwrap_or("idle");
     let mut out = Map::new();
-    for (key, max) in [("id", 256), ("directory", 4096), ("title", 512), ("parent", 256)] {
+    for (key, max) in [
+        ("id", 256),
+        ("directory", 4096),
+        ("title", 512),
+        ("parent", 256),
+    ] {
         if let Some(value) = text(key, max) {
             out.insert(key.into(), value);
         }
@@ -1041,9 +1046,17 @@ mod tests {
             ])),
         );
         assert!(events(t).is_empty());
-        let t = hub.apply_status("c", "g", &frame(json!([{"id": "a", "parent": "root", "state": "idle"}])));
+        let t = hub.apply_status(
+            "c",
+            "g",
+            &frame(json!([{"id": "a", "parent": "root", "state": "idle"}])),
+        );
         assert!(events(t).is_empty(), "b still runs");
-        let t = hub.apply_status("c", "g", &frame(json!([{"id": "b", "parent": "root", "state": "idle"}])));
+        let t = hub.apply_status(
+            "c",
+            "g",
+            &frame(json!([{"id": "b", "parent": "root", "state": "idle"}])),
+        );
         assert_eq!(events(t), ["subagents.done:root"], "root itself still runs");
         let t = hub.apply_status(
             "c",
@@ -1051,7 +1064,11 @@ mod tests {
             &frame(json!([{"id": "root", "state": "idle", "pending": {"permissions": 0}}])),
         );
         assert_eq!(events(t), ["session.done:root"]);
-        let t = hub.apply_status("c", "g", &frame(json!([{"id": "a", "parent": "root", "state": "idle"}])));
+        let t = hub.apply_status(
+            "c",
+            "g",
+            &frame(json!([{"id": "a", "parent": "root", "state": "idle"}])),
+        );
         assert!(events(t).is_empty(), "once");
         // A new round: the tree runs again and settles again.
         hub.apply_status("c", "g", &frame(json!([{"id": "root", "state": "busy"}])));

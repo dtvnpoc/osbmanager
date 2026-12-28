@@ -124,11 +124,14 @@ pub struct Automation {
     pub last_status: Option<String>,
 }
 
+/// (automation, session) -> when it last fired, for the loop guard.
+type Recent = HashMap<(String, String), VecDeque<i64>>;
+
 #[derive(Clone)]
 pub struct Automations {
     running: Arc<tokio::sync::Semaphore>,
     waiting: Arc<tokio::sync::Semaphore>,
-    recent: Arc<Mutex<HashMap<(String, String), VecDeque<i64>>>>,
+    recent: Arc<Mutex<Recent>>,
 }
 
 impl Default for Automations {
@@ -160,9 +163,8 @@ fn now_ms() -> i64 {
 
 fn load_all(state: &AppState) -> Result<Vec<Automation>> {
     let conn = state.db.lock()?;
-    let mut statement = conn.prepare(
-        "SELECT body, last_run, last_status FROM automations ORDER BY created_at",
-    )?;
+    let mut statement =
+        conn.prepare("SELECT body, last_run, last_status FROM automations ORDER BY created_at")?;
     let rows = statement
         .query_map([], |r| {
             Ok((
@@ -391,7 +393,10 @@ async fn remove(
     state.authorize_admin(&headers)?;
     let conn = state.db.lock()?;
     conn.execute("DELETE FROM automations WHERE id = ?1", [&id])?;
-    conn.execute("DELETE FROM automation_runs WHERE automation_id = ?1", [&id])?;
+    conn.execute(
+        "DELETE FROM automation_runs WHERE automation_id = ?1",
+        [&id],
+    )?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -550,7 +555,11 @@ pub fn dispatch(state: &AppState, transitions: &[Transition]) {
 
 /// A computer's control socket connected or went away.
 pub fn client_changed(state: &AppState, client: &str, online: bool) {
-    let name = if online { "client.online" } else { "client.offline" };
+    let name = if online {
+        "client.online"
+    } else {
+        "client.offline"
+    };
     fire(
         state,
         Event {
@@ -844,7 +853,15 @@ async fn execute(state: &AppState, automation: &Automation, event: &Event, run_i
             }
         }
     }
-    save_run(state, automation, event, run_id, started, &results, Some(ok));
+    save_run(
+        state,
+        automation,
+        event,
+        run_id,
+        started,
+        &results,
+        Some(ok),
+    );
 }
 
 #[derive(Default)]
@@ -873,7 +890,12 @@ fn session_of(event: &Event) -> std::result::Result<(String, String), String> {
     Ok((client, session.to_owned()))
 }
 
-async fn rpc(state: &AppState, client: &str, method: &str, params: Value) -> std::result::Result<Value, String> {
+async fn rpc(
+    state: &AppState,
+    client: &str,
+    method: &str,
+    params: Value,
+) -> std::result::Result<Value, String> {
     crate::bridge::validate_rpc(method, &params).map_err(|e| e.message().to_owned())?;
     state
         .bridge
@@ -910,10 +932,18 @@ async fn run_step(
         }
         "permission" => {
             let (client, session) = session_of(event)?;
-            let pending = rpc(state, &client, "permissions.list", json!({ "sessionID": session })).await?;
+            let pending = rpc(
+                state,
+                &client,
+                "permissions.list",
+                json!({ "sessionID": session }),
+            )
+            .await?;
             let mut answered = 0;
             for request in pending.as_array().into_iter().flatten() {
-                let Some(id) = request["id"].as_str() else { continue };
+                let Some(id) = request["id"].as_str() else {
+                    continue;
+                };
                 rpc(
                     state,
                     &client,
@@ -923,14 +953,20 @@ async fn run_step(
                 .await?;
                 answered += 1;
             }
-            Ok(Outcome::done(format!("answered {answered} request(s): {}", step.decision)))
+            Ok(Outcome::done(format!(
+                "answered {answered} request(s): {}",
+                step.decision
+            )))
         }
         "sandbox" => {
             let summary =
                 crate::sandbox::set_running(state, step.sandbox_id.clone(), step.action == "start")
                     .await
                     .map_err(|e| e.message().to_owned())?;
-            Ok(Outcome::done(format!("{}: {}", summary.name, summary.status)))
+            Ok(Outcome::done(format!(
+                "{}: {}",
+                summary.name, summary.status
+            )))
         }
         "wait" => {
             tokio::time::sleep(Duration::from_secs(step.seconds.into())).await;
@@ -940,7 +976,10 @@ async fn run_step(
     }
 }
 
-async fn webhook(step: &Step, values: &HashMap<String, String>) -> std::result::Result<Outcome, String> {
+async fn webhook(
+    step: &Step,
+    values: &HashMap<String, String>,
+) -> std::result::Result<Outcome, String> {
     let url = crate::webhooks::validate_url(&render(step.url.trim(), values, false))
         .map_err(|e| e.message().to_owned())?;
     // Pinned to the checked address: no private targets, no DNS tricks.
@@ -959,29 +998,41 @@ async fn webhook(step: &Step, values: &HashMap<String, String>) -> std::result::
         .post(url)
         .header(
             "content-type",
-            if json_body { "application/json" } else { "text/plain; charset=utf-8" },
+            if json_body {
+                "application/json"
+            } else {
+                "text/plain; charset=utf-8"
+            },
         )
         .header("user-agent", "osbmanager-automation")
         .body(body)
         .send()
         .await
-        .map_err(|e| if e.is_timeout() { "Timed out".to_owned() } else { "Delivery failed".to_owned() })?;
+        .map_err(|e| {
+            if e.is_timeout() {
+                "Timed out".to_owned()
+            } else {
+                "Delivery failed".to_owned()
+            }
+        })?;
     let status = response.status().as_u16();
     let text = response.text().await.unwrap_or_default();
     Ok(Outcome {
         status: format!("HTTP {status}"),
         output: cut(&text, 4096),
-        exit: Some(if (200..300).contains(&status) { 0 } else { i64::from(status) }),
+        exit: Some(if (200..300).contains(&status) {
+            0
+        } else {
+            i64::from(status)
+        }),
     })
 }
 
 fn sandbox_client(state: &AppState, id: &str) -> std::result::Result<String, String> {
     let conn = state.db.lock().map_err(|e| e.message().to_owned())?;
-    conn.query_row(
-        "SELECT client_id FROM sandboxes WHERE id = ?1",
-        [id],
-        |r| r.get::<_, Option<String>>(0),
-    )
+    conn.query_row("SELECT client_id FROM sandboxes WHERE id = ?1", [id], |r| {
+        r.get::<_, Option<String>>(0)
+    })
     .optional()
     .map_err(|_| "Database error".to_owned())?
     .flatten()
@@ -1007,7 +1058,10 @@ async fn shell(
             (client, dir)
         }
         "client" => (step.client_id.clone(), None),
-        "sandbox" => (sandbox_client(state, &step.sandbox_id)?, Some("/workspace".to_owned())),
+        "sandbox" => (
+            sandbox_client(state, &step.sandbox_id)?,
+            Some("/workspace".to_owned()),
+        ),
         _ => return Err("Pick where to run the command".into()),
     };
     if !state.bridge.is_online(&client) {
@@ -1032,20 +1086,35 @@ async fn shell(
     if let Some(dir) = &directory {
         body["cwd"] = json!(dir);
     }
-    let created = rpc(state, &client, "api.request", request("POST", "/api/shell".into(), Some(body))).await?;
+    let created = rpc(
+        state,
+        &client,
+        "api.request",
+        request("POST", "/api/shell".into(), Some(body)),
+    )
+    .await?;
     let status = created["status"].as_u64().unwrap_or(0);
     let Some(id) = created["data"]["data"]["id"].as_str().map(str::to_owned) else {
         let why = created["data"]["error"]["message"]
             .as_str()
             .or(created["text"].as_str())
             .unwrap_or("no shell id");
-        return Err(format!("Could not start the command (HTTP {status}): {}", cut(why, 300)));
+        return Err(format!(
+            "Could not start the command (HTTP {status}): {}",
+            cut(why, 300)
+        ));
     };
     let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout + 15);
     let mut info = Value::Null;
     while tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(700)).await;
-        let got = rpc(state, &client, "api.request", request("GET", format!("/api/shell/{id}"), None)).await?;
+        let got = rpc(
+            state,
+            &client,
+            "api.request",
+            request("GET", format!("/api/shell/{id}"), None),
+        )
+        .await?;
         info = got["data"]["data"].clone();
         if info["status"].as_str().is_some_and(|s| s != "running") {
             break;
@@ -1091,7 +1160,11 @@ mod tests {
         values.insert("session.title".to_owned(), "it's $(rm -rf /)".to_owned());
         values.insert("last.exit".to_owned(), "0".to_owned());
         assert_eq!(
-            render("Done: {{ session.title }} ({{last.exit}}) {{nope}}", &values, false),
+            render(
+                "Done: {{ session.title }} ({{last.exit}}) {{nope}}",
+                &values,
+                false
+            ),
             "Done: it's $(rm -rf /) (0) "
         );
         assert_eq!(
@@ -1161,10 +1234,25 @@ mod tests {
                 "parent": if parent { json!("p") } else { Value::Null },
             })),
         };
-        assert!(matches(&automation, &event("c1", "Deploy API", "/srv/api", false)));
-        assert!(!matches(&automation, &event("c2", "Deploy API", "/srv/api", false)));
-        assert!(!matches(&automation, &event("c1", "Fix bug", "/srv/api", false)));
-        assert!(!matches(&automation, &event("c1", "Deploy API", "/home", false)));
-        assert!(!matches(&automation, &event("c1", "Deploy API", "/srv/api", true)), "subagent");
+        assert!(matches(
+            &automation,
+            &event("c1", "Deploy API", "/srv/api", false)
+        ));
+        assert!(!matches(
+            &automation,
+            &event("c2", "Deploy API", "/srv/api", false)
+        ));
+        assert!(!matches(
+            &automation,
+            &event("c1", "Fix bug", "/srv/api", false)
+        ));
+        assert!(!matches(
+            &automation,
+            &event("c1", "Deploy API", "/home", false)
+        ));
+        assert!(
+            !matches(&automation, &event("c1", "Deploy API", "/srv/api", true)),
+            "subagent"
+        );
     }
 }

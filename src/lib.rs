@@ -1,6 +1,6 @@
 pub mod apps;
-pub mod automations;
 pub mod auth;
+pub mod automations;
 pub mod bridge;
 mod code;
 pub mod compression;

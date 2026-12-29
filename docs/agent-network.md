@@ -1,40 +1,47 @@
 # Agent network
 
-Lets an agent on one computer start a subagent on another computer. Admins decide
-which computer may reach which, and what the remote subagent may do there.
+Lets an agent on one computer run a session on another computer, for example the
+server a project is deployed on. The main agent or any subagent can call it, and
+the remote session can use the target's main agent or one of its subagents.
+Computers never connect to each other: the manager relays every call and checks
+the admin's rules each time.
 
-## Grants (admin only)
+## Rules (admin only)
 
-A grant is one direction: **from** computer → **to** computer.
+A rule says which computers may start sessions on which others, one way only.
 
 | Field | Meaning |
 | - | - |
-| `from_client`, `to_client` | Computer ids (`to` must differ from `from`) |
-| `agent` | Agent the remote session uses (empty: the target's default) |
-| `edit` | Allow file edits on the target (else `edit`/`write`/`patch` are denied) |
+| `from` | Computer ids that may call, or `["*"]`: any computer, including ones added later |
+| `to` | Computer ids that answer, or `["*"]` |
+| `agents` | Agents the caller may pick on the target; `["*"]` any agent; empty: the target's default |
+| `edit` | Allow file edits on the target (else `edit`/`write`/`patch`… are denied) |
 | `shell` | Allow shell commands on the target (else `bash`/`shell` are denied) |
-| `directory` | Folder the remote session works in (empty: the target's default location) |
-| `enabled` | Off keeps the grant but refuses calls |
+| `directory` | Folder the remote session works in (empty: the target's default) |
+| `enabled` | Off keeps the rule but refuses calls |
+| `note` | Shown to the calling agent (what the device is for, how to deploy…) |
 
-No grant, no access. A grant never implies the reverse direction.
+No rule, no access. A computer never calls itself, even under `*`. When several
+rules cover a pair, the most specific wins: both sides named, then one side named,
+then `*` → `*`; among equals, the earlier rule. So "my laptop → any computer"
+reaches computers enrolled later without editing anything, and a named rule can
+still narrow one target.
 
-## Tools (OSB plugin 0.2.126+)
+Links saved by 0.2.126 (`from_client`/`to_client`) are read as one-computer rules.
 
-The plugin registers these tools in every OpenCode connected to the manager:
+## Tools (OSB plugin 0.2.126+ on the calling computer)
 
-- `osb_devices`: the computers this one may reach, with their agent, edit/shell rights and online state.
-- `osb_remote_task {device, prompt, background?}`: starts a session on that computer with the grant's
-  agent, folder and permissions, sends the prompt, then
-  - waits for the reply (up to 30 minutes) and returns its final text, or
-  - with `background: true`, returns a task id at once.
-- `osb_remote_status {task}`: a background task's state, and its final text once done.
+- `osb_devices`: computers this one may reach, with agents, rights, folder, note and online state.
+- `osb_remote_task {device, prompt, agent?, background?, task?}`: starts a session there with the
+  rule's folder and permissions and sends the prompt; waits for the final reply (up to 30 min), or with
+  `background: true` returns a task id at once. `task` sends a follow-up into an earlier task's session.
+- `osb_remote_status {task}`: a task's state, and its final text once done.
 
-Permission requests and questions on the target appear as usual (web UI, Discord), under that computer.
+The target needs no new plugin: the manager drives OpenCode's HTTP API there (`api.request`).
+Permission requests and questions on the target show as usual (web UI, Discord).
 
-## Manager side
+## API
 
-The plugin sends `network.*` requests on its own control socket; the manager checks the grant on every
-call (computer identity comes from the socket, never from the request), then runs the target's RPCs
-(`sessions.create`, `sessions.update` permissions, `sessions.prompt`, `sessions.wait`, `sessions.messages`).
-
-API: `GET|PUT /api/network/grants` (admin), `GET /api/network/tasks` (admin, recent tasks).
+- `GET|PUT /api/network/grants` (admin): the whole rule list.
+- `GET /api/network/agents/{client}` (admin): agents on a computer, for the editor.
+- `GET /api/network/tasks` (admin): recent tasks.

@@ -41,12 +41,20 @@ const WAIT: Duration = Duration::from_secs(30 * 60);
 /// How often a waiting call checks the target.
 const POLL: Duration = Duration::from_secs(3);
 
+/// Matches every computer, including ones enrolled later.
+pub const ANY: &str = "*";
+
+/// One rule: computers in `from` may run sessions on computers in `to`.
+/// Either list may hold `*` (any computer, now or later). A computer never
+/// links to itself. When several rules cover a pair, the most specific wins
+/// (both named, then one named, then `*` → `*`), then the earlier one.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Grant {
-    pub from_client: String,
-    pub to_client: String,
-    /// Agents the caller may pick; empty: the target's default agent only.
+    pub from: Vec<String>,
+    pub to: Vec<String>,
+    /// Agents the caller may pick (`*`: any agent on the target); empty: the
+    /// target's default agent only.
     pub agents: Vec<String>,
     pub edit: bool,
     pub shell: bool,
@@ -55,12 +63,65 @@ pub struct Grant {
     pub enabled: bool,
     /// Shown to the calling agent, e.g. "Production server for the shop".
     pub note: String,
+    /// Links saved before rules had lists (one pair each).
+    #[serde(skip_serializing)]
+    pub from_client: String,
+    #[serde(skip_serializing)]
+    pub to_client: String,
+}
+
+impl Grant {
+    fn upgrade(mut self) -> Self {
+        if self.from.is_empty() && !self.from_client.is_empty() {
+            self.from = vec![std::mem::take(&mut self.from_client)];
+        }
+        if self.to.is_empty() && !self.to_client.is_empty() {
+            self.to = vec![std::mem::take(&mut self.to_client)];
+        }
+        self
+    }
+
+    fn side(list: &[String], client: &str) -> Option<u8> {
+        if list.iter().any(|c| c == client) {
+            Some(2)
+        } else if list.iter().any(|c| c == ANY) {
+            Some(1)
+        } else {
+            None
+        }
+    }
+
+    /// How closely this rule names `from` → `to` (higher is more specific).
+    fn covers(&self, from: &str, to: &str) -> Option<u8> {
+        if !self.enabled || from == to {
+            return None;
+        }
+        Some(Self::side(&self.from, from)? + Self::side(&self.to, to)?)
+    }
+
+    fn any_agent(&self) -> bool {
+        self.agents.iter().any(|a| a == ANY)
+    }
+}
+
+/// The rule that applies to `from` → `to`, if any.
+pub fn rule_for<'a>(grants: &'a [Grant], from: &str, to: &str) -> Option<&'a Grant> {
+    let mut best: Option<(u8, &Grant)> = None;
+    for grant in grants {
+        if let Some(score) = grant.covers(from, to) {
+            if best.is_none_or(|(b, _)| score > b) {
+                best = Some((score, grant));
+            }
+        }
+    }
+    best.map(|(_, g)| g)
 }
 
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/network/grants", get(get_grants).put(put_grants))
         .route("/api/network/tasks", get(get_tasks))
+        .route("/api/network/agents/{client}", get(get_agents))
 }
 
 fn now_ms() -> i64 {
@@ -82,8 +143,11 @@ fn load(state: &AppState) -> Result<Vec<Grant>> {
         })
         .optional()?;
     Ok(body
-        .and_then(|b| serde_json::from_str(&b).ok())
-        .unwrap_or_default())
+        .and_then(|b| serde_json::from_str::<Vec<Grant>>(&b).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(Grant::upgrade)
+        .collect())
 }
 
 fn validate(grants: &mut [Grant]) -> Result<()> {
@@ -91,29 +155,42 @@ fn validate(grants: &mut [Grant]) -> Result<()> {
     if grants.len() > MAX_GRANTS {
         return bad(format!("At most {MAX_GRANTS} links"));
     }
+    let clean = |list: &mut Vec<String>| {
+        let mut seen = std::collections::HashSet::new();
+        list.retain_mut(|c| {
+            *c = c.trim().to_owned();
+            !c.is_empty() && seen.insert(c.clone())
+        });
+        // `*` already covers every named computer.
+        if list.iter().any(|c| c == ANY) {
+            list.retain(|c| c == ANY);
+        }
+    };
     let mut seen = std::collections::HashSet::new();
     for grant in grants.iter_mut() {
-        grant.from_client = grant.from_client.trim().to_owned();
-        grant.to_client = grant.to_client.trim().to_owned();
+        *grant = std::mem::take(grant).upgrade();
+        clean(&mut grant.from);
+        clean(&mut grant.to);
+        clean(&mut grant.agents);
         grant.directory = grant.directory.trim().to_owned();
         grant.note = grant.note.trim().to_owned();
-        grant.agents = grant
-            .agents
-            .iter()
-            .map(|a| a.trim().to_owned())
-            .filter(|a| !a.is_empty())
-            .collect();
-        if grant.from_client.is_empty() || grant.to_client.is_empty() {
-            return bad("Pick both computers".into());
+        if grant.from.is_empty() || grant.to.is_empty() {
+            return bad("Pick the computers on both sides".into());
         }
-        if grant.from_client == grant.to_client {
-            return bad("A computer can't link to itself".into());
-        }
-        if !line_ok(&grant.from_client, 64) || !line_ok(&grant.to_client, 64) {
+        if grant.from.len() > 100
+            || grant.to.len() > 100
+            || grant.from.iter().chain(&grant.to).any(|c| !line_ok(c, 64))
+        {
             return bad("Invalid computer".into());
         }
-        if !seen.insert((grant.from_client.clone(), grant.to_client.clone())) {
-            return bad("Each direction can be linked once".into());
+        if grant.from.len() == 1 && grant.from == grant.to && grant.from[0] != ANY {
+            return bad("A computer can't link to itself".into());
+        }
+        let mut key = (grant.from.clone(), grant.to.clone());
+        key.0.sort();
+        key.1.sort();
+        if !seen.insert(key) {
+            return bad("Two rules have the same computers; merge them".into());
         }
         if grant.agents.len() > 20 || grant.agents.iter().any(|a| !line_ok(a, 64)) {
             return bad("Up to 20 agent names".into());
@@ -153,6 +230,40 @@ async fn put_grants(
         )?;
     }
     Ok(Json(json!({ "grants": grants })))
+}
+
+/// Agents on one computer (main agents and subagents), for the rule editor.
+async fn get_agents(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(client): axum::extract::Path<String>,
+) -> Result<Json<Value>> {
+    state.authorize_admin(&headers)?;
+    // OpenCode's own list: ids (what a session takes) and modes, any plugin version.
+    let list = api(&state, &client, "GET", "/api/agent", None, "")
+        .await
+        .map_err(|e| ApiError::new(axum::http::StatusCode::BAD_GATEWAY, e))?;
+    let agents: Vec<Value> = list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| a["hidden"] != json!(true))
+        .filter_map(|a| {
+            let id = a["id"].as_str().or(a["name"].as_str())?;
+            let kind = if a["mode"] == "subagent" {
+                "subagent"
+            } else {
+                "primary"
+            };
+            Some(json!({
+                "name": id,
+                "label": a["name"].as_str().unwrap_or(id),
+                "description": a["description"],
+                "kind": kind,
+            }))
+        })
+        .collect();
+    Ok(Json(json!({ "agents": agents })))
 }
 
 async fn get_tasks(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
@@ -206,12 +317,11 @@ pub fn session_rules(grant: &Grant) -> Vec<Value> {
     rules
 }
 
-/// The grant for `from` → `to`, enabled.
+/// The rule for `from` → `to`.
 fn grant_for(state: &AppState, from: &str, to: &str) -> std::result::Result<Grant, String> {
-    load(state)
-        .map_err(|e| e.message().to_owned())?
-        .into_iter()
-        .find(|g| g.from_client == from && g.to_client == to && g.enabled)
+    let grants = load(state).map_err(|e| e.message().to_owned())?;
+    rule_for(&grants, from, to)
+        .cloned()
         .ok_or_else(|| "This computer has no access to that device".to_owned())
 }
 
@@ -245,11 +355,10 @@ pub fn handle_frame(state: &AppState, from: &str, generation: &str, frame: &Valu
 fn devices(state: &AppState, from: &str) -> std::result::Result<Value, String> {
     let grants = load(state).map_err(|e| e.message().to_owned())?;
     let clients = state.list_clients().map_err(|e| e.message().to_owned())?;
-    let list: Vec<Value> = grants
+    let list: Vec<Value> = clients
         .iter()
-        .filter(|g| g.from_client == from && g.enabled)
-        .filter_map(|g| {
-            let client = clients.iter().find(|c| c.id == g.to_client)?;
+        .filter_map(|client| {
+            let g = rule_for(&grants, from, &client.id)?;
             Some(json!({
                 "device": client.name, "id": client.id, "online": client.online,
                 "agents": g.agents, "edit": g.edit, "shell": g.shell,
@@ -268,21 +377,13 @@ fn target(
 ) -> std::result::Result<(String, Grant), String> {
     let grants = load(state).map_err(|e| e.message().to_owned())?;
     let clients = state.list_clients().map_err(|e| e.message().to_owned())?;
-    let mine: Vec<&Grant> = grants
+    let matches: Vec<(&str, &Grant)> = clients
         .iter()
-        .filter(|g| g.from_client == from && g.enabled)
-        .collect();
-    let matches: Vec<&&Grant> = mine
-        .iter()
-        .filter(|g| {
-            g.to_client == device
-                || clients
-                    .iter()
-                    .any(|c| c.id == g.to_client && c.name.eq_ignore_ascii_case(device))
-        })
+        .filter(|c| c.id == device || c.name.eq_ignore_ascii_case(device))
+        .filter_map(|c| Some((c.id.as_str(), rule_for(&grants, from, &c.id)?)))
         .collect();
     match matches.as_slice() {
-        [grant] => Ok((grant.to_client.clone(), (**grant).clone())),
+        [(id, grant)] => Ok(((*id).to_owned(), (*grant).clone())),
         [] => Err(format!(
             "No access to “{}”. Call osb_devices for the devices you can use.",
             cut(device, 80)
@@ -432,7 +533,7 @@ async fn task(state: &AppState, from: &str, params: &Value) -> std::result::Resu
             .unwrap_or_default()
             .trim()
             .to_owned();
-        if !agent.is_empty() && !grant.agents.iter().any(|a| a == &agent) {
+        if !agent.is_empty() && !grant.any_agent() && !grant.agents.iter().any(|a| a == &agent) {
             return Err(if grant.agents.is_empty() {
                 "This link only allows the device's default agent".into()
             } else {
@@ -440,7 +541,12 @@ async fn task(state: &AppState, from: &str, params: &Value) -> std::result::Resu
             });
         }
         let agent = if agent.is_empty() {
-            grant.agents.first().cloned().unwrap_or_default()
+            grant
+                .agents
+                .iter()
+                .find(|a| *a != ANY)
+                .cloned()
+                .unwrap_or_default()
         } else {
             agent
         };
@@ -654,8 +760,8 @@ mod tests {
 
     fn grant(from: &str, to: &str) -> Grant {
         Grant {
-            from_client: from.into(),
-            to_client: to.into(),
+            from: vec![from.into()],
+            to: vec![to.into()],
             enabled: true,
             ..Grant::default()
         }
@@ -678,6 +784,43 @@ mod tests {
         let mut list = [agents];
         validate(&mut list).unwrap();
         assert_eq!(list[0].agents, ["explore"]);
+    }
+
+    #[test]
+    fn the_most_specific_rule_wins_and_any_covers_new_computers() {
+        let mut everyone = grant(ANY, ANY);
+        everyone.note = "any".into();
+        let mut main = grant("main", ANY);
+        main.shell = true;
+        let mut pair = grant("main", "prod");
+        pair.note = "pair".into();
+        let mut many = grant("x", "y");
+        many.from = vec!["a".into(), "b".into()];
+        let rules = vec![everyone, main, pair, many];
+        assert_eq!(rule_for(&rules, "main", "prod").unwrap().note, "pair");
+        assert!(
+            rule_for(&rules, "main", "brand-new").unwrap().shell,
+            "main reaches new computers"
+        );
+        assert_eq!(rule_for(&rules, "other", "brand-new").unwrap().note, "any");
+        assert!(
+            rule_for(&rules, "b", "y").is_some(),
+            "several callers in one rule"
+        );
+        assert!(rule_for(&rules, "main", "main").is_none(), "never itself");
+        assert!(rule_for(&[grant("a", "b")], "b", "a").is_none(), "one way");
+        let old: Grant = serde_json::from_value(
+            json!({ "from_client": "a", "to_client": "b", "enabled": true }),
+        )
+        .unwrap();
+        assert!(
+            rule_for(&[old.upgrade()], "a", "b").is_some(),
+            "old links still work"
+        );
+        let mut list = [grant("a", "b")];
+        list[0].to = vec!["b".into(), "*".into(), " b ".into()];
+        validate(&mut list).unwrap();
+        assert_eq!(list[0].to, ["*"]);
     }
 
     #[test]

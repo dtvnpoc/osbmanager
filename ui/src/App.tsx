@@ -599,6 +599,13 @@ export default function App() {
     wanted: DetailParts
   }>({ running: false, queued: {}, full: false, timer: undefined, wanted: {} })
 
+  /** Requests answered here: hidden from lists that were already on their way. */
+  const answeredRef = useRef(new Set<string>())
+  const markAnswered = useCallback((id: string) => {
+    answeredRef.current.add(id)
+    window.setTimeout(() => answeredRef.current.delete(id), 15_000)
+  }, [])
+
   const loadDetail = useCallback(
     async (parts: DetailParts, full = false) => {
       const state = detail.current
@@ -631,8 +638,10 @@ export default function App() {
             setMessagesLoaded(sessionID)
             setDrafts((current) => rebaseDrafts(current, canonical, full))
           }
-          if (nextPermissions) setPermissions(nextPermissions)
-          if (nextForms) setForms(nextForms)
+          // A list fetched before an answer landed must not bring the card back.
+          const answered = answeredRef.current
+          if (nextPermissions) setPermissions(nextPermissions.filter((p) => !answered.has(p.id)))
+          if (nextForms) setForms(nextForms.filter((f) => !answered.has(f.id)))
           if (nextInfo) setSessionInfo(nextInfo)
         }
       } catch (caught) {
@@ -770,10 +779,15 @@ export default function App() {
     }
     return key
   })()
+  // Reload on every change, including to "": when the last request (often a
+  // subagent's) is answered elsewhere the key empties, and the card must close.
+  const lastPendingKey = useRef(pendingKey)
   useEffect(() => {
-    if (!pendingKey || !liveCapableRef.current) return
+    const before = lastPendingKey.current
+    lastPendingKey.current = pendingKey
+    if (before === pendingKey || !selectedSession || !liveCapableRef.current) return
     void loadDetail({ permissions: true, forms: true })
-  }, [pendingKey, loadDetail])
+  }, [pendingKey, loadDetail, selectedSession])
 
   // Busy -> idle in the status feed also ends the reply (covers missed execution events).
   const liveState = clientStatus?.get(selectedSession)?.state
@@ -1726,6 +1740,7 @@ export default function App() {
         onFormReply={async (formID: string, answer: FormAnswer) => {
           const ok = await sessionCall('forms.reply', { formID, answer })
           if (ok) {
+            markAnswered(formID)
             setForms((current) => current.filter((form) => form.id !== formID))
             void refreshSession()
           }
@@ -1734,6 +1749,7 @@ export default function App() {
         onFormCancel={async (formID: string) => {
           const ok = await sessionCall('forms.cancel', { formID })
           if (ok) {
+            markAnswered(formID)
             setForms((current) => current.filter((form) => form.id !== formID))
           }
           return ok
@@ -1765,6 +1781,7 @@ export default function App() {
               requestID,
               decision,
             })
+            markAnswered(requestID)
             setPermissions((current) => current.filter((permission) => permission.id !== requestID))
           }, 'Permission answered')
         }

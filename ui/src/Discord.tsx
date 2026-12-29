@@ -1,18 +1,49 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   LuCheck,
   LuChevronDown,
   LuCopy,
   LuExternalLink,
-  LuPencil,
   LuPlus,
   LuRefreshCw,
   LuSend,
+  LuX,
 } from 'react-icons/lu'
 import { SiDiscord } from 'react-icons/si'
 import type { Client, SyncApi } from './types'
-import { Block, Btn, Check, ConfirmButton, Empty, ICON_SMALL, Notice, Spinner, Tag } from './ui'
+import {
+  Block,
+  Btn,
+  Check,
+  ConfirmButton,
+  Empty,
+  ICON_SMALL,
+  Notice,
+  Picker,
+  Spinner,
+  Tag,
+  type PickItem,
+} from './ui'
 import { Select, type SelectOption } from './Select'
+
+/** Server errors may carry a Discord portal link: make it clickable. */
+function linkify(text: string) {
+  return text.split(/(https:\/\/discord\.com\/\S+)/).map((part, i) =>
+    i % 2 ? (
+      <a
+        key={i}
+        href={part}
+        target="_blank"
+        rel="noreferrer noopener"
+        style={{ textDecoration: 'underline' }}
+      >
+        Open General Information
+      </a>
+    ) : (
+      part.replace(/ Open $/, ' ')
+    ),
+  )
+}
 import './discord.css'
 
 type Rule = {
@@ -42,7 +73,8 @@ type DiscordConfig = {
 
 type Guild = { id: string; name: string }
 type Channel = { id: string; name: string; type: number | string; parent: string | null }
-type Role = { id: string; name: string }
+/** `color` is an RGB integer; 0 means the role has no colour. */
+type Role = { id: string; name: string; color?: number }
 
 /** A rule being edited. `key` only exists in the browser so new rules (id "") keep their state. */
 type DraftRule = Rule & { key: string }
@@ -50,7 +82,7 @@ type DraftRule = Rule & { key: string }
 type Draft = {
   enabled: boolean
   guild_id: string
-  allowed_users: string
+  allowed_users: string[]
   allowed_roles: string[]
   rules: DraftRule[]
 }
@@ -96,7 +128,7 @@ function toDraft(config: DiscordConfig): Draft {
   return {
     enabled: config.enabled,
     guild_id: config.guild_id,
-    allowed_users: config.allowed_users.join(', '),
+    allowed_users: config.allowed_users,
     allowed_roles: config.allowed_roles,
     rules: config.rules.map((rule) => ({ ...rule, key: rule.id || localKey() })),
   }
@@ -117,7 +149,7 @@ function toBody(draft: Draft) {
   return {
     enabled: draft.enabled,
     guild_id: draft.guild_id.trim(),
-    allowed_users: parseIds(draft.allowed_users),
+    allowed_users: draft.allowed_users,
     allowed_roles: draft.allowed_roles,
     rules: draft.rules.map(({ key: _key, ...rule }) => ({
       ...rule,
@@ -138,41 +170,6 @@ function statusTone(status: string | null): 'ok' | 'bad' | 'neutral' {
 const toggled = (list: string[], id: string, on: boolean) =>
   on ? Array.from(new Set([...list, id])) : list.filter((v) => v !== id)
 
-type StepState = 'done' | 'active' | 'locked'
-
-/** One numbered setup step: done steps get a check, locked ones are dimmed until the previous is done. */
-function Step({
-  n,
-  title,
-  hint,
-  state,
-  right,
-  children,
-}: {
-  n: number
-  title: string
-  hint?: ReactNode
-  state: StepState
-  right?: ReactNode
-  children?: ReactNode
-}) {
-  return (
-    <section className={'osb-dc-step is-' + state} aria-label={`Step ${n}: ${title}`}>
-      <div className="osb-dc-step-head">
-        <span className="osb-dc-step-num" aria-hidden>
-          {state === 'done' ? <LuCheck size={13} /> : n}
-        </span>
-        <span className="osb-dc-step-title">
-          <strong>{title}</strong>
-          {hint ? <small>{hint}</small> : null}
-        </span>
-        {right ? <span className="osb-dc-step-right">{right}</span> : null}
-      </div>
-      {children ? <div className="osb-dc-step-body">{children}</div> : null}
-    </section>
-  )
-}
-
 type Bot = { application_id: string; public_key: string; bot_token: string }
 const toBot = (c: DiscordConfig): Bot => ({
   application_id: c.application_id,
@@ -180,14 +177,215 @@ const toBot = (c: DiscordConfig): Bot => ({
   bot_token: '',
 })
 
+type Page = 'bot' | 'server' | 'notifications'
+const PAGES: { id: Page; label: string }[] = [
+  { id: 'bot', label: 'Bot' },
+  { id: 'server', label: 'Server' },
+  { id: 'notifications', label: 'Notifications' },
+]
+
+/** What the Server page saves. */
+const serverBody = (d: Draft) => ({
+  guild_id: d.guild_id.trim(),
+  allowed_users: d.allowed_users,
+  allowed_roles: d.allowed_roles,
+  enabled: d.enabled,
+})
+/** What the Notifications page saves. */
+const rulesBody = (d: Draft) => ({ rules: toBody(d).rules })
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+
+/** Discord role colour as CSS; 0 (no colour) gets the neutral dot. */
+const roleColor = (color?: number) =>
+  color ? `#${color.toString(16).padStart(6, '0')}` : 'var(--faint)'
+
+function RoleDot({ color }: { color?: number }) {
+  return <span className="osb-dc-dot" style={{ background: roleColor(color) }} aria-hidden />
+}
+
+/** `@Admins`; the server's @everyone role already carries its @. */
+const roleLabel = (r: Role, guildId: string) =>
+  r.id === guildId ? '@everyone' : `@${r.name.replace(/^@/, '')}`
+
+/** Multi-select of server roles: chips plus a searchable picker. ID entry only when loading fails. */
+function RolePicker({
+  roles,
+  guildId,
+  value,
+  onChange,
+}: {
+  roles: Remote<Role>
+  guildId: string
+  value: string[]
+  onChange: (ids: string[]) => void
+}) {
+  const [open, setOpen] = useState(false)
+  if (roles.state === 'error')
+    return (
+      <>
+        <small className="osb-field-error">
+          Could not load roles: {roles.error}. Enter role IDs instead.
+        </small>
+        <IdChips label="Role ID" value={value} onChange={onChange} />
+      </>
+    )
+  if (roles.state !== 'ok')
+    return (
+      <small>
+        <Spinner /> Loading roles…
+      </small>
+    )
+  const byId = new Map(roles.items.map((r) => [r.id, r]))
+  // @everyone (id = server id) first: picking it lets anyone in the server answer.
+  const sorted = [
+    ...roles.items.filter((r) => r.id === guildId),
+    ...roles.items.filter((r) => r.id !== guildId),
+  ]
+  const items: PickItem[] = sorted.map((r) => ({
+    id: r.id,
+    label: r.id === guildId ? '@everyone anyone in the server' : r.name,
+    title: (
+      <span className="osb-dc-role-opt">
+        <RoleDot color={r.color} />
+        {roleLabel(r, guildId)}
+        {r.id === guildId ? <small>(anyone in the server)</small> : null}
+      </span>
+    ),
+    right: value.includes(r.id) ? <LuCheck {...ICON_SMALL} /> : undefined,
+    active: value.includes(r.id),
+    onSelect: () => onChange(toggled(value, r.id, !value.includes(r.id))),
+  }))
+  return (
+    <div className="osb-dc-multi">
+      <div className="osb-dc-chips">
+        {value.map((id) => {
+          const role = byId.get(id)
+          return (
+            <span key={id} className={'osb-dc-chip' + (role ? '' : ' is-missing')}>
+              <RoleDot color={role?.color} />
+              <span className="osb-dc-chip-text">
+                {role ? roleLabel(role, guildId) : `Role ${id} (not in this server)`}
+              </span>
+              <button
+                type="button"
+                className="osb-dc-chip-x"
+                aria-label={`Remove ${role ? role.name : id}`}
+                onClick={() => onChange(value.filter((v) => v !== id))}
+              >
+                <LuX size={12} />
+              </button>
+            </span>
+          )
+        })}
+        {roles.items.length ? (
+          <button
+            type="button"
+            className="osb-dc-chip-add"
+            aria-haspopup="dialog"
+            onClick={() => setOpen(true)}
+          >
+            <LuPlus size={12} /> {value.length ? 'Add role' : 'Choose roles…'}
+          </button>
+        ) : (
+          <small>This server has no roles to pick.</small>
+        )}
+      </div>
+      {open ? (
+        <Picker
+          title="Roles that can answer"
+          placement="dropdown"
+          className="osb-dc-role-pop"
+          placeholder="Search roles…"
+          empty="No matching roles"
+          items={items}
+          onClose={() => setOpen(false)}
+        />
+      ) : null}
+    </div>
+  )
+}
+
+/** Chip input for Discord IDs (users, or roles when they can't be listed). Enter, comma or space adds. */
+function IdChips({
+  label,
+  value,
+  onChange,
+}: {
+  label: string
+  value: string[]
+  onChange: (ids: string[]) => void
+}) {
+  const [text, setText] = useState('')
+  const [bad, setBad] = useState(false)
+  const commit = (raw: string) => {
+    const ids = parseIds(raw)
+    if (!ids.length) return true
+    const ok = ids.filter((id) => /^\d{15,25}$/.test(id))
+    if (ok.length) onChange(Array.from(new Set([...value, ...ok])))
+    setBad(ok.length !== ids.length)
+    return ok.length === ids.length
+  }
+  return (
+    <div className={'osb-dc-chipbox' + (bad ? ' is-bad' : '')}>
+      {value.map((id) => (
+        <span key={id} className="osb-dc-chip">
+          <span className="osb-dc-chip-text osb-mono">{id}</span>
+          <button
+            type="button"
+            className="osb-dc-chip-x"
+            aria-label={`Remove ${id}`}
+            onClick={() => onChange(value.filter((v) => v !== id))}
+          >
+            <LuX size={12} />
+          </button>
+        </span>
+      ))}
+      <input
+        className="osb-dc-chipbox-input osb-mono"
+        inputMode="numeric"
+        autoComplete="off"
+        spellCheck={false}
+        aria-label={label}
+        aria-invalid={bad}
+        placeholder={value.length ? 'Add another…' : 'Paste an ID and press Enter'}
+        value={text}
+        onChange={(e) => {
+          const v = e.target.value
+          setBad(false)
+          if (/[\s,]$/.test(v)) {
+            if (commit(v)) setText('')
+          } else setText(v)
+        }}
+        onPaste={(e) => {
+          const pasted = e.clipboardData.getData('text')
+          if (/[\s,]/.test(pasted.trim()) || /^\d{15,25}$/.test(pasted.trim())) {
+            e.preventDefault()
+            if (commit(text + pasted)) setText('')
+          }
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            if (commit(text)) setText('')
+          } else if (e.key === 'Backspace' && !text && value.length) {
+            onChange(value.slice(0, -1))
+          }
+        }}
+        onBlur={() => {
+          if (commit(text)) setText('')
+        }}
+      />
+      {bad ? <small className="osb-field-error">IDs are 15 to 25 digits.</small> : null}
+    </div>
+  )
+}
+
 export function DiscordSettings({ api, clients }: { api: SyncApi; clients: Client[] }) {
   const [config, setConfig] = useState<DiscordConfig | null>(null)
   const [draft, setDraft] = useState<Draft | null>(null)
   const [bot, setBot] = useState<Bot>({ application_id: '', public_key: '', bot_token: '' })
-  const [botOpen, setBotOpen] = useState(false)
-  const [connecting, setConnecting] = useState(false)
-  const [botError, setBotError] = useState('')
-  const [saving, setSaving] = useState(false)
+  const [page, setPage] = useState<Page>('server')
+  const [busy, setBusy] = useState<'' | Page>('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [guilds, setGuilds] = useState<Remote<Guild>>({ state: 'idle' })
@@ -204,7 +402,7 @@ export function DiscordSettings({ api, clients }: { api: SyncApi; clients: Clien
     try {
       const items = await api<Guild[]>('/api/discord/guilds')
       setGuilds({ state: 'ok', items })
-      // Only one server: pick it, so the next step is one Save away.
+      // Only one server: pick it, so the Server page is one Save away.
       if (items.length === 1)
         setDraft((d) =>
           d && !d.guild_id.trim() ? { ...d, guild_id: items[0].id, enabled: true } : d,
@@ -218,7 +416,7 @@ export function DiscordSettings({ api, clients }: { api: SyncApi; clients: Clien
     setConfig(next)
     setDraft(toDraft(next))
     setBot(toBot(next))
-    setBotOpen(!next.has_token)
+    setPage(next.guild_id ? 'notifications' : 'server')
   }, [])
 
   useEffect(() => {
@@ -236,35 +434,40 @@ export function DiscordSettings({ api, clients }: { api: SyncApi; clients: Clien
   }, [api, apply, loadGuilds])
 
   const hasToken = !!config?.has_token
-  const guildId = draft?.guild_id.trim() ?? ''
+  const savedGuild = config?.guild_id ?? ''
+  const pickedGuild = draft?.guild_id.trim() ?? ''
+
+  // Roles follow the server picked on the Server page (saved or not).
   useEffect(() => {
-    if (!hasToken || !/^\d{5,25}$/.test(guildId)) {
-      setChannels({ state: 'idle' })
+    if (!hasToken || !/^\d{5,25}$/.test(pickedGuild)) {
       setRoles({ state: 'idle' })
       return
     }
     let live = true
-    const base = `/api/discord/guilds/${encodeURIComponent(guildId)}`
-    setChannels({ state: 'loading' })
     setRoles({ state: 'loading' })
-    api<Channel[]>(`${base}/channels`)
-      .then((items) => live && setChannels({ state: 'ok', items }))
-      .catch((caught) => live && setChannels({ state: 'error', error: errorText(caught) }))
-    api<Role[]>(`${base}/roles`)
+    api<Role[]>(`/api/discord/guilds/${encodeURIComponent(pickedGuild)}/roles`)
       .then((items) => live && setRoles({ state: 'ok', items }))
       .catch((caught) => live && setRoles({ state: 'error', error: errorText(caught) }))
     return () => {
       live = false
     }
-  }, [api, hasToken, guildId, tokenRev])
+  }, [api, hasToken, pickedGuild, tokenRev])
 
-  const dirty = useMemo(
-    () =>
-      !!config &&
-      !!draft &&
-      JSON.stringify(toBody(draft)) !== JSON.stringify(toBody(toDraft(config))),
-    [config, draft],
-  )
+  // Channels come from the saved server: rules post there.
+  useEffect(() => {
+    if (!hasToken || !savedGuild) {
+      setChannels({ state: 'idle' })
+      return
+    }
+    let live = true
+    setChannels({ state: 'loading' })
+    api<Channel[]>(`/api/discord/guilds/${encodeURIComponent(savedGuild)}/channels`)
+      .then((items) => live && setChannels({ state: 'ok', items }))
+      .catch((caught) => live && setChannels({ state: 'error', error: errorText(caught) }))
+    return () => {
+      live = false
+    }
+  }, [api, hasToken, savedGuild, tokenRev])
 
   const channelOptions = useMemo<SelectOption[]>(() => {
     if (channels.state !== 'ok') return []
@@ -279,7 +482,7 @@ export function DiscordSettings({ api, clients }: { api: SyncApi; clients: Clien
     return (
       <Block title="Discord">
         {error ? (
-          <Notice tone="error">{error}</Notice>
+          <Notice tone="error">{linkify(error)}</Notice>
         ) : (
           <span role="status">
             <Spinner /> Loading…
@@ -287,6 +490,16 @@ export function DiscordSettings({ api, clients }: { api: SyncApi; clients: Clien
         )}
       </Block>
     )
+  }
+
+  const saved = toDraft(config)
+  const dirty: Record<Page, boolean> = {
+    bot:
+      bot.application_id.trim() !== config.application_id ||
+      bot.public_key.trim() !== config.public_key ||
+      !!bot.bot_token.trim(),
+    server: !same(serverBody(draft), serverBody(saved)),
+    notifications: !same(rulesBody(draft), rulesBody(saved)),
   }
 
   const set = (patch: Partial<Draft>) => setDraft({ ...draft, ...patch })
@@ -299,65 +512,81 @@ export function DiscordSettings({ api, clients }: { api: SyncApi; clients: Clien
       : rule.events.length === 0
         ? 'Pick at least one event.'
         : ''
-  const invalid = draft.rules.some((r) => ruleProblem(r))
-
+  const rulesInvalid = draft.rules.some((r) => ruleProblem(r))
   const botReady =
     !!bot.application_id.trim() && !!bot.public_key.trim() && (hasToken || !!bot.bot_token.trim())
-  const botChanged =
-    bot.application_id.trim() !== config.application_id ||
-    bot.public_key.trim() !== config.public_key ||
-    !!bot.bot_token.trim()
 
-  const connect = async () => {
-    if (connecting || !botReady) return
-    setConnecting(true)
-    setBotError('')
+  const clear = () => {
     setError('')
     setNotice('')
+  }
+
+  /** Save one page's fields; other pages keep their unsaved edits. */
+  const put = async (which: Page, body: Record<string, unknown>, done: string) => {
+    setBusy(which)
+    clear()
     try {
-      const next = await api<DiscordConfig>('/api/discord', 'PUT', {
+      const next = await api<DiscordConfig>('/api/discord', 'PUT', body)
+      const fresh = toDraft(next)
+      setConfig(next)
+      setNotice(done)
+      return { next, fresh }
+    } catch (caught) {
+      setError(errorText(caught))
+      return null
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const saveBot = async () => {
+    if (!botReady) return
+    const first = !hasToken
+    const result = await put(
+      'bot',
+      {
         application_id: bot.application_id.trim(),
         public_key: bot.public_key.trim(),
         ...(bot.bot_token.trim() ? { bot_token: bot.bot_token.trim() } : {}),
-      })
-      // Keep unsaved server/rule edits; this request did not touch them.
-      setConfig(next)
-      setBot(toBot(next))
-      setBotOpen(!next.has_token)
-      if (next.has_token) {
-        setTokenRev((n) => n + 1)
-        void loadGuilds()
-      }
-      setNotice('Bot connected. Now pick a server.')
-    } catch (caught) {
-      setBotError(errorText(caught))
-    } finally {
-      setConnecting(false)
+      },
+      first ? 'Bot connected. Now pick a server.' : 'Bot settings saved',
+    )
+    if (!result) return
+    setBot(toBot(result.next))
+    if (result.next.has_token) {
+      setTokenRev((n) => n + 1)
+      void loadGuilds()
+      if (first) setPage(result.next.guild_id ? 'notifications' : 'server')
     }
   }
 
-  const save = async () => {
-    if (saving || invalid) return
-    setSaving(true)
-    setError('')
-    setNotice('')
-    try {
-      const next = await api<DiscordConfig>('/api/discord', 'PUT', toBody(draft))
-      setConfig(next)
-      setDraft(toDraft(next))
-      setOpen(new Set())
-      setNotice('Discord settings saved')
-    } catch (caught) {
-      setError(errorText(caught))
-    } finally {
-      setSaving(false)
-    }
+  const saveServer = async () => {
+    const result = await put('server', serverBody(draft), 'Server settings saved')
+    if (!result) return
+    const { fresh } = result
+    setDraft((d) =>
+      d
+        ? {
+            ...d,
+            guild_id: fresh.guild_id,
+            allowed_users: fresh.allowed_users,
+            allowed_roles: fresh.allowed_roles,
+            enabled: fresh.enabled,
+          }
+        : d,
+    )
+  }
+
+  const saveRules = async () => {
+    if (rulesInvalid) return
+    const result = await put('notifications', rulesBody(draft), 'Notifications saved')
+    if (!result) return
+    setDraft((d) => (d ? { ...d, rules: result.fresh.rules } : d))
+    setOpen(new Set())
   }
 
   const remove = async () => {
-    setError('')
-    setNotice('')
-    setBotError('')
+    clear()
     try {
       await api('/api/discord', 'DELETE')
       apply(await api<DiscordConfig>('/api/discord'))
@@ -370,8 +599,7 @@ export function DiscordSettings({ api, clients }: { api: SyncApi; clients: Clien
 
   const test = async (rule: DraftRule) => {
     setTesting(rule.key)
-    setError('')
-    setNotice('')
+    clear()
     try {
       const result = await api<{ ok: boolean; error?: string }>('/api/discord/test', 'POST', {
         channel_id: rule.channel_id.trim(),
@@ -431,24 +659,19 @@ export function DiscordSettings({ api, clients }: { api: SyncApi; clients: Clien
 
   const guildOptions: SelectOption[] =
     guilds.state === 'ok' ? guilds.items.map((g) => ({ value: g.id, label: g.name })) : []
-  if (guildId && guilds.state === 'ok' && !guilds.items.some((g) => g.id === guildId))
+  if (pickedGuild && guilds.state === 'ok' && !guilds.items.some((g) => g.id === pickedGuild))
     guildOptions.unshift({
-      value: guildId,
+      value: pickedGuild,
       label: 'Server not found',
-      description: `${guildId} · the bot is not in it`,
+      description: `${pickedGuild} · the bot is not in it`,
     })
-  const guildName =
-    guilds.state === 'ok' ? guilds.items.find((g) => g.id === guildId)?.name : undefined
+  const savedGuildName =
+    guilds.state === 'ok' ? guilds.items.find((g) => g.id === savedGuild)?.name : undefined
 
-  const nobodyCanAnswer = !draft.allowed_roles.length && !parseIds(draft.allowed_users).length
+  const nobodyCanAnswer = !draft.allowed_roles.length && !draft.allowed_users.length
   const answersOn = draft.rules.some(
     (r) => r.enabled && r.events.some((e) => e === 'permission.asked' || e === 'form.created'),
   )
-
-  const step1: StepState = hasToken ? 'done' : 'active'
-  const step2: StepState = !hasToken ? 'locked' : config.guild_id && guildId ? 'done' : 'active'
-  const step3: StepState = !hasToken || !guildId ? 'locked' : 'active'
-  const configured = hasToken || !!config.application_id || !!config.public_key
 
   const inviteLink = (label: string, primary = false) =>
     config.invite_url ? (
@@ -465,165 +688,222 @@ export function DiscordSettings({ api, clients }: { api: SyncApi; clients: Clien
       </a>
     ) : null
 
-  const endpoint = (
-    <div className="osb-dc-field">
-      <span>Interactions Endpoint URL</span>
-      <div className="osb-dc-copy">
-        <input
-          className="osb-input osb-mono"
-          readOnly
-          aria-label="Interactions Endpoint URL"
-          value={config.interactions_url}
-          onFocus={(e) => e.currentTarget.select()}
-        />
-        <Btn
-          size="xs"
-          variant="outline"
-          icon={copied ? <LuCheck {...ICON_SMALL} /> : <LuCopy {...ICON_SMALL} />}
-          disabled={!config.interactions_url}
-          onClick={() => void copyUrl()}
-        >
-          {copied ? 'Copied' : 'Copy'}
+  /** A page's footer: what's unsaved, Discard and Save. */
+  const footer = (
+    which: Page,
+    onSave: () => void,
+    opts: { label?: string; blocked?: string; onDiscard?: () => void } = {},
+  ) => (
+    <div className={'osb-dc-savebar' + (dirty[which] ? ' is-dirty' : '')}>
+      <span className="osb-dc-savebar-text">
+        {opts.blocked || (dirty[which] ? 'You have unsaved changes.' : 'All changes saved.')}
+      </span>
+      {dirty[which] && opts.onDiscard ? (
+        <Btn variant="ghost" disabled={busy === which} onClick={opts.onDiscard}>
+          Discard
         </Btn>
-      </div>
-      <small>
-        {hasToken
-          ? 'Paste into Discord Developer Portal → General Information → Interactions Endpoint URL, so buttons work.'
-          : 'After connecting, paste this into Developer Portal → General Information → Interactions Endpoint URL.'}
-      </small>
+      ) : null}
+      <Btn
+        variant="primary"
+        loading={busy === which}
+        disabled={!dirty[which] || !!opts.blocked || !!busy}
+        onClick={onSave}
+      >
+        {opts.label ?? 'Save'}
+      </Btn>
     </div>
   )
 
-  return (
-    <div className="osb-dc">
-      <div className={'osb-dc-hero' + (config.enabled ? ' is-on' : '')}>
-        <span className="osb-dc-mark" aria-hidden>
-          <SiDiscord size={18} />
-        </span>
-        <span className="osb-dc-hero-text">
-          <strong>Discord</strong>
-          <small>
-            Post notifications to channels and answer permissions and questions with buttons. No
-            gateway connection needed.
-          </small>
-        </span>
+  const botFields = (
+    <>
+      <div className="osb-dc-grid">
+        <label className="osb-dc-field">
+          <span>Application ID</span>
+          <input
+            className="osb-input osb-mono"
+            inputMode="numeric"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="General Information → Application ID"
+            value={bot.application_id}
+            onChange={(e) => setBot({ ...bot, application_id: e.target.value })}
+          />
+        </label>
+        <label className="osb-dc-field">
+          <span>Public key</span>
+          <input
+            className="osb-input osb-mono"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="General Information → Public Key (64 hex characters)"
+            value={bot.public_key}
+            onChange={(e) => setBot({ ...bot, public_key: e.target.value })}
+          />
+        </label>
+      </div>
+      <label className="osb-dc-field">
+        <span>Bot token</span>
+        <input
+          className="osb-input osb-mono"
+          type="password"
+          autoComplete="new-password"
+          spellCheck={false}
+          placeholder={hasToken ? 'Saved — leave empty to keep' : 'Bot → Reset Token, then paste'}
+          value={bot.bot_token}
+          onChange={(e) => setBot({ ...bot, bot_token: e.target.value })}
+        />
+      </label>
+      <div className="osb-dc-field">
+        <span>Interactions Endpoint URL</span>
+        <div className="osb-dc-copy">
+          <input
+            className="osb-input osb-mono"
+            readOnly
+            aria-label="Interactions Endpoint URL"
+            value={config.interactions_url}
+            onFocus={(e) => e.currentTarget.select()}
+          />
+          <Btn
+            size="xs"
+            variant="outline"
+            icon={copied ? <LuCheck {...ICON_SMALL} /> : <LuCopy {...ICON_SMALL} />}
+            disabled={!config.interactions_url}
+            onClick={() => void copyUrl()}
+          >
+            {copied ? 'Copied' : 'Copy'}
+          </Btn>
+        </div>
+        <small>
+          Paste into Developer Portal → General Information → Interactions Endpoint URL, so buttons
+          in Discord work.
+        </small>
+      </div>
+      {error ? <Notice tone="error">{linkify(error)}</Notice> : null}
+    </>
+  )
+
+  const hero = (
+    <div className={'osb-dc-hero' + (config.enabled ? ' is-on' : '')}>
+      <span className="osb-dc-mark" aria-hidden>
+        <SiDiscord size={18} />
+      </span>
+      <span className="osb-dc-hero-text">
+        <strong>Discord</strong>
+        <small>
+          {hasToken
+            ? savedGuildName
+              ? `Posting to ${savedGuildName}`
+              : 'Bot connected'
+            : 'Post notifications to channels and answer permissions and questions with buttons. No gateway connection needed.'}
+        </small>
+      </span>
+      {hasToken ? (
         <span className="osb-dc-hero-tags">
           <Tag tone={config.enabled ? 'ok' : 'neutral'}>{config.enabled ? 'On' : 'Off'}</Tag>
           {config.last_status ? (
             <Tag tone={statusTone(config.last_status)}>Last: {config.last_status}</Tag>
-          ) : hasToken ? (
-            <Tag>Not sent yet</Tag>
           ) : null}
         </span>
-      </div>
+      ) : null}
+    </div>
+  )
 
-      {error ? <Notice tone="error">{error}</Notice> : null}
-      {notice ? <Notice tone="success">{notice}</Notice> : null}
-
-      <Step
-        n={1}
-        title="Connect the bot"
-        state={botOpen ? 'active' : step1}
-        hint={
-          botOpen
-            ? 'From your app in the Discord Developer Portal. The token is stored encrypted and never shown again.'
-            : `Bot connected · App ${config.application_id.slice(0, 6)}…`
-        }
-        right={
-          hasToken && !botOpen ? (
-            <Btn
-              size="xs"
-              variant="outline"
-              icon={<LuPencil {...ICON_SMALL} />}
-              onClick={() => setBotOpen(true)}
-            >
-              Change
-            </Btn>
-          ) : null
-        }
-      >
-        {botOpen ? (
-          <>
-            <div className="osb-dc-grid">
-              <label className="osb-dc-field">
-                <span>Application ID</span>
-                <input
-                  className="osb-input osb-mono"
-                  inputMode="numeric"
-                  autoComplete="off"
-                  spellCheck={false}
-                  placeholder="General Information → Application ID"
-                  value={bot.application_id}
-                  onChange={(e) => setBot({ ...bot, application_id: e.target.value })}
-                />
-              </label>
-              <label className="osb-dc-field">
-                <span>Public key</span>
-                <input
-                  className="osb-input osb-mono"
-                  autoComplete="off"
-                  spellCheck={false}
-                  placeholder="General Information → Public Key (64 hex characters)"
-                  value={bot.public_key}
-                  onChange={(e) => setBot({ ...bot, public_key: e.target.value })}
-                />
-              </label>
-            </div>
-            <label className="osb-dc-field">
-              <span>Bot token</span>
-              <input
-                className="osb-input osb-mono"
-                type="password"
-                autoComplete="new-password"
-                spellCheck={false}
-                placeholder={
-                  hasToken ? 'Saved — leave empty to keep' : 'Bot → Reset Token, then paste'
-                }
-                value={bot.bot_token}
-                onChange={(e) => setBot({ ...bot, bot_token: e.target.value })}
-              />
-            </label>
-            {botError ? <Notice tone="error">{botError}</Notice> : null}
+  /* ---------- not connected: only the connect page ---------- */
+  if (!hasToken) {
+    return (
+      <div className="osb-dc">
+        {hero}
+        {notice ? <Notice tone="success">{notice}</Notice> : null}
+        <Block
+          title="Connect the bot"
+          hint="Create an app at discord.com/developers, add a bot, then copy these from its pages. The token is stored encrypted and never shown again."
+        >
+          <div className="osb-dc-card">
+            {botFields}
             <div className="osb-dc-actions">
-              {hasToken ? (
-                <Btn
-                  variant="ghost"
-                  disabled={connecting}
-                  onClick={() => {
-                    setBot(toBot(config))
-                    setBotError('')
-                    setBotOpen(false)
-                  }}
-                >
-                  Cancel
-                </Btn>
-              ) : null}
               <Btn
                 variant="primary"
-                loading={connecting}
-                disabled={!botReady || (hasToken && !botChanged)}
-                onClick={() => void connect()}
+                loading={busy === 'bot'}
+                disabled={!botReady}
+                onClick={() => void saveBot()}
               >
                 Save and connect
               </Btn>
             </div>
-          </>
+          </div>
+        </Block>
+        {config.application_id || config.public_key ? (
+          <div>
+            <ConfirmButton
+              label="Clear these settings"
+              confirmLabel="Clear"
+              onConfirm={() => void remove()}
+            />
+          </div>
         ) : null}
-        {hasToken ? endpoint : null}
-      </Step>
+      </div>
+    )
+  }
 
-      <Step
-        n={2}
-        title="Server and channels"
-        state={step2}
-        hint={
-          step2 === 'locked'
-            ? 'Available after the bot is connected.'
-            : 'Pick the server the bot posts in, and who may answer from it.'
-        }
-      >
-        {hasToken ? (
-          <>
+  /* ---------- connected: Bot / Server / Notifications ---------- */
+  return (
+    <div className="osb-dc">
+      {hero}
+
+      <div className="osb-dc-seg" role="tablist" aria-label="Discord settings">
+        {PAGES.map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            role="tab"
+            aria-selected={page === p.id}
+            className={'osb-dc-seg-item' + (page === p.id ? ' is-active' : '')}
+            onClick={() => {
+              setPage(p.id)
+              clear()
+            }}
+          >
+            {p.label}
+            {dirty[p.id] ? <span className="osb-dc-seg-dot" aria-label="unsaved changes" /> : null}
+          </button>
+        ))}
+      </div>
+
+      {notice ? <Notice tone="success">{notice}</Notice> : null}
+
+      {page === 'bot' ? (
+        <>
+          <Block
+            title="Bot"
+            hint="Change these only if you reset the token or moved to another app."
+          >
+            <div className="osb-dc-card">
+              {botFields}
+              <div className="osb-dc-actions osb-dc-actions-start">
+                {inviteLink('Add bot to a server')}
+              </div>
+            </div>
+            {footer('bot', () => void saveBot(), {
+              blocked: botReady ? '' : 'Fill in the Application ID and Public key.',
+              onDiscard: () => setBot(toBot(config)),
+            })}
+          </Block>
+          <Block title="Remove Discord" hint="Deletes the bot token, server and all notifications.">
+            <div>
+              <ConfirmButton
+                label="Remove Discord"
+                confirmLabel="Remove everything"
+                onConfirm={() => void remove()}
+              />
+            </div>
+          </Block>
+        </>
+      ) : null}
+
+      {page === 'server' ? (
+        <Block title="Server" hint="The server the bot posts in, and who may answer from Discord.">
+          {error ? <Notice tone="error">{linkify(error)}</Notice> : null}
+          <div className="osb-dc-card">
             <div className="osb-dc-field">
               <span>Server</span>
               {guilds.state === 'loading' || guilds.state === 'idle' ? (
@@ -682,7 +962,7 @@ export function DiscordSettings({ api, clients }: { api: SyncApi; clients: Clien
                       className="osb-dc-select"
                       width="100%"
                       placeholder="Choose a server…"
-                      value={guildId}
+                      value={pickedGuild}
                       options={guildOptions}
                       // The first server picked also turns sending on; later changes keep the switch.
                       onChange={(v) =>
@@ -706,67 +986,45 @@ export function DiscordSettings({ api, clients }: { api: SyncApi; clients: Clien
               )}
             </div>
 
-            {guildId ? (
+            {pickedGuild ? (
               <>
+                <Check
+                  className="osb-dc-check osb-dc-master"
+                  checked={draft.enabled}
+                  onChange={(c) => set({ enabled: c })}
+                >
+                  <span className="osb-dc-event">
+                    Send notifications to Discord
+                    <small>Turn off to pause every notification.</small>
+                  </span>
+                </Check>
+
                 <fieldset className="osb-dc-set">
                   <legend>Who can answer from Discord</legend>
-                  {roles.state === 'ok' ? (
-                    roles.items.length ? (
-                      <div className="osb-dc-checks">
-                        {roles.items.map((role) => (
-                          <Check
-                            key={role.id}
-                            className="osb-dc-check"
-                            checked={draft.allowed_roles.includes(role.id)}
-                            onChange={(c) =>
-                              set({ allowed_roles: toggled(draft.allowed_roles, role.id, c) })
-                            }
-                          >
-                            @{role.name}
-                          </Check>
-                        ))}
-                      </div>
-                    ) : (
-                      <small>This server has no roles to pick.</small>
-                    )
-                  ) : roles.state === 'loading' ? (
-                    <small>
-                      <Spinner /> Loading roles…
-                    </small>
-                  ) : roles.state === 'error' ? (
-                    <small className="osb-field-error">Could not load roles: {roles.error}</small>
-                  ) : null}
-                  {/* Roles saved earlier that this server no longer lists stay visible so they can be removed. */}
-                  {roles.state === 'ok'
-                    ? draft.allowed_roles
-                        .filter((id) => !roles.items.some((r) => r.id === id))
-                        .map((id) => (
-                          <Check
-                            key={id}
-                            className="osb-dc-check"
-                            checked
-                            onChange={() =>
-                              set({ allowed_roles: toggled(draft.allowed_roles, id, false) })
-                            }
-                          >
-                            Role <code>{id}</code>
-                          </Check>
-                        ))
-                    : null}
-                  <label className="osb-dc-field">
-                    <span>User IDs</span>
-                    <input
-                      className="osb-input osb-mono"
-                      autoComplete="off"
-                      spellCheck={false}
-                      placeholder="123456789012345678, 234567890123456789"
+                  <div className="osb-dc-field">
+                    <span>Roles</span>
+                    <RolePicker
+                      roles={roles}
+                      guildId={pickedGuild}
+                      value={draft.allowed_roles}
+                      onChange={(allowed_roles) => set({ allowed_roles })}
+                    />
+                    {draft.allowed_roles.includes(pickedGuild) ? (
+                      <small className="osb-dc-muted">Anyone in the server can answer.</small>
+                    ) : null}
+                  </div>
+                  <div className="osb-dc-field">
+                    <span>Users</span>
+                    <IdChips
+                      label="User ID"
                       value={draft.allowed_users}
-                      onChange={(e) => set({ allowed_users: e.target.value })}
+                      onChange={(allowed_users) => set({ allowed_users })}
                     />
                     <small>
-                      Separate with commas or spaces. Copy IDs with Developer Mode on in Discord.
+                      In Discord: Settings → Advanced → Developer Mode on, then right-click a user →
+                      Copy User ID.
                     </small>
-                  </label>
+                  </div>
                 </fieldset>
                 {nobodyCanAnswer ? (
                   <Notice tone="warning">
@@ -775,32 +1033,45 @@ export function DiscordSettings({ api, clients }: { api: SyncApi; clients: Clien
                 ) : null}
               </>
             ) : null}
-          </>
-        ) : null}
-      </Step>
+          </div>
+          {footer('server', () => void saveServer(), {
+            blocked: pickedGuild ? '' : 'Pick a server.',
+            onDiscard: () => setDraft({ ...draft, ...serverBody(saved) }),
+          })}
+          {savedGuild && !dirty.server ? (
+            <div className="osb-dc-actions">
+              <Btn variant="outline" onClick={() => setPage('notifications')}>
+                Set up notifications →
+              </Btn>
+            </div>
+          ) : null}
+        </Block>
+      ) : null}
 
-      <Step
-        n={3}
-        title="Rules"
-        state={step3}
-        hint={
-          step3 === 'locked'
-            ? 'Available after you pick a server.'
-            : `Each rule sends chosen events to one channel${guildName ? ` in ${guildName}` : ''}. Permission and question messages get buttons to answer.`
-        }
-      >
-        {step3 !== 'locked' ? (
-          <>
-            <Check
-              className="osb-dc-check osb-dc-master"
-              checked={draft.enabled}
-              onChange={(c) => set({ enabled: c })}
-            >
-              <span className="osb-dc-event">
-                Send notifications to Discord
-                <small>Turn off to pause every rule.</small>
-              </span>
-            </Check>
+      {page === 'notifications' ? (
+        !savedGuild ? (
+          <Block title="Notifications">
+            <div className="osb-dc-gate">
+              <strong>Pick a server first</strong>
+              <small>Notifications post to channels in the server you choose.</small>
+              <div>
+                <Btn variant="primary" onClick={() => setPage('server')}>
+                  Go to Server
+                </Btn>
+              </div>
+            </div>
+          </Block>
+        ) : (
+          <Block
+            title="Notifications"
+            hint={`Each rule sends chosen events to one channel${savedGuildName ? ` in ${savedGuildName}` : ''}. Permission and question messages get buttons to answer.`}
+          >
+            {error ? <Notice tone="error">{linkify(error)}</Notice> : null}
+            {!config.enabled ? (
+              <Notice tone="warning">
+                Sending is off. Turn on “Send notifications to Discord” on the Server page.
+              </Notice>
+            ) : null}
             {draft.rules.length === 0 ? (
               <Empty>No rules yet. Add one to start sending.</Empty>
             ) : (
@@ -1028,57 +1299,18 @@ export function DiscordSettings({ api, clients }: { api: SyncApi; clients: Clien
             {answersOn && nobodyCanAnswer && draft.rules.length ? (
               <small className="osb-dc-muted">
                 Permission and question messages will show, but their buttons won’t work for anyone
-                yet.
+                yet. Allow a role or user on the Server page.
               </small>
             ) : null}
-          </>
-        ) : null}
-      </Step>
-
-      {hasToken ? (
-        <div className={'osb-dc-savebar' + (dirty ? ' is-dirty' : '')}>
-          <span className="osb-dc-savebar-text">
-            {invalid
-              ? 'Finish the rules marked “Needs setup”.'
-              : dirty
-                ? 'You have unsaved changes.'
-                : !config.guild_id
-                  ? 'Pick a server, then save.'
-                  : 'All changes saved.'}
-          </span>
-          {dirty ? (
-            <Btn
-              variant="ghost"
-              disabled={saving}
-              onClick={() => {
-                setDraft(toDraft(config))
+            {footer('notifications', () => void saveRules(), {
+              blocked: rulesInvalid ? 'Finish the rules marked “Needs setup”.' : '',
+              onDiscard: () => {
+                setDraft({ ...draft, rules: saved.rules })
                 setOpen(new Set())
-              }}
-            >
-              Discard
-            </Btn>
-          ) : null}
-          <Btn
-            variant="primary"
-            loading={saving}
-            disabled={!dirty || invalid}
-            onClick={() => void save()}
-          >
-            Save
-          </Btn>
-        </div>
-      ) : null}
-
-      {configured ? (
-        <Block title="Remove Discord" hint="Deletes the bot token, server and all rules.">
-          <div>
-            <ConfirmButton
-              label="Remove Discord"
-              confirmLabel="Remove everything"
-              onConfirm={() => void remove()}
-            />
-          </div>
-        </Block>
+              },
+            })}
+          </Block>
+        )
       ) : null}
     </div>
   )

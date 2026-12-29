@@ -165,9 +165,60 @@
   align-self: end;
 }
 
-/* Setup steps: a numbered rail, done / active / locked. */
-.osb-dc-step {
+/* Sub-pages once the bot is connected: Bot / Server / Notifications. */
+.osb-dc-seg {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--bg);
+}
+.osb-dc-seg-item {
   position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition:
+    background 0.12s ease,
+    color 0.12s ease;
+}
+.osb-dc-seg-item:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.osb-dc-seg-item.is-active {
+  background: var(--pill);
+  color: var(--text);
+  box-shadow: inset 0 -2px 0 var(--dc);
+}
+.osb-dc-seg-item:focus-visible {
+  outline: 2px solid var(--muted);
+  outline-offset: -2px;
+}
+.osb-dc-seg-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+.osb-dc-card {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 14px;
@@ -176,82 +227,151 @@
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--card);
-  transition:
-    border-color 0.2s ease,
-    opacity 0.2s ease;
 }
-.osb-dc-step.is-active {
-  border-color: rgba(88, 101, 242, 0.45);
-  box-shadow: 0 0 0 3px rgba(88, 101, 242, 0.06);
+.osb-dc-gate {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  padding: 18px 16px;
+  border: 1px dashed #353535;
+  border-radius: 10px;
 }
-.osb-dc-step.is-locked {
-  background: transparent;
-  border-style: dashed;
-  opacity: 0.6;
-}
-.osb-dc-step + .osb-dc-step::before {
-  content: '';
-  position: absolute;
-  top: -21px;
-  left: 26px;
-  width: 1px;
-  height: 20px;
-  background: #333;
-}
-.osb-dc-step-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: 8px 12px;
+
+/* Roles and user IDs as chips */
+.osb-dc-multi {
+  position: relative;
   min-width: 0;
 }
-.osb-dc-step-num {
+.osb-dc-chips,
+.osb-dc-chipbox {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.osb-dc-chipbox {
+  min-height: 34px;
+  padding: 4px 6px;
+  border: 1px solid #303030;
+  border-radius: 6px;
+  background: var(--field);
+  cursor: text;
+}
+.osb-dc-chipbox:focus-within {
+  border-color: #5a5a5a;
+}
+.osb-dc-chipbox.is-bad {
+  border-color: #7a3b3b;
+}
+.osb-dc-chipbox > small {
+  flex-basis: 100%;
+}
+.osb-dc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: 24px;
+  padding: 0 2px 0 8px;
+  border: 1px solid #333;
+  border-radius: 999px;
+  background: var(--pill);
+  font-size: 12px;
+}
+.osb-dc-chip.is-missing {
+  border-style: dashed;
+  color: var(--muted);
+}
+.osb-dc-chip-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.osb-dc-chip-x {
   display: grid;
   flex: none;
   place-items: center;
-  width: 24px;
-  height: 24px;
-  border: 1px solid #3a3a3a;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
   border-radius: 50%;
+  background: transparent;
+  color: var(--faint);
+  cursor: pointer;
+}
+.osb-dc-chip-x:hover {
+  background: #333;
+  color: var(--text);
+}
+.osb-dc-chip-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px dashed #404040;
+  border-radius: 999px;
+  background: transparent;
   color: var(--muted);
-  font: 600 12px/1 var(--mono);
+  font-size: 12px;
+  cursor: pointer;
 }
-.osb-dc-step.is-active .osb-dc-step-num {
+.osb-dc-chip-add:hover {
   border-color: var(--dc);
-  background: var(--dc);
-  color: #fff;
+  color: var(--text);
 }
-.osb-dc-step.is-done .osb-dc-step-num {
-  border-color: #264a31;
-  background: #121f17;
-  color: var(--ok);
+.sync .osb-dc .osb-dc-chipbox-input,
+.osb-dc .osb-dc-chipbox-input {
+  flex: 1 1 140px;
+  min-width: 120px;
+  width: auto;
+  height: 24px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
 }
-.osb-dc-step-title {
-  display: grid;
-  flex: 1 1 200px;
-  gap: 2px;
-  min-width: 0;
-  padding-top: 2px;
-}
-.osb-dc-step-title strong {
-  font-size: 13px;
-  font-weight: 600;
-}
-.osb-dc-step-title small {
-  color: var(--faint) !important;
-  overflow-wrap: anywhere;
-}
-.osb-dc-step-right {
+.osb-dc-dot {
   flex: none;
-  margin-left: auto;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
 }
-.osb-dc-step-body {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
+.osb-dc-role-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
-  animation: osb-dc-open 0.16s ease-out;
 }
+.osb-dc-role-opt small {
+  color: var(--faint);
+  font-size: 11.5px;
+}
+.osb-dc-role-pop .osb-opt-title {
+  overflow: visible;
+  white-space: normal;
+}
+.osb-dc-role-pop .osb-dc-role-opt {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+.osb-dc-set legend + .osb-dc-field {
+  margin-top: 4px;
+}
+@media (min-width: 769px) {
+  .osb-dc-multi .osb-dc-role-pop {
+    left: 0;
+    right: auto;
+    width: min(300px, 100%);
+  }
+}
+
 .osb-dc-actions {
   display: flex;
   flex-wrap: wrap;
@@ -422,8 +542,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .osb-dc-rule-body,
-  .osb-dc-step-body {
+  .osb-dc-rule-body {
     animation: none;
   }
   .osb-dc-chevron {
@@ -440,11 +559,12 @@
   .osb-dc-rule-body {
     padding: 12px;
   }
-  .osb-dc-step {
+  .osb-dc-card {
     padding: 12px;
   }
-  .osb-dc-step + .osb-dc-step::before {
-    left: 24px;
+  .sync .osb-dc .osb-dc-chipbox-input,
+  .osb-dc .osb-dc-chipbox-input {
+    font-size: 16px;
   }
   .osb-dc-event small {
     display: none !important;

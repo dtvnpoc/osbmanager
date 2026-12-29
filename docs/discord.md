@@ -24,6 +24,7 @@ connection is opened, so nothing has to stay online besides the manager.
 | - | - |
 | `session.done` | The session and all of its subagents are idle, with nothing waiting on a person |
 | `subagents.done` | Every subagent under a session is idle |
+| `session.idle_subagents_running` | The session's own reply ended while its subagents still run |
 | `permission.asked` | A permission request: **Allow once**, **Always allow**, **Deny** buttons |
 | `form.created` | A question: select menus (up to 4 multiple-choice questions) and **Submit**, or **Answer…** opening a Discord form for text answers (up to 5 questions). Larger forms link to the web UI |
 | `session.idle` / `session.failed` / `session.interrupted` / `session.busy` | Run state changes |
@@ -39,7 +40,7 @@ person who clicked. Unanswered requests are forgotten after 7 days.
 
 - Every interaction is checked against the app's Ed25519 public key, with timestamps older
   than 5 minutes refused; the application ID and server must match.
-- Only the allowed roles or users can answer; answers go through the same RPC allow-list
+- Only members of the chosen server can answer: everyone (pick the `@everyone` role) or the allowed roles and users; answers go through the same RPC allow-list
   as the web UI.
 - The bot token is sealed with the manager's vault key and never returned by the API.
 - `OSB_DISCORD_API` overrides the Discord API base (for tests).

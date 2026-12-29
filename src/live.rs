@@ -755,6 +755,20 @@ fn tree_transitions(
                 });
             }
         }
+        // The session's own reply ended while some of its subagents still run.
+        let own = map.get(id.as_str());
+        if own.is_some_and(quiet) {
+            let busy_below = map.iter().any(|(other, s)| {
+                s["state"] == "busy" && ancestors(map, other).iter().any(|a| a == id)
+            });
+            if busy_below {
+                out.push(Transition {
+                    client: client.to_owned(),
+                    event: "session.idle_subagents_running",
+                    session: session(id),
+                });
+            }
+        }
         let root = root_of(map, id);
         let tree_quiet = map
             .iter()
@@ -1031,7 +1045,7 @@ mod tests {
         let frame = |sessions: Value| json!({ "sessions": sessions });
         let events = |t: Vec<Transition>| {
             t.into_iter()
-                .filter(|t| t.event.ends_with(".done"))
+                .filter(|t| t.event.ends_with(".done") || t.event.ends_with("_running"))
                 .map(|t| format!("{}:{}", t.event, t.session["id"].as_str().unwrap()))
                 .collect::<Vec<_>>()
         };
@@ -1070,6 +1084,23 @@ mod tests {
             &frame(json!([{"id": "a", "parent": "root", "state": "idle"}])),
         );
         assert!(events(t).is_empty(), "once");
+        // The main reply ends first while a subagent keeps going.
+        hub.apply_status(
+            "c",
+            "g",
+            &frame(json!([
+                {"id": "root", "state": "busy"},
+                {"id": "a", "parent": "root", "state": "busy"},
+            ])),
+        );
+        let t = hub.apply_status("c", "g", &frame(json!([{"id": "root", "state": "idle"}])));
+        assert_eq!(events(t), ["session.idle_subagents_running:root"]);
+        let t = hub.apply_status(
+            "c",
+            "g",
+            &frame(json!([{"id": "a", "parent": "root", "state": "idle"}])),
+        );
+        assert_eq!(events(t), ["subagents.done:root", "session.done:root"]);
         // A new round: the tree runs again and settles again.
         hub.apply_status("c", "g", &frame(json!([{"id": "root", "state": "busy"}])));
         let t = hub.apply_status("c", "g", &frame(json!([{"id": "root", "state": "idle"}])));

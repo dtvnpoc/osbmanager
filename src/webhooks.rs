@@ -23,6 +23,7 @@ const EVENTS: &[&str] = &[
     "session.idle",
     "session.done",
     "subagents.done",
+    "session.idle_subagents_running",
     "session.failed",
     "session.interrupted",
     "permission.asked",

@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS discord_prompts (
 pub const EVENTS: &[&str] = &[
     "session.done",
     "subagents.done",
+    "session.idle_subagents_running",
     "permission.asked",
     "form.created",
     "session.idle",
@@ -287,12 +288,19 @@ fn apply(current: &Loaded, input: Input) -> Result<Loaded> {
         if !key.is_empty() && (key.len() != 64 || hex::decode(&key).is_err()) {
             // A 32-character mixed-case value is the OAuth2 Client Secret, a common mix-up.
             let hint = if key.len() == 32 && !key.bytes().all(|b| b.is_ascii_hexdigit()) {
-                " That looks like the Client Secret (OAuth2 page)."
+                " You pasted the Client Secret from the OAuth2 page; it is not used here."
             } else {
                 ""
             };
+            // The id from this request or the saved one, for a direct link to the right page.
+            let app = Some(config.application_id.as_str())
+                .filter(|id| snowflake(id))
+                .map(|id| {
+                    format!(" Open https://discord.com/developers/applications/{id}/information")
+                })
+                .unwrap_or_default();
             return Err(ApiError::bad_request(format!(
-                "The Public Key is 64 hex characters (0-9, a-f), on General Information under Application ID.{hint}"
+                "Wrong Public Key.{hint} Copy “Public Key” (64 characters, 0-9 and a-f) from General Information, under Application ID.{app}"
             )));
         }
         config.public_key = key;
@@ -502,7 +510,7 @@ async fn roles(
     roles.sort_by_key(|r| -r["position"].as_i64().unwrap_or(0));
     Ok(Json(json!(roles
         .iter()
-        .map(|r| json!({ "id": r["id"], "name": r["name"] }))
+        .map(|r| json!({ "id": r["id"], "name": r["name"], "color": r["color"].as_u64().unwrap_or(0) }))
         .collect::<Vec<_>>())))
 }
 
@@ -749,6 +757,7 @@ fn status_message(event: &str, meta: &Value, mention: &str) -> Value {
     let (title, color) = match event {
         "session.done" => ("✅ All work finished", 0x23A55A),
         "subagents.done" => ("🧩 All subagents finished", 0x23A55A),
+        "session.idle_subagents_running" => ("⏳ Reply done, subagents still running", 0xF0B232),
         "session.idle" => ("💬 Reply finished", BLURPLE),
         "session.failed" => ("❌ Run failed", 0xF23F43),
         "session.interrupted" => ("⏹️ Run stopped", 0x80848E),
@@ -1535,9 +1544,12 @@ fn ephemeral(text: &str) -> Value {
     json!({ "type": 4, "data": { "content": text, "flags": 64, "allowed_mentions": { "parse": [] } } })
 }
 
+/// Whether this server member may answer (the server itself is checked by the caller).
 fn allowed(config: &Config, user: &str, roles: &[&str]) -> bool {
     !user.is_empty()
-        && (config.allowed_users.iter().any(|u| u == user)
+        // @everyone has the server's ID and is never listed in member.roles.
+        && (config.allowed_roles.contains(&config.guild_id)
+            || config.allowed_users.iter().any(|u| u == user)
             || roles
                 .iter()
                 .any(|r| config.allowed_roles.iter().any(|a| a == r)))
@@ -1899,6 +1911,21 @@ mod tests {
     }
 
     #[test]
+    fn everyone_in_the_server_can_be_allowed() {
+        let mut config = Config {
+            guild_id: "99".into(),
+            allowed_roles: vec!["10".into()],
+            ..Config::default()
+        };
+        assert!(allowed(&config, "1", &["10"]));
+        assert!(!allowed(&config, "1", &["11"]));
+        config.allowed_roles.push("99".into()); // @everyone
+        assert!(allowed(&config, "1", &["11"]));
+        assert!(allowed(&config, "1", &[]));
+        assert!(!allowed(&config, "", &[]), "still needs a member");
+    }
+
+    #[test]
     fn untitled_choices_are_headed_by_their_description() {
         // OpenCode's Web Search provider prompt: no field title, three fixed choices.
         let item = json!({ "id": "f2", "title": "Web Search", "fields": [{
@@ -1966,9 +1993,17 @@ mod tests {
         assert!(apply(&next, input(json!({ "allowed_users": ["<@1>"] }))).is_err());
         let secret = apply(
             &base,
-            input(json!({ "public_key": "ZKBMC3qebQWdefyqaTn4qnJ3JiKrnDzA" })),
+            input(
+                json!({ "application_id": "1587347137212186656", "public_key": "ZKBMC3qebQWdefyqaTn4qnJ3JiKrnDzA" }),
+            ),
         );
         let message = secret.err().unwrap().message().to_owned();
         assert!(message.contains("Client Secret"), "{message}");
+        assert!(
+            message.contains(
+                "https://discord.com/developers/applications/1587347137212186656/information"
+            ),
+            "{message}"
+        );
     }
 }

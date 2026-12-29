@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   LuArrowDown,
   LuArrowUp,
   LuBox,
   LuBraces,
+  LuGitBranch,
+  LuGripVertical,
   LuChevronDown,
   LuClock,
   LuMessageSquare,
@@ -25,11 +27,14 @@ import { Block, Btn, Check, ConfirmButton, Empty, ICON_SMALL, Notice, Spinner, T
 import { Select, type SelectOption } from './Select'
 import { timeAgo } from './format'
 import './automations.css'
+import './automations-flow.css'
+import { inspectBlocks, isMarker, MAX_STEPS, moveRange, useFlowDrag, VARIABLE_TYPE } from './automations-flow'
+import { useVariables, type VariableField } from './automations-variables'
 
 /* ---------- API types ---------- */
 
 type StepKind =
-  'discord' | 'webhook' | 'shell' | 'prompt' | 'permission' | 'sandbox' | 'wait' | 'stop'
+  'discord' | 'webhook' | 'shell' | 'prompt' | 'permission' | 'sandbox' | 'wait' | 'stop' | 'if' | 'else' | 'end'
 type Op = 'eq' | 'ne' | 'contains' | 'not_contains'
 type Condition = { left: string; op: Op; right: string }
 
@@ -193,19 +198,23 @@ const VARIABLES: [string, string][] = [
   ['{{last.exit}}', 'Exit code of the previous command'],
   ['{{last.output}}', 'Output of the previous step'],
   ['{{last.status}}', 'Status of the previous step'],
-  ['{{steps.1.output}}', 'Output of step 1 (1-based)'],
-  ['{{steps.1.exit}}', 'Exit code of step 1'],
   ['{{time}}', 'Current time'],
 ]
 
 const triggerOf = (id: string) => TRIGGERS.find((t) => t.id === id)
-const kindOf = (kind: string) => STEP_KINDS.find((k) => k.kind === kind)
+const MARKERS = {
+  if: { label: 'If', icon: <LuGitBranch {...ICON_SMALL} /> },
+  else: { label: 'Else', icon: <LuGitBranch {...ICON_SMALL} /> },
+  end: { label: 'End if', icon: <LuBraces {...ICON_SMALL} /> },
+}
+const kindOf = (kind: string) => MARKERS[kind as keyof typeof MARKERS] ?? STEP_KINDS.find((k) => k.kind === kind)
+const defaultCondition = (): Condition => ({ left: '{{last.ok}}', op: 'eq', right: 'true' })
 const scopeOf = (event: string): Scope => triggerOf(event)?.scope ?? 'none'
 
 function newStep(kind: StepKind): Step {
   return {
     kind,
-    if: null,
+    if: kind === 'if' ? defaultCondition() : null,
     channel_id: '',
     text: kind === 'discord' ? '**{{session.title}}** finished on {{client.name}}\n{{link}}' : '',
     url: '',
@@ -258,8 +267,10 @@ function statusTone(status: string | null): 'ok' | 'bad' | 'neutral' {
 
 function stepProblem(step: Step, scope: Scope): string {
   const session = scope === 'session'
-  if (step.if && !step.if.left.trim() && !step.if.right.trim())
-    return 'Fill in the condition or turn off “Only if”.'
+  if (step.kind === 'if' && !step.if) return 'Set a condition for this If block.'
+  if (step.if && (!OPS.some(({ value }) => value === step.if?.op) ||
+      [step.if.left, step.if.right].some((value) => new TextEncoder().encode(value).length > 2000)))
+    return 'Choose a comparison and keep each value within 2,000 bytes.'
   switch (step.kind) {
     case 'discord':
       if (!step.channel_id.trim()) return 'Pick a channel.'
@@ -292,7 +303,10 @@ function stepProblem(step: Step, scope: Scope): string {
 function automationProblem(a: Automation): string {
   if (!a.name.trim()) return 'Give it a name.'
   if (!a.steps.length) return 'Add at least one step.'
-  if (a.steps.length > 20) return 'Use at most 20 steps.'
+  if (a.steps.length > MAX_STEPS) return `Use at most ${MAX_STEPS} steps, including branch markers.`
+  const structure = inspectBlocks(a.steps).error
+  if (structure) return structure
+  if (a.steps.every(isMarker)) return 'Add at least one action step.'
   if (a.trigger.event === 'schedule' && !inRange(a.trigger.every_minutes, 1, 10080))
     return 'Schedule must be every 1 to 10080 minutes.'
   const bad = a.steps.findIndex((s) => stepProblem(s, scopeOf(a.trigger.event)))
@@ -602,7 +616,6 @@ function Editor({
   onSave: () => void
 }) {
   const [adding, setAdding] = useState(false)
-  const [help, setHelp] = useState(false)
   const channels = useDiscordChannels(
     api,
     draft.steps.some((s) => s.kind === 'discord'),
@@ -611,14 +624,6 @@ function Editor({
   const t = draft.trigger
   const setTrigger = (patch: Partial<Trigger>) =>
     onChange({ ...draft, trigger: { ...t, ...patch } })
-  const setStep = (i: number, patch: Partial<Step>) =>
-    onChange({ ...draft, steps: draft.steps.map((s, j) => (j === i ? { ...s, ...patch } : s)) })
-  const move = (i: number, by: number) => {
-    const steps = [...draft.steps]
-    const [s] = steps.splice(i, 1)
-    steps.splice(i + by, 0, s)
-    onChange({ ...draft, steps })
-  }
   const problem = automationProblem(draft)
 
   const triggerOptions = useMemo<SelectOption[]>(
@@ -632,7 +637,14 @@ function Editor({
   )
 
   return (
-    <div className="osb-au-editor">
+    <div className="osb-au-editor" onDragOverCapture={(e) => {
+      if (e.dataTransfer.types.includes(VARIABLE_TYPE) && !(e.target as HTMLElement).closest('[data-au-template]')) {
+        e.preventDefault()
+        e.dataTransfer.dropEffect = 'none'
+      }
+    }} onDropCapture={(e) => {
+      if (e.dataTransfer.types.includes(VARIABLE_TYPE) && !(e.target as HTMLElement).closest('[data-au-template]')) e.preventDefault()
+    }}>
       <div className="osb-au-editor-head">
         <strong>{draft.id ? 'Edit automation' : 'New automation'}</strong>
         <Btn
@@ -757,101 +769,22 @@ function Editor({
         ) : null}
       </section>
 
-      <section className="osb-au-section">
+      <section className="osb-au-section osb-au-then">
         <h3>
           <span className="osb-au-badge">Then</span>
           <span className="osb-au-muted">Steps run in order. A failed step stops the run.</span>
         </h3>
 
-        <button
-          type="button"
-          className="osb-au-help-toggle"
-          aria-expanded={help}
-          onClick={() => setHelp(!help)}
-        >
-          <LuBraces {...ICON_SMALL} />
-          <span>Template variables</span>
-          <LuChevronDown
-            {...ICON_SMALL}
-            className={'osb-ico osb-au-chev' + (help ? ' is-open' : '')}
-          />
-        </button>
-        {help ? (
-          <div className="osb-au-help">
-            <p>Use these in messages, bodies, URLs, commands and conditions.</p>
-            <dl>
-              {VARIABLES.map(([v, d]) => (
-                <div key={v}>
-                  <dt>
-                    <code>{v}</code>
-                  </dt>
-                  <dd>{d}</dd>
-                </div>
-              ))}
-            </dl>
-          </div>
-        ) : null}
-
-        <ol className="osb-au-steps">
-          {draft.steps.map((step, i) => (
-            <StepCard
-              key={i}
-              index={i}
-              count={draft.steps.length}
-              step={step}
-              scope={scope}
-              clients={clients}
-              sandboxes={sandboxes}
-              channels={channels}
-              onChange={(patch) => setStep(i, patch)}
-              onMove={(by) => move(i, by)}
-              onRemove={() => onChange({ ...draft, steps: draft.steps.filter((_, j) => j !== i) })}
-            />
-          ))}
-        </ol>
-
-        {draft.steps.length < 20 ? (
-          adding ? (
-            <div className="osb-au-kinds" role="menu" aria-label="Add a step">
-              {STEP_KINDS.map((k) => {
-                const off = k.session && scope !== 'session'
-                return (
-                  <button
-                    key={k.kind}
-                    type="button"
-                    role="menuitem"
-                    className="osb-au-kind"
-                    disabled={off}
-                    title={off ? 'Needs a session trigger' : undefined}
-                    onClick={() => {
-                      onChange({ ...draft, steps: [...draft.steps, newStep(k.kind)] })
-                      setAdding(false)
-                    }}
-                  >
-                    <span className="osb-au-kind-icon">{k.icon}</span>
-                    <span className="osb-au-kind-text">
-                      <strong>{k.label}</strong>
-                      <small>{off ? 'Needs a session trigger' : k.hint}</small>
-                    </span>
-                  </button>
-                )
-              })}
-              <Btn size="xs" variant="ghost" onClick={() => setAdding(false)}>
-                Cancel
-              </Btn>
-            </div>
-          ) : (
-            <div>
-              <Btn
-                variant="outline"
-                icon={<LuPlus {...ICON_SMALL} />}
-                onClick={() => setAdding(true)}
-              >
-                Add step
-              </Btn>
-            </div>
-          )
-        ) : null}
+        <FlowEditor
+          steps={draft.steps}
+          scope={scope}
+          clients={clients}
+          sandboxes={sandboxes}
+          channels={channels}
+          adding={adding}
+          setAdding={setAdding}
+          onChange={(steps) => onChange({ ...draft, steps })}
+        />
       </section>
 
       <div className="osb-au-savebar">
@@ -865,6 +798,234 @@ function Editor({
           {draft.id ? 'Save' : 'Add automation'}
         </Btn>
       </div>
+    </div>
+  )
+}
+
+function FlowEditor({ steps, scope, clients, sandboxes, channels, adding, setAdding, onChange }: {
+  steps: Step[]
+  scope: Scope
+  clients: Client[]
+  sandboxes: Sandbox[]
+  channels: Channels
+  adding: boolean
+  setAdding: (open: boolean) => void
+  onChange: (steps: Step[]) => void
+}) {
+  const inspection = useMemo(() => inspectBlocks(steps), [steps])
+  const [help, setHelp] = useState(false)
+  const [orderStatus, setOrderStatus] = useState('')
+  const keys = useRef(new WeakMap<Step, number>())
+  const nextKey = useRef(0)
+  const latest = useRef({ steps, onChange })
+  latest.current = { steps, onChange }
+  const keyOf = (step: Step) => {
+    const existing = keys.current.get(step)
+    if (existing !== undefined) return existing
+    const key = nextKey.current++
+    keys.current.set(step, key)
+    return key
+  }
+  const setStep = (i: number, patch: Partial<Step> | ((step: Step) => Partial<Step>)) => {
+    const current = latest.current
+    current.onChange(current.steps.map((step, j) => {
+      if (i !== j) return step
+      const next = { ...step, ...(typeof patch === 'function' ? patch(step) : patch) }
+      keys.current.set(next, keyOf(step))
+      return next
+    }))
+  }
+  const isAvailable = (value: string, index: number) => {
+    const numbered = /^\{\{steps\.(\d+)\.(output|exit|ok|status)\}\}$/.exec(value)
+    if (numbered) {
+      const previous = Number(numbered[1]) - 1
+      return previous >= 0 && previous < index && !!steps[previous] && !isMarker(steps[previous])
+    }
+    if (!VARIABLES.some(([variable]) => variable === value)) return false
+    if (value.startsWith('{{session.') || value === '{{link}}') return scope === 'session'
+    if (value.startsWith('{{client.')) return scope === 'session' || scope === 'client'
+    if (value.startsWith('{{last.')) return steps.slice(0, index).some((step) => !isMarker(step))
+    return true
+  }
+  const variables = useVariables(isAvailable)
+  const rangeEnd = (i: number) => inspection.blocks.get(i)?.end ?? i
+  const reordered = (i: number, to: number) => {
+    const next = moveRange(steps, i, rangeEnd(i), to)
+    return next && !inspectBlocks(next).error ? next : null
+  }
+  const replace = (next: Step[]) => {
+    variables.clear()
+    onChange(next)
+  }
+  const move = (i: number, to: number) => {
+    const next = reordered(i, to)
+    if (!next) return
+    setOrderStatus(`${kindOf(steps[i].kind)?.label ?? 'Step'} moved to position ${next.indexOf(steps[i]) + 1}.`)
+    replace(next)
+  }
+  const drag = useFlowDrag(move, (i, to) => !!reordered(i, to))
+  const adjacent = (i: number, direction: -1 | 1) => {
+    for (let to = direction === -1 ? i - 1 : rangeEnd(i) + 2; to >= 0 && to <= steps.length; to += direction) {
+      if (reordered(i, to)) return to
+    }
+    return null
+  }
+  const controls = (i: number, block: boolean) => {
+    const name = block ? 'If block' : 'step'
+    const up = adjacent(i, -1)
+    const down = adjacent(i, 1)
+    const removable = block ? inspection.blocks.has(i) : !isMarker(steps[i])
+    return (
+      <span className="osb-au-step-tools">
+        <span {...drag.handle(i)} className="osb-au-grip" title={`Drag ${name}`} aria-hidden="true"><LuGripVertical {...ICON_SMALL} /></span>
+        <Btn size="xs" variant="ghost" icon={<LuArrowUp {...ICON_SMALL} />} aria-label={`Move ${name} up`} title={`Move ${name} up`} disabled={up === null} onClick={() => up !== null && move(i, up)} />
+        <Btn size="xs" variant="ghost" icon={<LuArrowDown {...ICON_SMALL} />} aria-label={`Move ${name} down`} title={`Move ${name} down`} disabled={down === null} onClick={() => down !== null && move(i, down)} />
+        <Btn size="xs" variant="ghost" icon={<LuX {...ICON_SMALL} />} aria-label={`Remove ${name}`} title={`Remove ${name}`} onClick={() => {
+          const match = removable && block ? inspection.blocks.get(i) : null
+          // Unwrap a block without deleting the actions in either branch.
+          replace(steps.filter((_, j) => j !== i && j !== match?.otherwise && j !== match?.end))
+        }} />
+      </span>
+    )
+  }
+  const slot = (to: number, empty?: string) => (
+    <li key={`slot-${to}`} role="presentation" aria-hidden="true" data-au-drop={to} className={'osb-au-slot' + (empty ? ' is-empty' : '') + (drag.landing?.to === to ? ' is-landing' : '')}>
+      {empty || null}
+    </li>
+  )
+  const renderRange = (start: number, end: number, depth: number, empty?: string): ReactNode => {
+    const items: ReactNode[] = []
+    for (let i = start; i < end;) {
+      const index = i
+      const step = steps[i]
+      const block = inspection.blocks.get(i)
+      const moving = drag.landing?.source === i
+      items.push(slot(i))
+      if (block) {
+        const ifProblem = stepProblem(step, scope)
+        items.push(
+          <li key={keyOf(step)} className={'osb-au-branch' + (moving ? ' is-moving' : '')} data-depth={depth % 2}>
+            <div className="osb-au-step-head osb-au-branch-head" data-au-sort-header={i} data-au-after={block.end + 1}>
+              <span className="osb-au-step-num">{i + 1}</span>
+              <span className="osb-au-step-kind"><LuGitBranch {...ICON_SMALL} /><strong>If</strong></span>
+              {controls(i, true)}
+            </div>
+            <div className="osb-au-branch-condition">
+              <ConditionRow condition={step.if ?? defaultCondition()} index={i} variableField={variables.field}
+                onChange={(patch) => setStep(index, (current) => ({ if: { ...(current.if ?? defaultCondition()), ...patch } }))} />
+              {ifProblem ? <small className="osb-field-error">{ifProblem}</small> : null}
+            </div>
+            <ol className="osb-au-branch-steps" aria-label="If branch">
+              {renderRange(i + 1, block.otherwise ?? block.end, depth + 1, 'Drop steps here when the condition matches')}
+            </ol>
+            {block.otherwise !== undefined ? (
+              <>
+                <div className="osb-au-branch-divider"><span>Else</span><small>When it doesn’t match</small></div>
+                <ol className="osb-au-branch-steps" aria-label="Else branch">
+                  {renderRange(block.otherwise + 1, block.end, depth + 1, 'Drop steps here when it doesn’t match')}
+                </ol>
+              </>
+            ) : null}
+            <div className="osb-au-branch-end">End if</div>
+          </li>,
+        )
+        i = block.end + 1
+      } else {
+        items.push(
+          <StepCard key={keyOf(step)} index={i} step={step} scope={scope} clients={clients} sandboxes={sandboxes} channels={channels}
+            tools={controls(i, false)} moving={moving} variableField={variables.field}
+            onChange={(patch) => setStep(index, patch)} onConditionChange={(patch) => setStep(index, (current) => ({ if: { ...(current.if ?? defaultCondition()), ...patch } }))} />,
+        )
+        i += 1
+      }
+    }
+    items.push(slot(end, start === end ? empty : undefined))
+    return items
+  }
+  const focusStep = variables.active?.index
+  const paletteIndex = focusStep ?? steps.length
+  const chips = (items: [string, string][]) => (
+    <div className="osb-au-chips">
+      {items.map(([value, description]) => (
+        <Btn key={value} size="xs" variant="outline" className="osb-au-chip" title={description} {...variables.chip(value)} onClick={() => variables.tap(value)}>
+          <code>{value}</code>
+        </Btn>
+      ))}
+    </div>
+  )
+  const add = (kind: StepKind) => {
+    const created = kind === 'if' ? [newStep('if'), newStep('else'), newStep('end')] : [newStep(kind)]
+    if (steps.length + created.length > MAX_STEPS) return
+    replace([...steps, ...created])
+    setAdding(false)
+  }
+
+  return (
+    <div className="osb-au-workbench" ref={drag.flow} data-sorting={drag.landing ? 'true' : undefined} data-variable-drag={variables.dragging ? 'true' : undefined}
+      onFocusCapture={(e) => {
+        if (e.target.matches('input:not([data-au-template]):not([type="checkbox"]), textarea:not([data-au-template])')) variables.clear()
+      }}>
+      <aside className={'osb-au-palette' + (help ? ' is-open' : '')} aria-label="Template variables">
+        <div className="osb-au-palette-title"><LuBraces {...ICON_SMALL} /> Template variables</div>
+        <Btn className="osb-au-palette-toggle" size="xs" aria-expanded={help} aria-controls="osb-au-variable-list" icon={<LuBraces {...ICON_SMALL} />} onClick={() => setHelp(!help)}>
+          Template variables <LuChevronDown {...ICON_SMALL} className={'osb-ico osb-au-chev' + (help ? ' is-open' : '')} />
+        </Btn>
+        <div className="osb-au-palette-body" id="osb-au-variable-list">
+          <p>Drag into a field, or focus a field and tap a variable.</p>
+          {variables.active ? <div className="osb-au-target">Step {variables.active.index + 1} · {variables.active.label}</div> : null}
+          <div className="osb-au-var-group">
+            <strong>Trigger data</strong>
+            {chips(VARIABLES.filter(([value]) => !value.startsWith('{{last.') && isAvailable(value, paletteIndex)))}
+          </div>
+          {isAvailable('{{last.ok}}', paletteIndex) ? <div className="osb-au-var-group">
+            <strong>Previous result</strong>
+            {chips(VARIABLES.filter(([value]) => value.startsWith('{{last.')))}
+          </div> : null}
+          {steps.slice(0, paletteIndex).map((step, index) => !isMarker(step) ? (
+            <div className="osb-au-var-group" key={keyOf(step)}>
+              <strong>Step {index + 1} · {step.kind === 'shell' ? 'Shell' : kindOf(step.kind)?.label}</strong>
+              {chips(['output', 'exit', 'ok', 'status'].map((field) => [`{{steps.${index + 1}.${field}}}`, `${field} from step ${index + 1}`]))}
+            </div>
+          ) : null)}
+        </div>
+      </aside>
+      <div className="osb-au-workflow">
+        {inspection.error ? <p role="alert" className="osb-field-error">{inspection.error}</p> : null}
+        <ol className="osb-au-steps osb-au-flow-list" aria-label="Automation steps">{renderRange(0, steps.length, 0)}</ol>
+        {steps.length < MAX_STEPS ? adding ? (
+          <div className="osb-au-kinds" aria-label="Add a step">
+            <Btn variant="ghost" className="osb-au-kind" disabled={steps.length > MAX_STEPS - 3} onClick={() => add('if')} icon={<LuGitBranch {...ICON_SMALL} />}>
+              <span className="osb-au-kind-text"><strong>If / else block</strong><small>{steps.length > MAX_STEPS - 3 ? 'Needs 3 free steps' : 'Run different steps based on a condition'}</small></span>
+            </Btn>
+            {STEP_KINDS.map((kind) => {
+              const off = kind.session && scope !== 'session'
+              return <Btn key={kind.kind} variant="ghost" className="osb-au-kind" disabled={off} onClick={() => add(kind.kind)} icon={kind.icon}>
+                <span className="osb-au-kind-text"><strong>{kind.label}</strong><small>{off ? 'Needs a session trigger' : kind.hint}</small></span>
+              </Btn>
+            })}
+            <Btn size="xs" variant="ghost" onClick={() => setAdding(false)}>Cancel</Btn>
+          </div>
+        ) : <div><Btn variant="outline" icon={<LuPlus {...ICON_SMALL} />} onClick={() => setAdding(true)}>Add step</Btn></div>
+        : <small className="osb-au-muted">{MAX_STEPS} step limit reached.</small>}
+      </div>
+      <div role="status" className="osb-au-sr">{variables.announcement || orderStatus}</div>
+    </div>
+  )
+}
+
+function ConditionRow({ condition, index, variableField, onChange }: {
+  condition: Condition
+  index: number
+  variableField: VariableField
+  onChange: (patch: Partial<Condition>) => void
+}) {
+  return (
+    <div className="osb-au-if">
+      <input className="osb-input osb-mono" aria-label="Left value" placeholder="{{last.exit}}" value={condition.left}
+        onChange={(e) => onChange({ left: e.target.value })} {...variableField(index, 'Left value', (left) => onChange({ left }))} />
+      <Select label="Comparison" className="osb-au-select osb-au-op" value={condition.op} options={OPS} onChange={(v) => onChange({ op: v as Op })} />
+      <input className="osb-input osb-mono" aria-label="Right value" placeholder="0" value={condition.right}
+        onChange={(e) => onChange({ right: e.target.value })} {...variableField(index, 'Right value', (right) => onChange({ right }))} />
     </div>
   )
 }
@@ -897,26 +1058,28 @@ function useDiscordChannels(api: SyncApi, wanted: boolean): Channels {
 
 function StepCard({
   index,
-  count,
   step,
   scope,
   clients,
   sandboxes,
   channels,
   onChange,
-  onMove,
-  onRemove,
+  onConditionChange,
+  tools,
+  moving,
+  variableField,
 }: {
   index: number
-  count: number
   step: Step
   scope: Scope
   clients: Client[]
   sandboxes: Sandbox[]
   channels: Channels
   onChange: (patch: Partial<Step>) => void
-  onMove: (by: number) => void
-  onRemove: () => void
+  onConditionChange: (patch: Partial<Condition>) => void
+  tools: ReactNode
+  moving: boolean
+  variableField: VariableField
 }) {
   const kind = kindOf(step.kind)
   const problem = stepProblem(step, scope)
@@ -931,8 +1094,6 @@ function StepCard({
     label: c.name || c.id.slice(0, 8),
     description: c.online ? 'Online' : 'Offline',
   }))
-  const setIf = (patch: Partial<Condition>) =>
-    onChange({ if: { ...(step.if ?? { left: '', op: 'eq', right: '' }), ...patch } })
 
   let body: ReactNode = null
   switch (step.kind) {
@@ -991,6 +1152,7 @@ function StepCard({
               rows={3}
               value={step.text}
               onChange={(e) => onChange({ text: e.target.value })}
+               {...variableField(index, 'Message', (text) => onChange({ text }))}
             />
           </Field>
         </>
@@ -1020,6 +1182,7 @@ function StepCard({
               placeholder={'{"text": "{{session.title}} finished"}'}
               value={step.body}
               onChange={(e) => onChange({ body: e.target.value })}
+               {...variableField(index, 'Body', (body) => onChange({ body }))}
             />
           </Field>
         </>
@@ -1087,7 +1250,7 @@ function StepCard({
                 className="osb-input osb-mono"
                 autoComplete="off"
                 spellCheck={false}
-                placeholder={step.target === 'session' ? '{{session.directory}}' : '~/projects/app'}
+                placeholder={step.target === 'session' ? '/home/me/projects/app' : '/home/me/projects'}
                 value={step.directory}
                 onChange={(e) => onChange({ directory: e.target.value })}
               />
@@ -1101,6 +1264,7 @@ function StepCard({
               placeholder="git status --short && npm test"
               value={step.command}
               onChange={(e) => onChange({ command: e.target.value })}
+               {...variableField(index, 'Command', (command) => onChange({ command }))}
             />
           </Field>
           <Group label="Timeout (seconds)">
@@ -1126,6 +1290,7 @@ function StepCard({
               placeholder="Run the tests and fix anything that fails."
               value={step.text}
               onChange={(e) => onChange({ text: e.target.value })}
+               {...variableField(index, 'Prompt', (text) => onChange({ text }))}
             />
           </Field>
           <Group label="Delivery">
@@ -1213,41 +1378,14 @@ function StepCard({
   }
 
   return (
-    <li className={'osb-au-step' + (problem ? ' is-bad' : '')}>
-      <div className="osb-au-step-head">
+    <li className={'osb-au-step' + (problem ? ' is-bad' : '') + (moving ? ' is-moving' : '')}>
+      <div className="osb-au-step-head" data-au-sort-header={index} data-au-after={index + 1}>
         <span className="osb-au-step-num">{index + 1}</span>
         <span className="osb-au-step-kind">
           {kind?.icon}
           <strong>{kind?.label ?? step.kind}</strong>
         </span>
-        <span className="osb-au-step-tools">
-          <Btn
-            size="xs"
-            variant="ghost"
-            icon={<LuArrowUp {...ICON_SMALL} />}
-            aria-label="Move up"
-            title="Move up"
-            disabled={index === 0}
-            onClick={() => onMove(-1)}
-          />
-          <Btn
-            size="xs"
-            variant="ghost"
-            icon={<LuArrowDown {...ICON_SMALL} />}
-            aria-label="Move down"
-            title="Move down"
-            disabled={index === count - 1}
-            onClick={() => onMove(1)}
-          />
-          <Btn
-            size="xs"
-            variant="ghost"
-            icon={<LuX {...ICON_SMALL} />}
-            aria-label="Remove step"
-            title="Remove step"
-            onClick={onRemove}
-          />
-        </span>
+        {tools}
       </div>
 
       <div className="osb-au-step-body">
@@ -1255,35 +1393,13 @@ function StepCard({
           className="osb-au-check"
           checked={!!step.if}
           onChange={(c) =>
-            onChange({ if: c ? { left: '{{last.ok}}', op: 'eq', right: 'true' } : null })
+            onChange({ if: c ? defaultCondition() : null })
           }
         >
           Only if…
         </Check>
         {step.if ? (
-          <div className="osb-au-if">
-            <input
-              className="osb-input osb-mono"
-              aria-label="Left value"
-              placeholder="{{last.exit}}"
-              value={step.if.left}
-              onChange={(e) => setIf({ left: e.target.value })}
-            />
-            <Select
-              label="Comparison"
-              className="osb-au-select osb-au-op"
-              value={step.if.op}
-              options={OPS}
-              onChange={(v) => setIf({ op: v as Op })}
-            />
-            <input
-              className="osb-input osb-mono"
-              aria-label="Right value"
-              placeholder="0"
-              value={step.if.right}
-              onChange={(e) => setIf({ right: e.target.value })}
-            />
-          </div>
+          <ConditionRow condition={step.if} index={index} variableField={variableField} onChange={onConditionChange} />
         ) : null}
         {body}
         {problem ? <small className="osb-field-error">{problem}</small> : null}

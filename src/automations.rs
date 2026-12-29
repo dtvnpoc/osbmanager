@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS automation_runs (
 const SESSION_EVENTS: &[&str] = &[
     "session.done",
     "subagents.done",
+    "session.idle_subagents_running",
     "permission.asked",
     "form.created",
     "session.idle",
@@ -60,7 +61,9 @@ const OTHER_EVENTS: &[&str] = &[
     "manual",
 ];
 const MAX_AUTOMATIONS: usize = 50;
-const MAX_STEPS: usize = 20;
+const MAX_STEPS: usize = 40;
+/// How deep if blocks may nest.
+const MAX_DEPTH: usize = 4;
 const KEEP_RUNS: i64 = 200;
 const MAX_OUTPUT: usize = 16 * 1024;
 /// Runs at once, and runs allowed to wait for a slot.
@@ -236,7 +239,36 @@ fn validate(automation: &mut Automation) -> Result<()> {
     }
     let session = session_event(&trigger.event);
     if automation.steps.is_empty() || automation.steps.len() > MAX_STEPS {
-        return bad("Add 1 to 20 steps");
+        return bad("Add 1 to 40 steps");
+    }
+    // if / else / end markers must pair up like brackets.
+    let mut open: Vec<bool> = Vec::new(); // per open block: seen its else
+    for (i, step) in automation.steps.iter().enumerate() {
+        let n = i + 1;
+        match step.kind.as_str() {
+            "if" if step.condition.is_none() => {
+                return bad(&format!("Step {n}: the if block needs a condition"))
+            }
+            "if" if open.len() >= MAX_DEPTH => return bad("If blocks nest at most 4 deep"),
+            "if" => open.push(false),
+            "else" => match open.last_mut() {
+                Some(seen @ false) => *seen = true,
+                Some(true) => return bad(&format!("Step {n}: this if block already has an else")),
+                None => return bad(&format!("Step {n}: else without an if")),
+            },
+            "end" if open.pop().is_none() => return bad(&format!("Step {n}: end without an if")),
+            _ => {}
+        }
+    }
+    if !open.is_empty() {
+        return bad("Close every if block with an end");
+    }
+    if automation
+        .steps
+        .iter()
+        .all(|s| ["if", "else", "end"].contains(&s.kind.as_str()))
+    {
+        return bad("Add a step that does something");
     }
     for (i, step) in automation.steps.iter_mut().enumerate() {
         let n = i + 1;
@@ -329,7 +361,8 @@ fn validate(automation: &mut Automation) -> Result<()> {
                     return fail("wait 1 to 3600 seconds".into());
                 }
             }
-            "stop" => {}
+            "stop" | "if" | "end" => {}
+            "else" => step.condition = None,
             _ => return fail("unknown step".into()),
         }
     }
@@ -800,11 +833,47 @@ fn save_run(
     }
 }
 
+/// Tracks if / else / end markers. `blocks` holds, per open block, whether
+/// its parent branch runs and whether the current branch runs. Returns the
+/// marker's status, or None for an ordinary step.
+fn advance(
+    blocks: &mut Vec<(bool, bool)>,
+    kind: &str,
+    met: impl FnOnce() -> bool,
+) -> Option<&'static str> {
+    let live = blocks.last().is_none_or(|&(_, branch)| branch);
+    match kind {
+        "if" => {
+            let met = live && met();
+            blocks.push((live, met));
+            Some(if !live {
+                "skipped"
+            } else if met {
+                "condition met"
+            } else {
+                "condition not met"
+            })
+        }
+        "else" => {
+            let block = blocks.last_mut()?;
+            block.1 = block.0 && !block.1;
+            Some(if block.1 { "else branch" } else { "skipped" })
+        }
+        "end" => {
+            blocks.pop();
+            Some("end of block")
+        }
+        _ => None,
+    }
+}
+
 async fn execute(state: &AppState, automation: &Automation, event: &Event, run_id: &str) {
     let started = now_ms();
     let mut results: Vec<StepResult> = Vec::new();
     save_run(state, automation, event, run_id, started, &results, None);
     let mut ok = true;
+    // Per open if block: (the block's parent ran, this branch runs).
+    let mut blocks: Vec<(bool, bool)> = Vec::new();
     for (i, step) in automation.steps.iter().enumerate() {
         let values = context(state, event, &results);
         let mut result = StepResult {
@@ -812,6 +881,25 @@ async fn execute(state: &AppState, automation: &Automation, event: &Event, run_i
             kind: step.kind.clone(),
             ..StepResult::default()
         };
+        let live = blocks.last().is_none_or(|&(_, branch)| branch);
+        let marker = advance(&mut blocks, &step.kind, || {
+            step.condition.as_ref().is_some_and(|c| holds(c, &values))
+        });
+        if let Some(status) = marker {
+            // Markers never become {{last.*}}.
+            result.skipped = true;
+            result.ok = true;
+            result.status = status.into();
+            results.push(result);
+            continue;
+        }
+        if !live {
+            result.skipped = true;
+            result.ok = true;
+            result.status = "skipped: other branch".into();
+            results.push(result);
+            continue;
+        }
         if step.condition.as_ref().is_some_and(|c| !holds(c, &values)) {
             result.skipped = true;
             result.ok = true;
@@ -841,12 +929,17 @@ async fn execute(state: &AppState, automation: &Automation, event: &Event, run_i
         results.push(result);
         save_run(state, automation, event, run_id, started, &results, None);
         if failed {
-            // A failed step ends the run unless the next step checks for it.
+            // A failed step ends the run unless the next step (or if block) checks for it.
+            let checks = |c: &Condition| {
+                [&c.left, &c.right]
+                    .iter()
+                    .any(|s| s.contains("last.") || s.contains("steps."))
+            };
             let next_checks = automation
                 .steps
                 .get(i + 1)
                 .and_then(|s| s.condition.as_ref())
-                .is_some_and(|c| c.left.contains("last.") || c.left.contains("steps."));
+                .is_some_and(checks);
             if !next_checks {
                 ok = false;
                 break;
@@ -1154,6 +1247,73 @@ async fn shell(
 mod tests {
     use super::*;
 
+    fn parse(v: Value) -> Automation {
+        serde_json::from_value(v).unwrap()
+    }
+
+    /// Which ordinary steps run, given each if's outcome in order.
+    fn runs(kinds: &[&str], conditions: &[bool]) -> Vec<usize> {
+        let mut blocks = Vec::new();
+        let mut conditions = conditions.iter().copied();
+        let mut ran = Vec::new();
+        for (i, kind) in kinds.iter().enumerate() {
+            let live = blocks.last().is_none_or(|&(_, b): &(bool, bool)| b);
+            let marker = advance(&mut blocks, kind, || conditions.next().unwrap());
+            if marker.is_none() && live {
+                ran.push(i);
+            }
+        }
+        ran
+    }
+
+    #[test]
+    fn if_else_blocks_pick_one_branch() {
+        let k = ["shell", "if", "discord", "else", "webhook", "end", "wait"];
+        assert_eq!(runs(&k, &[true]), [0, 2, 6]);
+        assert_eq!(runs(&k, &[false]), [0, 4, 6]);
+        // Nested: the inner if is not even evaluated in a dead branch.
+        let n = [
+            "if", "if", "shell", "else", "wait", "end", "else", "discord", "end",
+        ];
+        assert_eq!(runs(&n, &[true, false]), [4]);
+        assert_eq!(runs(&n, &[true, true]), [2]);
+        assert_eq!(runs(&n, &[false]), [7]);
+    }
+
+    #[test]
+    fn if_blocks_must_pair_up() {
+        let make = |kinds: &[&str]| {
+            let steps: Vec<Value> = kinds
+                .iter()
+                .map(|k| match *k {
+                    "if" => json!({ "kind": "if", "if": { "left": "{{last.ok}}", "op": "eq", "right": "true" } }),
+                    "wait" => json!({ "kind": "wait", "seconds": 1 }),
+                    k => json!({ "kind": k }),
+                })
+                .collect();
+            validate(&mut parse(
+                json!({ "name": "x", "trigger": { "event": "manual" }, "steps": steps }),
+            ))
+        };
+        assert!(make(&["wait", "if", "wait", "else", "wait", "end"]).is_ok());
+        assert!(make(&["if", "wait"]).is_err(), "unclosed");
+        assert!(make(&["wait", "end"]).is_err(), "end without if");
+        assert!(make(&["wait", "else"]).is_err(), "else without if");
+        assert!(
+            make(&["if", "wait", "else", "wait", "else", "end"]).is_err(),
+            "two elses"
+        );
+        assert!(make(&["if", "end"]).is_err(), "nothing to do");
+        assert!(
+            validate(&mut parse(
+                json!({ "name": "x", "trigger": { "event": "manual" },
+            "steps": [{ "kind": "if" }, { "kind": "wait", "seconds": 1 }, { "kind": "end" }] })
+            ))
+            .is_err(),
+            "if needs a condition"
+        );
+    }
+
     #[test]
     fn templates_fill_values_and_quote_them_for_shell() {
         let mut values = HashMap::new();
@@ -1184,7 +1344,6 @@ mod tests {
 
     #[test]
     fn automations_are_checked_before_saving() {
-        let parse = |v: Value| serde_json::from_value::<Automation>(v).unwrap();
         let mut ok = parse(json!({
             "name": " Notify ", "enabled": true,
             "trigger": { "event": "session.done" },

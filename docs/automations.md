@@ -13,6 +13,7 @@ order.
 | - | - | - |
 | `session.done` | A session and all of its subagents are idle, nothing waiting on a person | computers, title contains, folder starts with |
 | `subagents.done` | Every subagent under a session is idle | same |
+| `session.idle_subagents_running` | The session's own reply ended while its subagents still run | same |
 | `permission.asked`, `form.created` | A permission request or a question | same |
 | `session.idle`, `session.failed`, `session.interrupted`, `session.busy` | Run state changes | same, plus "include subagents" |
 | `client.online`, `client.offline` | A computer connects or disconnects | computers |
@@ -38,8 +39,14 @@ prompts its own session cannot loop. At most 4 runs execute at once and 32 wait.
 | `stop` | Ends the run (use with a condition) |
 
 Any step can have **Only if** `left op right` (`eq`, `ne`, `contains`, `not_contains`).
-A failed step ends the run, unless the next step has a condition on `last.*` or `steps.*`
-(that is how to handle a failure).
+A failed step ends the run, unless the next step (or if block) has a condition on `last.*` or
+`steps.*` (that is how to handle a failure).
+
+**If / else blocks** are marker steps in the same list: `{"kind":"if","if":{left,op,right}}`,
+an optional `{"kind":"else"}`, then `{"kind":"end"}`. Steps between them run only in their
+branch. Blocks nest up to 4 deep, must pair up, and markers never become `{{last.*}}`.
+Up to 40 steps in total. In the editor, drag variables into fields and drag steps (or whole
+blocks) into and out of branches.
 
 ## Templates
 

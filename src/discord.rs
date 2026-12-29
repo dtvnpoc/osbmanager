@@ -761,15 +761,17 @@ fn separator() -> Value {
     json!({ "type": 14, "divider": true, "spacing": 1 })
 }
 
-/// `### [title](link)` with the session title under it.
+/// `### title`, then the session title linking to the session. Discord
+/// doesn't render links inside headings, so the link goes on the line below.
 fn heading(title: &str, meta: &Value) -> Value {
-    let session = cut(meta["title"].as_str().unwrap_or("Untitled session"), 200);
+    let session =
+        cut(meta["title"].as_str().unwrap_or("Untitled session"), 200).replace(['[', ']'], "");
     let link = meta["link"].as_str().unwrap_or_default();
     let title = cut(title, 200);
     if link.is_empty() {
         text(format!("### {title}\n{session}"))
     } else {
-        text(format!("### [{title}]({link})\n{session}"))
+        text(format!("### {title}\n[{session}]({link})"))
     }
 }
 
@@ -2152,6 +2154,17 @@ mod tests {
         assert!(!serde_json::to_string(&closed)
             .unwrap()
             .contains("custom_id"));
+    }
+
+    #[test]
+    fn headings_have_no_links() {
+        let meta = json!({ "title": "Fix [the] bug", "link": "https://x/c/c/s/s" });
+        let heading = heading("✅ All work finished", &meta);
+        let content = heading["content"].as_str().unwrap();
+        assert_eq!(
+            content,
+            "### ✅ All work finished\n[Fix the bug](https://x/c/c/s/s)"
+        );
     }
 
     #[test]

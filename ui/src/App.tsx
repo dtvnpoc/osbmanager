@@ -994,13 +994,15 @@ export default function App() {
     [rpc, handleError],
   )
 
-  async function abortSession() {
+  async function abortSession(resume = false) {
     const clientId = clientRef.current
     const sessionID = sessionRef.current
     setError('')
+    // Older plugins reject the resume field.
+    const withResume = resume && atLeast(version, '0.2.123')
     try {
-      await rpc(clientId, 'sessions.abort', { sessionID })
-      setNotice('Stop requested')
+      await rpc(clientId, 'sessions.abort', withResume ? { sessionID, resume: true } : { sessionID })
+      setNotice(withResume ? 'Stopped; continuing with your steering message' : 'Stop requested')
     } catch (caught) {
       handleError(caught, tokenRef.current)
     }
@@ -1683,7 +1685,7 @@ export default function App() {
             return false
           }
         }}
-        onAbort={() => void abortSession()}
+        onAbort={(resume?: boolean) => void abortSession(resume)}
         onPermission={(requestID, decision: Decision) =>
           void perform(async () => {
             await rpc(clientRef.current, 'permissions.reply', {

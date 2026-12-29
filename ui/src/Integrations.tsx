@@ -5,12 +5,13 @@ import { Page } from './ui'
 import { AutomationsSettings } from './Automations'
 import { DiscordSettings } from './Discord'
 import { WebhooksSettings } from './Webhooks'
+import { PluginUpdatesSettings } from './PluginUpdates'
 import './sync/sync.css'
 
-const tabs = ['Automations', 'Discord', 'Webhooks'] as const
+const tabs = ['Automations', 'Discord', 'Webhooks', 'Plugin updates'] as const
 type Tab = (typeof tabs)[number]
 
-/** Built-in integrations (admin only): automations, Discord and webhooks. */
+/** Built-in integrations (admin only): automations, Discord, webhooks and plugin updates. */
 export function IntegrationsPage({
   api,
   clients,
@@ -51,6 +52,9 @@ export function IntegrationsPage({
           </Tabs.Content>
           <Tabs.Content value="Webhooks">
             <WebhooksSettings api={api} clients={clients} />
+          </Tabs.Content>
+          <Tabs.Content value="Plugin updates">
+            <PluginUpdatesSettings api={api} />
           </Tabs.Content>
         </Tabs.Root>
       </div>

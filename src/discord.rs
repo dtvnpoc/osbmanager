@@ -285,7 +285,15 @@ fn apply(current: &Loaded, input: Input) -> Result<Loaded> {
     if let Some(key) = input.public_key {
         let key = key.trim().to_ascii_lowercase();
         if !key.is_empty() && (key.len() != 64 || hex::decode(&key).is_err()) {
-            return Err(ApiError::bad_request("The public key is 64 hex characters"));
+            // A 32-character mixed-case value is the OAuth2 Client Secret, a common mix-up.
+            let hint = if key.len() == 32 && !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+                " That looks like the Client Secret (OAuth2 page)."
+            } else {
+                ""
+            };
+            return Err(ApiError::bad_request(format!(
+                "The Public Key is 64 hex characters (0-9, a-f), on General Information under Application ID.{hint}"
+            )));
         }
         config.public_key = key;
     }
@@ -851,10 +859,12 @@ struct Choice {
 }
 
 impl Field {
+    /// The title, else the description (untitled OpenCode prompts), else the key.
     fn name(&self) -> &str {
         self.title
             .as_deref()
             .filter(|t| !t.is_empty())
+            .or(self.description.as_deref().filter(|d| !d.is_empty()))
             .unwrap_or(&self.key)
     }
 
@@ -967,15 +977,26 @@ fn form_message(prompt: &Prompt, mention: Option<&str>) -> Value {
     let several = form.fields.len() > 1;
     let mut description = cut(meta["title"].as_str().unwrap_or("Untitled session"), 200);
     for (i, field) in form.fields.iter().enumerate() {
+        // Untitled fields (OpenCode's Web Search choice) read better headed by their description.
+        let untitled = field.title.as_deref().is_none_or(str::is_empty);
+        let shown = field
+            .description
+            .as_deref()
+            .filter(|d| untitled && !d.is_empty());
+        let name = shown.map_or_else(|| cut(field.name(), 200), |d| cut(d, 600));
         let mut part = if several {
-            format!("\n\n**{}. {}**", i + 1, cut(field.name(), 200))
+            format!("\n\n**{}. {name}**", i + 1)
         } else {
-            format!("\n\n**{}**", cut(field.name(), 200))
+            format!("\n\n**{name}**")
         };
         if field.required {
             part.push_str(" *");
         }
-        if let Some(d) = field.description.as_deref().filter(|d| !d.is_empty()) {
+        if let Some(d) = field
+            .description
+            .as_deref()
+            .filter(|d| !d.is_empty() && shown.is_none())
+        {
             part.push('\n');
             part.push_str(&cut(d, 600));
         }
@@ -1878,6 +1899,43 @@ mod tests {
     }
 
     #[test]
+    fn untitled_choices_are_headed_by_their_description() {
+        // OpenCode's Web Search provider prompt: no field title, three fixed choices.
+        let item = json!({ "id": "f2", "title": "Web Search", "fields": [{
+            "key": "choice", "type": "string", "required": true,
+            "description": "Allow OpenCode to search the web for up-to-date information?",
+            "options": [
+                { "value": "allow", "label": "Allow search via Exa, Tavily" },
+                { "value": "choose", "label": "Choose another provider" },
+                { "value": "disable", "label": "Disable web search" },
+            ],
+        }]});
+        let prompt = Prompt {
+            token: "tok".into(),
+            client: "c".into(),
+            session: "s".into(),
+            kind: "form".into(),
+            request_id: "f2".into(),
+            channel_id: "123456".into(),
+            message_id: None,
+            payload: json!({ "meta": { "title": "T", "link": "https://x/c/c/s/s" }, "item": item }),
+            answers: Map::new(),
+        };
+        let message = form_message(&prompt, None);
+        let text = message["embeds"][0]["description"].as_str().unwrap();
+        assert!(text.contains("**Allow OpenCode to search the web for up-to-date information?** *"));
+        assert!(!text.contains("choice"));
+        assert!(text.contains("• Disable web search"));
+        assert_eq!(message["embeds"][0]["title"], "❓ Web Search");
+        let options = &message["components"][0]["components"][0]["options"];
+        assert_eq!(options.as_array().unwrap().len(), 3);
+        assert_eq!(
+            message["components"][0]["components"][0]["placeholder"],
+            "Allow OpenCode to search the web for up-to-date information?"
+        );
+    }
+
+    #[test]
     fn config_needs_ids_before_it_can_be_enabled() {
         let input = |v: Value| serde_json::from_value::<Input>(v).unwrap();
         let base = Loaded::default();
@@ -1906,5 +1964,11 @@ mod tests {
         )
         .is_err());
         assert!(apply(&next, input(json!({ "allowed_users": ["<@1>"] }))).is_err());
+        let secret = apply(
+            &base,
+            input(json!({ "public_key": "ZKBMC3qebQWdefyqaTn4qnJ3JiKrnDzA" })),
+        );
+        let message = secret.err().unwrap().message().to_owned();
+        assert!(message.contains("Client Secret"), "{message}");
     }
 }

@@ -142,6 +142,7 @@ async fn run() -> Result<(), BoxError> {
     eprintln!("Manager listening on http://{bind}");
     // Automations: init now, deinit on SIGTERM/Ctrl-C before the server stops.
     automations::manager_started(&state);
+    osbmanager::plugin_updates::start(&state);
     let stopping = state.clone();
     // The peer address keys rate limits for app credentials (apps.rs).
     axum::serve(

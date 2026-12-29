@@ -165,6 +165,129 @@
   align-self: end;
 }
 
+/* Setup steps: a numbered rail, done / active / locked. */
+.osb-dc-step {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  transition:
+    border-color 0.2s ease,
+    opacity 0.2s ease;
+}
+.osb-dc-step.is-active {
+  border-color: rgba(88, 101, 242, 0.45);
+  box-shadow: 0 0 0 3px rgba(88, 101, 242, 0.06);
+}
+.osb-dc-step.is-locked {
+  background: transparent;
+  border-style: dashed;
+  opacity: 0.6;
+}
+.osb-dc-step + .osb-dc-step::before {
+  content: '';
+  position: absolute;
+  top: -21px;
+  left: 26px;
+  width: 1px;
+  height: 20px;
+  background: #333;
+}
+.osb-dc-step-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px 12px;
+  min-width: 0;
+}
+.osb-dc-step-num {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid #3a3a3a;
+  border-radius: 50%;
+  color: var(--muted);
+  font: 600 12px/1 var(--mono);
+}
+.osb-dc-step.is-active .osb-dc-step-num {
+  border-color: var(--dc);
+  background: var(--dc);
+  color: #fff;
+}
+.osb-dc-step.is-done .osb-dc-step-num {
+  border-color: #264a31;
+  background: #121f17;
+  color: var(--ok);
+}
+.osb-dc-step-title {
+  display: grid;
+  flex: 1 1 200px;
+  gap: 2px;
+  min-width: 0;
+  padding-top: 2px;
+}
+.osb-dc-step-title strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+.osb-dc-step-title small {
+  color: var(--faint) !important;
+  overflow-wrap: anywhere;
+}
+.osb-dc-step-right {
+  flex: none;
+  margin-left: auto;
+}
+.osb-dc-step-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  min-width: 0;
+  animation: osb-dc-open 0.16s ease-out;
+}
+.osb-dc-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.osb-dc-actions-start {
+  justify-content: flex-start;
+}
+.osb-dc a.osb-dc-link {
+  text-decoration: none;
+}
+.osb-dc-invite {
+  display: grid;
+  gap: 6px;
+  padding: 14px;
+  border: 1px dashed rgba(88, 101, 242, 0.5);
+  border-radius: 8px;
+  background: var(--dc-soft);
+}
+.osb-dc-invite .osb-dc-actions {
+  margin-top: 4px;
+}
+.osb-dc .osb-dc-row-small {
+  display: flex !important;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.osb-dc .osb-dc-master {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--raise);
+}
+
 /* Rule cards */
 .osb-dc-rules {
   display: grid;
@@ -299,7 +422,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .osb-dc-rule-body {
+  .osb-dc-rule-body,
+  .osb-dc-step-body {
     animation: none;
   }
   .osb-dc-chevron {
@@ -315,6 +439,12 @@
   }
   .osb-dc-rule-body {
     padding: 12px;
+  }
+  .osb-dc-step {
+    padding: 12px;
+  }
+  .osb-dc-step + .osb-dc-step::before {
+    left: 24px;
   }
   .osb-dc-event small {
     display: none !important;

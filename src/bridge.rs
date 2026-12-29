@@ -321,6 +321,9 @@ impl Drop for PendingCleanup {
 /// request on the client (`/btw`, generated titles) get more time.
 pub fn rpc_timeout(method: &str) -> Duration {
     match method {
+        // Installs packages: OpenCode answers once every update has finished.
+        "plugins.update" => Duration::from_secs(180),
+        "plugins.check" => LONG_RPC_TIMEOUT,
         "sessions.btw" | "sessions.rename" | "sync.scan" | "sync.read" | "sync.credentials"
         | "config.reload" | "mcp.connect" | "sessions.shell" | "sessions.fork" | "fs.read"
         | "sessions.diff" | "vcs.diff" | "api.request" | "api.spec" | "transfer.export"
@@ -372,8 +375,13 @@ pub fn validate_rpc(method: &str, params: &Value) -> Result<()> {
                 && rules.optional_text("title", ID)
                 && rules.optional_text("directory", 4096)
         }
-        "sessions.get" | "sessions.messages" | "sessions.abort" | "sessions.compact"
-        | "sessions.export" | "sessions.delete" | "permissions.list" | "forms.list" => {
+        "sessions.abort" => {
+            rules.only(&["sessionID", "resume"])
+                && rules.session()
+                && rules.params.get("resume").is_none_or(Value::is_boolean)
+        }
+        "sessions.get" | "sessions.messages" | "sessions.compact" | "sessions.export"
+        | "sessions.delete" | "permissions.list" | "forms.list" => {
             rules.only(&["sessionID"]) && rules.session()
         }
         "sessions.prompt" => {
@@ -558,7 +566,31 @@ pub fn validate_rpc(method: &str, params: &Value) -> Result<()> {
         "forms.cancel" => {
             rules.only(&["sessionID", "formID"]) && rules.session() && rules.text("formID", ID)
         }
-        "plugins.list" => rules.only(&[]),
+        "plugins.list" | "plugins.check" => rules.only(&[]),
+        // Auto-update (plugin 0.2.124+): targets come from plugins.check.
+        "plugins.update" => {
+            rules.only(&["targets", "tag"])
+                && rules.params.get("targets").is_none_or(|targets| {
+                    targets.as_array().is_some_and(|list| {
+                        list.len() <= 50
+                            && list.iter().all(|t| {
+                                t.as_str().is_some_and(|t| !t.is_empty() && t.len() <= 512)
+                            })
+                    })
+                })
+                && rules.params.get("tag").is_none_or(|tag| {
+                    tag.as_str().is_some_and(|tag| {
+                        let mut parts = tag.strip_prefix('v').unwrap_or("").split('.');
+                        tag.len() <= 32
+                            && (0..3).all(|_| {
+                                parts.next().is_some_and(|p| {
+                                    !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())
+                                })
+                            })
+                            && parts.next().is_none()
+                    })
+                })
+        }
         "plugins.gui" => rules.only(&["id"]) && rules.plugin_id("id"),
         "plugins.rpc" => {
             rules.only(&["rpcID", "method", "input", "directory"])

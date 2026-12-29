@@ -290,6 +290,9 @@ export function FormCard({
   }
 
   if (!field) return null
+  // Untitled fields (OpenCode's Web Search choice) use their description as the heading.
+  const heading = field.title || (field.type !== 'external' && field.description) || field.key
+  const subline = field.description && field.type !== 'external' && field.description !== heading
 
   return (
     <div
@@ -302,17 +305,17 @@ export function FormCard({
     >
       <div className="osb-q-head">
         <span className="osb-q-tag">
-          {several ? `Question ${step + 1} of ${fields.length}` : 'Question'}
+          {several ? `Question ${step + 1} of ${fields.length}` : form.title || 'Question'}
         </span>
-        {form.title && form.title !== field.title ? (
+        {several && form.title && form.title !== field.title ? (
           <span className="osb-q-form osb-ellipsis">{form.title}</span>
         ) : null}
       </div>
       <div className="osb-q-title">
-        {field.title || field.key}
+        {heading}
         {field.required ? <span className="osb-form-req"> *</span> : null}
       </div>
-      {field.description && field.type !== 'external' ? (
+      {subline ? (
         <div className="osb-q-sub">{field.description}</div>
       ) : null}
       {field.type === 'multiselect' ? (

@@ -11,6 +11,7 @@ pub mod error;
 mod git_profile;
 pub mod live;
 mod logins;
+pub mod plugin_updates;
 pub mod routes;
 pub mod sandbox;
 pub mod settings;

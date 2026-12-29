@@ -366,7 +366,8 @@ export type ManagerViewProps = {
   onAddProject: (directory: string, create?: boolean) => Promise<AddProjectResult>
   /** Resolves to true when the prompt was accepted, so the composer only clears on success. */
   onPrompt: (text: string, delivery?: Delivery, extra?: PromptExtra) => Promise<boolean>
-  onAbort: () => void
+  /** Stops the run; with resume it goes on with waiting steering messages (plugin 0.2.123+). */
+  onAbort: (resume?: boolean) => void
   onPermission: (requestID: string, decision: 'once' | 'always' | 'reject') => void
   syncApi: SyncApi
   onSettings: (settings: Settings) => void

@@ -1895,7 +1895,7 @@ export function SessionPage(
           subagents={catalog?.subagents}
           onFilesFind={props.onFilesFind}
           onSubmit={() => void submit()}
-          onStop={onAbort}
+          onStop={() => onAbort(steered.length > 0)}
           onPickCommand={pickCommand}
           onPlus={() => setPopup(popup === 'plus' ? null : 'plus')}
           agentLabel={agentName}

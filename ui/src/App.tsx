@@ -13,7 +13,7 @@ import {
   rebaseDrafts,
   type Drafts,
 } from './drafts'
-import type { Me, PromptExtra } from './types'
+import type { ListLoad, Me, PromptExtra } from './types'
 import type { PluginBundle } from './plugins/host'
 import { PluginHost, type PluginApi, type PluginListEntry } from './plugins/PluginHost'
 import type { HostState, RpcReply } from './plugins/protocol'
@@ -98,6 +98,8 @@ const CLIENT_VIEWS = new Set([
 export default function App() {
   const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) ?? '')
   const [setupRequired, setSetupRequired] = useState<boolean | null>(null)
+  /** The manager's build, e.g. `0.2.0+16bb746` (from /api/setup). */
+  const [serverVersion, setServerVersion] = useState('')
   const [email, setEmail] = useState('')
   const [me, setMe] = useState<Me | null>(null)
   const canSettingsRef = useRef(false)
@@ -113,6 +115,14 @@ export default function App() {
   const [sessions, setSessions] = useState<Session[]>([])
   const [sessionQuery, setSessionQuery] = useState('')
   const [sessionListRevision, refreshSessionLists] = useState(0)
+  /** Session list load per computer: 'loading' until the first answer, then 'ready' or the error. */
+  const [sessionLoad, setSessionLoad] = useState<Record<string, ListLoad>>({})
+  /** A later refetch of the list is running (spinner by the header, list stays). */
+  const [sessionsRefreshing, setSessionsRefreshing] = useState(false)
+  /** The computers list came back at least once (or failed). */
+  const [clientsLoad, setClientsLoad] = useState<ListLoad>({ state: 'loading' })
+  /** The open session's messages arrived at least once. */
+  const [messagesLoaded, setMessagesLoaded] = useState('')
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [moreBusy, setMoreBusy] = useState(false)
   const loadedPages = useRef<Session[]>([])
@@ -209,6 +219,9 @@ export default function App() {
     setMe(null)
     canSettingsRef.current = false
     setClients([])
+    setClientsLoad({ state: 'loading' })
+    setSessionLoad({})
+    setMessagesLoaded('')
     setSettings(null)
     setSandboxes([])
     setProjects([])
@@ -288,6 +301,7 @@ export default function App() {
 
     setClients(nextClients)
     setSandboxes(nextSandboxes)
+    setClientsLoad({ state: 'ready' })
 
     if (includeSettings && canSettingsRef.current) {
       const nextSettings = await request<Settings>(requestToken, '/api/sync')
@@ -297,20 +311,18 @@ export default function App() {
     }
   }, [])
 
+  // Public: whether setup is needed (signed out) and the manager's version (sidebar).
+  const signedIn = !!token
   useEffect(() => {
-    if (token) {
-      return
-    }
-
     let active = true
-    request<{ required: boolean }>('', '/api/setup')
+    request<{ required: boolean; version?: string }>('', '/api/setup')
       .then((status) => {
-        if (active) {
-          setSetupRequired(status.required)
-        }
+        if (!active) return
+        setServerVersion(status.version ?? '')
+        if (!signedIn) setSetupRequired(status.required)
       })
       .catch((caught) => {
-        if (active) {
+        if (active && !signedIn) {
           setError(errorMessage(caught))
           setSetupRequired(false)
         }
@@ -319,7 +331,7 @@ export default function App() {
     return () => {
       active = false
     }
-  }, [token])
+  }, [signedIn])
 
   useEffect(() => {
     if (!token) {
@@ -343,6 +355,9 @@ export default function App() {
       } catch (caught) {
         if (active) {
           handleError(caught, token)
+          setClientsLoad((current) =>
+            current.state === 'ready' ? current : { state: 'error', error: errorMessage(caught) },
+          )
         }
       } finally {
         running = false
@@ -434,6 +449,14 @@ export default function App() {
     const load = async () => {
       if (running) return
       running = true
+      const shown = first
+      if (!shown) setSessionsRefreshing(true)
+      else
+        setSessionLoad((current) =>
+          current[selectedClient]?.state === 'ready'
+            ? current
+            : { ...current, [selectedClient]: { state: 'loading' } },
+        )
       try {
         const [nextProjects, page] = await Promise.all([
           rpc<Project[]>(selectedClient, 'projects.list'),
@@ -461,11 +484,20 @@ export default function App() {
             setNextCursor(page.next)
             first = false
           }
+          setSessionLoad((current) => ({ ...current, [selectedClient]: { state: 'ready' } }))
         }
       } catch (caught) {
-        if (active) handleError(caught, token)
+        if (active) {
+          handleError(caught, token)
+          setSessionLoad((current) =>
+            current[selectedClient]?.state === 'ready'
+              ? current
+              : { ...current, [selectedClient]: { state: 'error', error: errorMessage(caught) } },
+          )
+        }
       } finally {
         running = false
+        if (active && !shown) setSessionsRefreshing(false)
       }
     }
     const initial = window.setTimeout(load, 250)
@@ -506,6 +538,7 @@ export default function App() {
     }, FALLBACK_RUNNING_MS)
     return () => {
       active = false
+      setSessionsRefreshing(false)
       ++searchGeneration.current
       window.clearTimeout(initial)
       window.clearTimeout(debounce)
@@ -595,6 +628,7 @@ export default function App() {
           if (nextMessages) {
             const canonical = normalizeMessages(nextMessages)
             setMessages(canonical)
+            setMessagesLoaded(sessionID)
             setDrafts((current) => rebaseDrafts(current, canonical, full))
           }
           if (nextPermissions) setPermissions(nextPermissions)
@@ -872,6 +906,7 @@ export default function App() {
     sessionRef.current = ''
     setSelectedClient(id)
     setSelectedSession('')
+    setMessagesLoaded('')
     setSessionQuery('')
     setNextCursor(null)
     setProjects([])
@@ -888,6 +923,8 @@ export default function App() {
     if (id === sessionRef.current) return
     sessionRef.current = id
     setSelectedSession(id)
+    // Reopening the last session must still show the loading state, not "No messages".
+    setMessagesLoaded('')
     setMessages([])
     setDrafts([])
     setPermissions([])
@@ -1190,6 +1227,7 @@ export default function App() {
           )
         }
         email={email}
+        serverVersion={serverVersion}
         me={me}
         publicUrl={window.location.origin}
         clients={clients}
@@ -1197,6 +1235,26 @@ export default function App() {
         projects={projects}
         sessions={liveSessions}
         messages={shownMessages}
+        messagesLoading={
+          !!selectedSession && selectedOnline && messagesLoaded !== selectedSession
+        }
+        sessionsLoad={
+          selectedClient
+            ? selectedOnline
+              ? (sessionLoad[selectedClient] ?? { state: 'loading' })
+              : { state: 'ready' }
+            : undefined
+        }
+        sessionsRefreshing={sessionsRefreshing}
+        onRetrySessions={() => refreshSessionLists((n) => n + 1)}
+        clientsLoad={clientsLoad}
+        onRetryClients={() => {
+          setClientsLoad({ state: 'loading' })
+          void refresh(token, true).catch((caught) => {
+            handleError(caught, token)
+            setClientsLoad({ state: 'error', error: errorMessage(caught) })
+          })
+        }}
         sessionStatus={sessionStatus}
         liveConnection={liveSnap.connection}
         liveCapable={liveCapable}
@@ -1699,9 +1757,9 @@ export default function App() {
             return false
           }
         }}
-        onAbort={(resume?: boolean) => void abortSession(resume)}
+        onAbort={(resume?: boolean) => abortSession(resume)}
         onPermission={(requestID, decision: Decision) =>
-          void perform(async () => {
+          perform(async () => {
             await rpc(clientRef.current, 'permissions.reply', {
               sessionID: sessionRef.current,
               requestID,

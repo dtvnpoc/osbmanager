@@ -735,6 +735,12 @@ fn cut(text: &str, max: usize) -> String {
     out
 }
 
+/// Components V2 messages (flag `IS_COMPONENTS_V2`): no `content` or embeds,
+/// everything is a component, laid out in one coloured Container.
+const COMPONENTS_V2: u64 = 1 << 15;
+/// A select option that opens a text popup ("Other…", custom answers).
+const OTHER: &str = "other";
+
 fn link_button(url: &str, label: &str) -> Value {
     json!({ "type": 2, "style": 5, "label": label, "url": url })
 }
@@ -743,14 +749,55 @@ fn button(token: &str, action: &str, style: u8, label: &str) -> Value {
     json!({ "type": 2, "style": style, "label": label, "custom_id": format!("osb:{token}:{action}") })
 }
 
-fn meta_fields(meta: &Value) -> Value {
-    let mut fields = vec![json!({
-        "name": "Computer", "value": cut(meta["client"].as_str().unwrap_or("?"), 200), "inline": true,
-    })];
-    if let Some(dir) = meta["directory"].as_str().filter(|d| !d.is_empty()) {
-        fields.push(json!({ "name": "Folder", "value": cut(dir, 300), "inline": true }));
+fn text(content: impl Into<String>) -> Value {
+    json!({ "type": 10, "content": content.into() })
+}
+
+fn row(components: Vec<Value>) -> Value {
+    json!({ "type": 1, "components": components })
+}
+
+fn separator() -> Value {
+    json!({ "type": 14, "divider": true, "spacing": 1 })
+}
+
+/// `### [title](link)` with the session title under it.
+fn heading(title: &str, meta: &Value) -> Value {
+    let session = cut(meta["title"].as_str().unwrap_or("Untitled session"), 200);
+    let link = meta["link"].as_str().unwrap_or_default();
+    let title = cut(title, 200);
+    if link.is_empty() {
+        text(format!("### {title}\n{session}"))
+    } else {
+        text(format!("### [{title}]({link})\n{session}"))
     }
-    json!(fields)
+}
+
+/// Computer and folder in small text.
+fn footer(meta: &Value) -> Value {
+    let mut parts = vec![format!(
+        "🖥️ {}",
+        cut(meta["client"].as_str().unwrap_or("?"), 120)
+    )];
+    if let Some(dir) = meta["directory"].as_str().filter(|d| !d.is_empty()) {
+        parts.push(format!("📁 `{}`", cut(dir, 200).replace('`', "ʼ")));
+    }
+    text(format!("-# {}", parts.join(" · ")))
+}
+
+/// The mention (when any) above one accented container.
+fn v2_message(mention: Option<&str>, accent: u32, inner: Vec<Value>) -> Value {
+    let mut components = Vec::new();
+    let mention = mention.filter(|m| !m.is_empty());
+    if let Some(m) = mention {
+        components.push(text(m));
+    }
+    components.push(json!({ "type": 17, "accent_color": accent, "components": inner }));
+    json!({
+        "flags": COMPONENTS_V2,
+        "components": components,
+        "allowed_mentions": allowed_mentions(mention.unwrap_or_default()),
+    })
 }
 
 fn status_message(event: &str, meta: &Value, mention: &str) -> Value {
@@ -764,17 +811,11 @@ fn status_message(event: &str, meta: &Value, mention: &str) -> Value {
         "session.busy" => ("▶️ Run started", BLURPLE),
         _ => ("OpenCode", BLURPLE),
     };
-    json!({
-        "content": mention,
-        "allowed_mentions": allowed_mentions(mention),
-        "embeds": [{
-            "title": title,
-            "url": meta["link"],
-            "description": cut(meta["title"].as_str().unwrap_or("Untitled session"), 300),
-            "color": color,
-            "fields": meta_fields(meta),
-        }],
-    })
+    let mut inner = vec![heading(title, meta), footer(meta)];
+    if let Some(link) = meta["link"].as_str().filter(|l| !l.is_empty()) {
+        inner.push(row(vec![link_button(link, "Open")]));
+    }
+    v2_message(Some(mention), color, inner)
 }
 
 fn allowed_mentions(mention: &str) -> Value {
@@ -792,14 +833,13 @@ fn code_block(text: &str) -> String {
 fn permission_message(prompt: &Prompt, mention: &str) -> Value {
     let meta = &prompt.payload["meta"];
     let item = &prompt.payload["item"];
-    let mut description = format!(
-        "**{}** · {}",
-        cut(item["action"].as_str().unwrap_or("permission"), 200),
-        cut(meta["title"].as_str().unwrap_or("Untitled session"), 200)
+    let mut body = format!(
+        "**{}**",
+        cut(item["action"].as_str().unwrap_or("permission"), 200)
     );
     if let Some(message) = item["message"].as_str().filter(|m| !m.is_empty()) {
-        description.push('\n');
-        description.push_str(&cut(message, 1500));
+        body.push('\n');
+        body.push_str(&cut(message, 1500));
     }
     let resources: Vec<String> = item["resources"]
         .as_array()
@@ -810,27 +850,30 @@ fn permission_message(prompt: &Prompt, mention: &str) -> Value {
         .map(|r| cut(r, 300))
         .collect();
     if !resources.is_empty() {
-        description.push('\n');
-        description.push_str(&code_block(&cut(&resources.join("\n"), 1800)));
+        body.push('\n');
+        body.push_str(&code_block(&cut(&resources.join("\n"), 1800)));
     }
-    let link = meta["link"].as_str().unwrap_or_default();
-    json!({
-        "content": mention,
-        "allowed_mentions": allowed_mentions(mention),
-        "embeds": [{
-            "title": "🔐 Permission needed",
-            "url": link,
-            "description": description,
-            "color": 0xF0B232,
-            "fields": meta_fields(meta),
-        }],
-        "components": [{ "type": 1, "components": [
-            button(&prompt.token, "once", 3, "Allow once"),
-            button(&prompt.token, "always", 1, "Always allow"),
-            button(&prompt.token, "reject", 4, "Deny"),
-            link_button(link, "Open"),
-        ]}],
-    })
+    let mut inner = vec![
+        heading("🔐 Permission needed", meta),
+        text(body),
+        footer(meta),
+        separator(),
+        row(vec![json!({
+            "type": 3,
+            "custom_id": format!("osb:{}:decide", prompt.token),
+            "placeholder": "Choose an answer…",
+            "options": [
+                { "label": "Allow once", "value": "once", "emoji": { "name": "✅" } },
+                { "label": "Always allow", "value": "always", "emoji": { "name": "♾️" },
+                  "description": "Don't ask again for this in the session" },
+                { "label": "Deny", "value": "reject", "emoji": { "name": "⛔" } },
+            ],
+        })]),
+    ];
+    if let Some(link) = meta["link"].as_str().filter(|l| !l.is_empty()) {
+        inner.push(row(vec![link_button(link, "Open")]));
+    }
+    v2_message(Some(mention), 0xF0B232, inner)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -867,6 +910,16 @@ struct Choice {
     description: Option<String>,
 }
 
+impl Choice {
+    fn shown(&self) -> &str {
+        if self.label.is_empty() {
+            &self.value
+        } else {
+            &self.label
+        }
+    }
+}
+
 impl Field {
     /// The title, else the description (untitled OpenCode prompts), else the key.
     fn name(&self) -> &str {
@@ -881,26 +934,22 @@ impl Field {
         self.kind != "external"
     }
 
-    /// Fixed choices that fit a Discord select, as (label, description).
+    /// A string field that also takes a typed answer: its select gets "Other…".
+    fn other(&self) -> bool {
+        self.kind == "string" && self.custom
+    }
+
+    /// Fixed choices that fit a Discord select (25 options, one kept for
+    /// "Other…"), as (label, description). None: answered by typing.
     fn choices(&self) -> Option<Vec<(String, Option<String>)>> {
+        let room = if self.other() { 24 } else { 25 };
         match self.kind.as_str() {
             "boolean" => Some(vec![("Yes".into(), None), ("No".into(), None)]),
-            "string" | "multiselect"
-                if !self.options.is_empty()
-                    && self.options.len() <= 25
-                    && !(self.kind == "string" && self.custom) =>
-            {
+            "string" | "multiselect" if !self.options.is_empty() && self.options.len() <= room => {
                 Some(
                     self.options
                         .iter()
-                        .map(|o| {
-                            let label = if o.label.is_empty() {
-                                &o.value
-                            } else {
-                                &o.label
-                            };
-                            (label.clone(), o.description.clone())
-                        })
+                        .map(|o| (o.shown().to_owned(), o.description.clone()))
                         .collect(),
                 )
             }
@@ -913,14 +962,35 @@ fn form_of(prompt: &Prompt) -> Option<Form> {
     serde_json::from_value(prompt.payload["item"].clone()).ok()
 }
 
-/// Every question fits as a select in the message itself (Discord allows 5 rows).
-fn inline(form: &Form) -> bool {
-    let fields: Vec<&Field> = form.fields.iter().filter(|f| f.answerable()).collect();
-    (1..=4).contains(&fields.len()) && fields.iter().all(|f| f.choices().is_some())
+fn answerable(form: &Form) -> impl Iterator<Item = (usize, &Field)> {
+    form.fields
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.answerable())
 }
 
-fn modal_fits(form: &Form) -> bool {
-    (1..=5).contains(&form.fields.iter().filter(|f| f.answerable()).count())
+/// Typed-answer fields (no select): answered together in one popup (5 at most).
+fn typed(form: &Form) -> Vec<usize> {
+    answerable(form)
+        .filter(|(_, f)| f.choices().is_none())
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Everything fits in the message: up to 8 questions (Discord allows 40
+/// components) and a popup for the typed ones.
+fn fits(form: &Form) -> bool {
+    let count = answerable(form).count();
+    (1..=8).contains(&count) && typed(form).len() <= 5
+}
+
+/// One single-choice question: picking an option answers at once.
+fn instant(form: &Form) -> bool {
+    let mut fields = answerable(form);
+    matches!(
+        (fields.next(), fields.next()),
+        (Some((_, f)), None) if f.kind != "multiselect" && f.choices().is_some()
+    )
 }
 
 fn select(
@@ -928,15 +998,16 @@ fn select(
     field: &Field,
     choices: &[(String, Option<String>)],
     chosen: &[String],
+    typed: Option<&str>,
 ) -> Value {
-    let options: Vec<Value> = choices
+    let mut options: Vec<Value> = choices
         .iter()
         .enumerate()
         .map(|(i, (label, description))| {
             let mut option = json!({
                 "label": cut(label, 100),
                 "value": i.to_string(),
-                "default": chosen.iter().any(|c| c == &i.to_string()),
+                "default": typed.is_none() && chosen.iter().any(|c| c == &i.to_string()),
             });
             if let Some(d) = description.as_deref().filter(|d| !d.is_empty()) {
                 option["description"] = json!(cut(d, 100));
@@ -944,6 +1015,15 @@ fn select(
             option
         })
         .collect();
+    if field.other() {
+        options.push(json!({
+            "label": typed.map_or_else(|| "Other…".to_owned(), |t| cut(t, 100)),
+            "value": OTHER,
+            "description": "Type your own answer",
+            "emoji": { "name": "✏️" },
+            "default": typed.is_some(),
+        }));
+    }
     let multi = field.kind == "multiselect";
     json!({
         "type": 3,
@@ -977,16 +1057,29 @@ fn chosen(field: &Field, answers: &Map<String, Value>, index: usize) -> Vec<Stri
     }
 }
 
+/// What was typed for field `index` (an "Other…" answer or a text field).
+fn typed_answer(answers: &Map<String, Value>, index: usize) -> Option<&str> {
+    answers.get(&index.to_string()).and_then(Value::as_str)
+}
+
 fn form_message(prompt: &Prompt, mention: Option<&str>) -> Value {
     let meta = &prompt.payload["meta"];
     let link = meta["link"].as_str().unwrap_or_default();
     let Some(form) = form_of(prompt) else {
-        return json!({ "content": "Unreadable question", "components": [] });
+        return v2_message(None, BLURPLE, vec![text("Unreadable question")]);
     };
+    let token = &prompt.token;
+    let title = if form.title.is_empty() {
+        "Question"
+    } else {
+        &form.title
+    };
+    let mut inner = vec![heading(&format!("❓ {title}"), meta)];
     let several = form.fields.len() > 1;
-    let mut description = cut(meta["title"].as_str().unwrap_or("Untitled session"), 200);
+    let room = fits(&form);
+    let mut budget = 3600usize;
     for (i, field) in form.fields.iter().enumerate() {
-        // Untitled fields (OpenCode's Web Search choice) read better headed by their description.
+        // Untitled fields (OpenCode's Web Search choice) are headed by their description.
         let untitled = field.title.as_deref().is_none_or(str::is_empty);
         let shown = field
             .description
@@ -994,9 +1087,9 @@ fn form_message(prompt: &Prompt, mention: Option<&str>) -> Value {
             .filter(|d| untitled && !d.is_empty());
         let name = shown.map_or_else(|| cut(field.name(), 200), |d| cut(d, 600));
         let mut part = if several {
-            format!("\n\n**{}. {name}**", i + 1)
+            format!("**{}. {name}**", i + 1)
         } else {
-            format!("\n\n**{name}**")
+            format!("**{name}**")
         };
         if field.required {
             part.push_str(" *");
@@ -1009,97 +1102,76 @@ fn form_message(prompt: &Prompt, mention: Option<&str>) -> Value {
             part.push('\n');
             part.push_str(&cut(d, 600));
         }
-        for option in field.options.iter().take(25) {
-            let label = if option.label.is_empty() {
-                &option.value
-            } else {
-                &option.label
-            };
-            part.push_str(&format!("\n• {}", cut(label, 100)));
-            if let Some(d) = option.description.as_deref().filter(|d| !d.is_empty()) {
-                part.push_str(&format!(" — {}", cut(d, 200)));
+        let choices = field.choices();
+        if choices.is_none() || !room {
+            // No select here: list the options, and show what was typed.
+            for option in field.options.iter().take(25) {
+                part.push_str(&format!("\n• {}", cut(option.shown(), 100)));
+            }
+            if let Some(answer) = typed_answer(&prompt.answers, i) {
+                part.push_str(&format!("\n> {}", cut(answer, 300).replace('\n', "\n> ")));
             }
         }
-        if description.chars().count() + part.chars().count() > 3900 {
-            description.push_str("\n\n…");
+        if part.chars().count() > budget {
+            inner.push(text("…"));
             break;
         }
-        description.push_str(&part);
-    }
-    let token = &prompt.token;
-    let mut components = Vec::new();
-    if inline(&form) {
-        for (i, field) in form.fields.iter().enumerate() {
-            let Some(choices) = field.choices() else {
-                continue;
-            };
+        budget -= part.chars().count();
+        inner.push(text(part));
+        if let (Some(choices), true) = (choices, room) {
             let chosen = chosen(field, &prompt.answers, i);
-            components.push(json!({ "type": 1, "components": [
-                select(format!("osb:{token}:f{i}"), field, &choices, &chosen),
-            ]}));
+            let typed = typed_answer(&prompt.answers, i);
+            inner.push(row(vec![select(
+                format!("osb:{token}:f{i}"),
+                field,
+                &choices,
+                &chosen,
+                typed,
+            )]));
         }
-        components.push(json!({ "type": 1, "components": [
-            button(token, "submit", 3, "Submit"),
-            button(token, "cancel", 2, "Dismiss"),
-            link_button(link, "Open"),
-        ]}));
-    } else if modal_fits(&form) {
-        components.push(json!({ "type": 1, "components": [
-            button(token, "open", 1, "Answer…"),
-            button(token, "cancel", 2, "Dismiss"),
-            link_button(link, "Open"),
-        ]}));
-    } else {
-        components.push(json!({ "type": 1, "components": [
-            link_button(link, "Answer in OSB Manager"),
-            button(token, "cancel", 2, "Dismiss"),
-        ]}));
     }
-    let title = if form.title.is_empty() {
-        "Question"
+    inner.push(footer(meta));
+    inner.push(separator());
+    let mut buttons = Vec::new();
+    if room {
+        if !typed(&form).is_empty() {
+            buttons.push(button(token, "text", 1, "✏️ Answer…"));
+        }
+        if !instant(&form) {
+            buttons.push(button(token, "submit", 3, "Submit"));
+        }
+        buttons.push(button(token, "cancel", 2, "Dismiss"));
+        if !link.is_empty() {
+            buttons.push(link_button(link, "Open"));
+        }
     } else {
-        &form.title
-    };
-    let mut message = json!({
-        "embeds": [{
-            "title": cut(&format!("❓ {title}"), 256),
-            "url": link,
-            "description": description,
-            "color": BLURPLE,
-            "fields": meta_fields(meta),
-        }],
-        "components": components,
-    });
-    if let Some(mention) = mention {
-        message["content"] = json!(mention);
-        message["allowed_mentions"] = allowed_mentions(mention);
+        if !link.is_empty() {
+            buttons.push(link_button(link, "Answer in OSB Manager"));
+        }
+        buttons.push(button(token, "cancel", 2, "Dismiss"));
     }
-    message
+    inner.push(row(buttons));
+    v2_message(mention, BLURPLE, inner)
 }
 
-fn modal(prompt: &Prompt, form: &Form) -> Value {
-    let mut labels = Vec::new();
-    for (i, field) in form.fields.iter().enumerate() {
-        if !field.answerable() {
-            continue;
-        }
-        let id = format!("f{i}");
-        let component = match field.choices() {
-            Some(choices) => {
-                let chosen = chosen(field, &prompt.answers, i);
-                let mut select = select(id, field, &choices, &chosen);
-                select["required"] = json!(field.required);
-                select
-            }
-            None => {
-                let mut input = json!({
-                    "type": 4,
-                    "custom_id": id,
-                    "style": if field.kind == "string" { 2 } else { 1 },
-                    "required": field.required,
-                    "max_length": 4000,
-                });
-                let hint = field.placeholder.clone().or_else(|| {
+/// A popup with text boxes for `indexes` (typed fields, or one "Other…").
+fn text_modal(prompt: &Prompt, form: &Form, indexes: &[usize], action: &str) -> Value {
+    let labels: Vec<Value> = indexes
+        .iter()
+        .filter_map(|&i| form.fields.get(i).map(|f| (i, f)))
+        .map(|(i, field)| {
+            let other = field.choices().is_some();
+            let mut input = json!({
+                "type": 4,
+                "custom_id": format!("f{i}"),
+                "style": if field.kind == "string" { 2 } else { 1 },
+                "required": field.required || other,
+                "max_length": 4000,
+            });
+            let hint = if other {
+                Some("Your answer".to_owned())
+            } else {
+                field.placeholder.clone().or_else(|| {
                     (!field.options.is_empty()).then(|| {
                         field
                             .options
@@ -1108,31 +1180,33 @@ fn modal(prompt: &Prompt, form: &Form) -> Value {
                             .collect::<Vec<_>>()
                             .join(", ")
                     })
-                });
-                if let Some(hint) = hint.filter(|h| !h.is_empty()) {
-                    input["placeholder"] = json!(cut(&hint, 100));
-                }
-                match &field.default {
-                    Some(Value::String(s)) if !s.is_empty() => input["value"] = json!(cut(s, 4000)),
-                    Some(Value::Number(n)) => input["value"] = json!(n.to_string()),
+                })
+            };
+            if let Some(hint) = hint.filter(|h| !h.is_empty()) {
+                input["placeholder"] = json!(cut(&hint, 100));
+            }
+            let current = typed_answer(&prompt.answers, i)
+                .map(str::to_owned)
+                .or_else(|| match &field.default {
+                    Some(Value::String(s)) if !s.is_empty() && !other => Some(s.clone()),
+                    Some(Value::Number(n)) => Some(n.to_string()),
                     Some(Value::Array(list)) => {
                         let text: Vec<&str> = list.iter().filter_map(Value::as_str).collect();
-                        if !text.is_empty() {
-                            input["value"] = json!(text.join(", "));
-                        }
+                        (!text.is_empty()).then(|| text.join(", "))
                     }
-                    _ => {}
-                }
-                input
+                    _ => None,
+                });
+            if let Some(value) = current {
+                input["value"] = json!(cut(&value, 4000));
             }
-        };
-        let mut label =
-            json!({ "type": 18, "label": cut(field.name(), 45), "component": component });
-        if let Some(d) = field.description.as_deref().filter(|d| !d.is_empty()) {
-            label["description"] = json!(cut(d, 100));
-        }
-        labels.push(label);
-    }
+            let mut label =
+                json!({ "type": 18, "label": cut(field.name(), 45), "component": input });
+            if let Some(d) = field.description.as_deref().filter(|d| !d.is_empty()) {
+                label["description"] = json!(cut(d, 100));
+            }
+            label
+        })
+        .collect();
     let title = if form.title.is_empty() {
         "Answer"
     } else {
@@ -1141,7 +1215,7 @@ fn modal(prompt: &Prompt, form: &Form) -> Value {
     json!({
         "type": 9,
         "data": {
-            "custom_id": format!("osb:{}:modal", prompt.token),
+            "custom_id": format!("osb:{}:{action}", prompt.token),
             "title": cut(title, 45),
             "components": labels,
         },
@@ -1168,42 +1242,14 @@ fn modal_values(node: &Value, out: &mut HashMap<String, Value>) {
     }
 }
 
-/// Turns chosen option indexes or typed text into the answer OpenCode expects.
+/// Turns stored picks (option indexes) and typed text into the answer OpenCode expects.
 fn build_answer(
     form: &Form,
     stored: &Map<String, Value>,
-    submitted: Option<&HashMap<String, Value>>,
 ) -> std::result::Result<Map<String, Value>, String> {
     let mut answer = Map::new();
-    for (i, field) in form.fields.iter().enumerate() {
-        if !field.answerable() {
-            continue;
-        }
-        let raw = match submitted {
-            Some(values) => values.get(&format!("f{i}")).cloned(),
-            None => Some(json!(chosen(field, stored, i))),
-        };
-        let value = match raw {
-            Some(Value::Array(picked)) if field.choices().is_some() => {
-                let indexes: Vec<usize> = picked
-                    .iter()
-                    .filter_map(|v| v.as_str()?.parse().ok())
-                    .collect();
-                match field.kind.as_str() {
-                    "boolean" => indexes.first().map(|i| json!(*i == 0)),
-                    "multiselect" => {
-                        let values: Vec<&str> = indexes
-                            .iter()
-                            .filter_map(|i| field.options.get(*i).map(|o| o.value.as_str()))
-                            .collect();
-                        (!values.is_empty()).then(|| json!(values))
-                    }
-                    _ => indexes
-                        .first()
-                        .and_then(|i| field.options.get(*i))
-                        .map(|o| json!(o.value)),
-                }
-            }
+    for (i, field) in answerable(form) {
+        let value = match stored.get(&i.to_string()) {
             Some(Value::String(text)) if !text.trim().is_empty() => {
                 let text = text.trim();
                 let bad = || format!("“{}” needs a number.", cut(field.name(), 60));
@@ -1225,6 +1271,26 @@ fn build_answer(
                         .collect::<Vec<_>>()),
                     _ => json!(text),
                 })
+            }
+            _ if field.choices().is_some() => {
+                let indexes: Vec<usize> = chosen(field, stored, i)
+                    .iter()
+                    .filter_map(|v| v.parse().ok())
+                    .collect();
+                match field.kind.as_str() {
+                    "boolean" => indexes.first().map(|i| json!(*i == 0)),
+                    "multiselect" => {
+                        let values: Vec<&str> = indexes
+                            .iter()
+                            .filter_map(|i| field.options.get(*i).map(|o| o.value.as_str()))
+                            .collect();
+                        (!values.is_empty()).then(|| json!(values))
+                    }
+                    _ => indexes
+                        .first()
+                        .and_then(|i| field.options.get(*i))
+                        .map(|o| json!(o.value)),
+                }
             }
             _ => None,
         };
@@ -1495,21 +1561,59 @@ async fn reconcile(state: &AppState, token: &str, transition: &Transition) {
     }
 }
 
+/// The closed form of a request message: what was asked, then the outcome, no controls.
+fn closed_message(prompt: &Prompt, outcome: &str) -> Value {
+    let meta = &prompt.payload["meta"];
+    let title = if prompt.kind == "permission" {
+        "🔐 Permission".to_owned()
+    } else {
+        let form = form_of(prompt).map(|f| f.title).unwrap_or_default();
+        format!("❓ {}", if form.is_empty() { "Question" } else { &form })
+    };
+    let mut inner = vec![heading(&title, meta)];
+    if prompt.kind == "permission" {
+        let action = prompt.payload["item"]["action"]
+            .as_str()
+            .unwrap_or("permission");
+        inner.push(text(format!("**{}**", cut(action, 200))));
+    }
+    inner.push(footer(meta));
+    inner.push(separator());
+    inner.push(text(cut(outcome, 3000)));
+    let accent = if outcome.starts_with('✅') || outcome.starts_with('✔') {
+        0x23A55A
+    } else {
+        0x80848E
+    };
+    v2_message(None, accent, inner)
+}
+
 async fn close_message(token: &str, prompt: &Prompt, text: &str) {
     let Some(message) = &prompt.message_id else {
         return;
     };
-    let _ = request(
+    let path = format!("/channels/{}/messages/{message}", prompt.channel_id);
+    let v2 = request(
         Some(token),
         Method::PATCH,
-        &format!("/channels/{}/messages/{message}", prompt.channel_id),
-        Some(&json!({
-            "content": text,
-            "components": [],
-            "allowed_mentions": { "parse": [] },
-        })),
+        &path,
+        Some(&closed_message(prompt, text)),
     )
     .await;
+    if v2.is_err() {
+        // Posted before Components V2: such a message can't switch, so edit it the old way.
+        let _ = request(
+            Some(token),
+            Method::PATCH,
+            &path,
+            Some(&json!({
+                "content": text,
+                "components": [],
+                "allowed_mentions": { "parse": [] },
+            })),
+        )
+        .await;
+    }
 }
 
 /* ---------- interactions ---------- */
@@ -1631,14 +1735,20 @@ fn handle(state: &AppState, current: &Loaded, interaction: &Value) -> Value {
         user: user.clone(),
     };
     if prompt.kind == "permission" {
-        let text = match action {
+        // The dropdown (`decide`), or the buttons of messages posted before it.
+        let picked = interaction["data"]["values"][0].as_str();
+        let decision = match (action, picked) {
+            ("decide", Some(value)) => value,
+            (button, _) => button,
+        };
+        let text = match decision {
             "once" => "✅ Allowed once",
             "always" => "✅ Always allowed",
             "reject" => "⛔ Denied",
-            _ => return ephemeral("Unknown button."),
+            _ => return ephemeral("Unknown choice."),
         };
         let params = json!({
-            "sessionID": prompt.session, "requestID": prompt.request_id, "decision": action,
+            "sessionID": prompt.session, "requestID": prompt.request_id, "decision": decision,
         });
         tokio::spawn(finish.run(prompt, "permissions.reply", params, text.to_owned()));
         return json!({ "type": 6 });
@@ -1646,33 +1756,65 @@ fn handle(state: &AppState, current: &Loaded, interaction: &Value) -> Value {
     let Some(form) = form_of(&prompt) else {
         return ephemeral("Unreadable question.");
     };
-    let submit = |prompt: Prompt, answer: Map<String, Value>| {
-        let summary = answer_summary(&form, &answer);
-        let params = json!({
-            "sessionID": prompt.session, "formID": prompt.request_id, "answer": answer,
-        });
-        let text = if summary.is_empty() {
-            "✅ Answered".to_owned()
-        } else {
-            format!("✅ Answered\n{summary}")
-        };
-        tokio::spawn(finish.clone().run(prompt, "forms.reply", params, text));
-        json!({ "type": 6 })
+    let submit = |prompt: Prompt| match build_answer(&form, &prompt.answers) {
+        Ok(answer) => {
+            let summary = answer_summary(&form, &answer);
+            let params = json!({
+                "sessionID": prompt.session, "formID": prompt.request_id, "answer": answer,
+            });
+            let text = if summary.is_empty() {
+                "✅ Answered".to_owned()
+            } else {
+                format!("✅ Answered\n{summary}")
+            };
+            tokio::spawn(finish.clone().run(prompt, "forms.reply", params, text));
+            json!({ "type": 6 })
+        }
+        Err(message) => ephemeral(&message),
+    };
+    let store = |prompt: &Prompt| {
+        if let Ok(conn) = state.db.lock() {
+            let _ = conn.execute(
+                "UPDATE discord_prompts SET answers = ?2 WHERE token = ?1",
+                params![
+                    prompt.token,
+                    Value::Object(prompt.answers.clone()).to_string()
+                ],
+            );
+        }
     };
     match action {
-        "submit" => match build_answer(&form, &prompt.answers, None) {
-            Ok(answer) => submit(prompt, answer),
-            Err(message) => ephemeral(&message),
-        },
-        "modal" => {
+        "submit" => submit(prompt),
+        "text" if fits(&form) && !typed(&form).is_empty() => {
+            text_modal(&prompt, &form, &typed(&form), "typed")
+        }
+        // A submitted popup: typed fields, or one "Other…" answer.
+        "typed" => {
             let mut values = HashMap::new();
             modal_values(&interaction["data"]["components"], &mut values);
-            match build_answer(&form, &prompt.answers, Some(&values)) {
-                Ok(answer) => submit(prompt, answer),
-                Err(message) => ephemeral(&message),
+            let mut other = false;
+            for (i, field) in answerable(&form) {
+                if let Some(Value::String(text)) = values.get(&format!("f{i}")) {
+                    let text = cut(text.trim(), 4000);
+                    other |= field.choices().is_some();
+                    if text.is_empty() {
+                        prompt.answers.remove(&i.to_string());
+                    } else {
+                        prompt.answers.insert(i.to_string(), json!(text));
+                    }
+                }
             }
+            store(&prompt);
+            // A typed answer to the only question sends it; otherwise update the message.
+            if instant(&form) || (other && answerable(&form).count() == 1) {
+                return submit(prompt);
+            }
+            let missing = build_answer(&form, &prompt.answers).is_err();
+            if !other && !missing && answerable(&form).all(|(_, f)| f.choices().is_none()) {
+                return submit(prompt);
+            }
+            json!({ "type": 7, "data": form_message(&prompt, None) })
         }
-        "open" if modal_fits(&form) => modal(&prompt, &form),
         "cancel" => {
             let params = json!({ "sessionID": prompt.session, "formID": prompt.request_id });
             tokio::spawn(
@@ -1688,24 +1830,26 @@ fn handle(state: &AppState, current: &Loaded, interaction: &Value) -> Value {
             else {
                 return ephemeral("Unknown question.");
             };
-            let count = field.choices().map(|c| c.len()).unwrap_or(0);
-            let picked: Vec<Value> = interaction["data"]["values"]
+            let values: Vec<&str> = interaction["data"]["values"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
+                .collect();
+            // "Other…" opens a popup for this question only.
+            if field.other() && values.contains(&OTHER) {
+                return text_modal(&prompt, &form, &[index], "typed");
+            }
+            let count = field.choices().map(|c| c.len()).unwrap_or(0);
+            let picked: Vec<Value> = values
+                .into_iter()
                 .filter(|v| v.parse::<usize>().is_ok_and(|i| i < count))
                 .map(|v| json!(v))
                 .collect();
             prompt.answers.insert(index.to_string(), json!(picked));
-            if let Ok(conn) = state.db.lock() {
-                let _ = conn.execute(
-                    "UPDATE discord_prompts SET answers = ?2 WHERE token = ?1",
-                    params![
-                        prompt.token,
-                        Value::Object(prompt.answers.clone()).to_string()
-                    ],
-                );
+            store(&prompt);
+            if instant(&form) && !picked.is_empty() {
+                return submit(prompt);
             }
             json!({ "type": 7, "data": form_message(&prompt, None) })
         }
@@ -1837,16 +1981,16 @@ mod tests {
     #[test]
     fn select_answers_become_form_answers() {
         let form = form();
-        assert!(inline(&form));
+        assert!(fits(&form) && typed(&form).is_empty() && !instant(&form));
         let mut stored = Map::new();
         assert_eq!(
-            build_answer(&form, &stored, None).unwrap_err(),
+            build_answer(&form, &stored).unwrap_err(),
             "Answer “Runtime” first."
         );
         stored.insert("0".into(), json!(["1"]));
         stored.insert("1".into(), json!(["0", "1"]));
         stored.insert("2".into(), json!(["0"]));
-        let answer = build_answer(&form, &stored, None).unwrap();
+        let answer = build_answer(&form, &stored).unwrap();
         assert_eq!(
             Value::Object(answer.clone()),
             json!({ "runtime": "monty", "who": ["admins", "members"], "ok": true })
@@ -1866,20 +2010,23 @@ mod tests {
             ],
         }))
         .unwrap();
-        assert!(!inline(&form) && modal_fits(&form));
+        assert!(fits(&form) && typed(&form) == [0, 1]);
         let mut values = HashMap::new();
         modal_values(
             &json!([{ "type": 18, "component": { "type": 4, "custom_id": "f0", "value": "x" } }]),
             &mut values,
         );
+        assert_eq!(values["f0"], "x");
+        let mut stored = Map::new();
+        stored.insert("0".into(), json!("x"));
         assert_eq!(
-            build_answer(&form, &Map::new(), Some(&values)).unwrap_err(),
+            build_answer(&form, &stored).unwrap_err(),
             "“Count” needs a number."
         );
-        values.insert("f0".into(), json!(" 3 "));
-        values.insert("f1".into(), json!("because"));
+        stored.insert("0".into(), json!(" 3 "));
+        stored.insert("1".into(), json!("because"));
         assert_eq!(
-            Value::Object(build_answer(&form, &Map::new(), Some(&values)).unwrap()),
+            Value::Object(build_answer(&form, &stored).unwrap()),
             json!({ "n": 3, "why": "because" })
         );
     }
@@ -1898,18 +2045,113 @@ mod tests {
             answers: Map::new(),
         };
         let message = form_message(&prompt, Some("@here"));
-        let rows = message["components"].as_array().unwrap();
-        assert_eq!(rows.len(), 4, "three selects and the buttons");
-        assert_eq!(rows[0]["components"][0]["custom_id"], "osb:tok:f0");
-        assert_eq!(rows[1]["components"][0]["max_values"], 2);
-        assert!(message["embeds"][0]["description"]
-            .as_str()
-            .unwrap()
-            .contains("• CPython"));
-        let modal = modal(&prompt, &form());
-        assert_eq!(modal["data"]["components"].as_array().unwrap().len(), 3);
-        assert_eq!(modal["data"]["components"][0]["type"], 18);
+        assert_eq!(message["flags"], 1 << 15, "Components V2");
+        assert!(message.get("embeds").is_none() && message.get("content").is_none());
+        assert_eq!(message["components"][0]["content"], "@here");
+        let inner = message["components"][1]["components"].as_array().unwrap();
+        assert_eq!(message["components"][1]["type"], 17);
+        let selects: Vec<&Value> = inner
+            .iter()
+            .filter(|c| c["type"] == 1 && c["components"][0]["type"] == 3)
+            .map(|c| &c["components"][0])
+            .collect();
+        assert_eq!(selects.len(), 3, "a select per question");
+        assert_eq!(selects[0]["custom_id"], "osb:tok:f0");
+        assert_eq!(selects[1]["max_values"], 2);
+        let buttons = &inner.last().unwrap()["components"];
+        assert_eq!(
+            buttons[0]["custom_id"], "osb:tok:submit",
+            "several questions: Submit"
+        );
+        assert!(
+            !serde_json::to_string(&message).unwrap().contains(":text"),
+            "no typed fields"
+        );
         assert_eq!(cut(&"x".repeat(50), 45).chars().count(), 45);
+    }
+
+    fn prompt_for(item: Value) -> Prompt {
+        Prompt {
+            token: "tok".into(),
+            client: "c".into(),
+            session: "s".into(),
+            kind: "form".into(),
+            request_id: "f9".into(),
+            channel_id: "123456".into(),
+            message_id: None,
+            payload: json!({ "meta": { "title": "T", "link": "https://x/c/c/s/s" }, "item": item }),
+            answers: Map::new(),
+        }
+    }
+
+    #[test]
+    fn custom_answers_get_other_and_a_popup() {
+        let item = json!({ "id": "f9", "title": "Pick", "fields": [{
+            "key": "lang", "type": "string", "title": "Language", "required": true, "custom": true,
+            "options": [{ "value": "rs", "label": "Rust" }, { "value": "go", "label": "Go" }],
+        }]});
+        let mut prompt = prompt_for(item);
+        let form = form_of(&prompt).unwrap();
+        let message = form_message(&prompt, None);
+        let all = serde_json::to_string(&message).unwrap();
+        assert!(all.contains("\"value\":\"other\""), "{all}");
+        assert!(all.contains("Other…"));
+        assert!(instant(&form));
+        let popup = text_modal(&prompt, &form, &[0], "typed");
+        assert_eq!(popup["type"], 9);
+        assert_eq!(popup["data"]["custom_id"], "osb:tok:typed");
+        assert_eq!(
+            popup["data"]["components"][0]["component"]["custom_id"],
+            "f0"
+        );
+        assert_eq!(
+            popup["data"]["components"][0]["component"]["required"],
+            true
+        );
+        // A typed answer wins over the options and shows in the select.
+        prompt.answers.insert("0".into(), json!("Zig"));
+        assert_eq!(build_answer(&form, &prompt.answers).unwrap()["lang"], "Zig");
+        let shown = serde_json::to_string(&form_message(&prompt, None)).unwrap();
+        assert!(shown.contains("\"label\":\"Zig\""), "{shown}");
+        // A pick replaces it.
+        prompt.answers.insert("0".into(), json!(["1"]));
+        assert_eq!(build_answer(&form, &prompt.answers).unwrap()["lang"], "go");
+    }
+
+    #[test]
+    fn text_questions_answer_in_a_popup_and_permissions_use_a_select() {
+        let item = json!({ "id": "f9", "title": "Details", "fields": [
+            { "key": "name", "type": "string", "title": "Name", "required": true },
+            { "key": "n", "type": "integer", "title": "Count" },
+            { "key": "ok", "type": "boolean", "title": "Sure?" },
+        ]});
+        let mut prompt = prompt_for(item);
+        let form = form_of(&prompt).unwrap();
+        assert_eq!(typed(&form), [0, 1]);
+        let all = serde_json::to_string(&form_message(&prompt, None)).unwrap();
+        assert!(all.contains("osb:tok:text") && all.contains("osb:tok:submit"));
+        prompt.answers.insert("1".into(), json!("x"));
+        assert!(
+            build_answer(&form, &prompt.answers).is_err(),
+            "not a number / name missing"
+        );
+        prompt.answers.insert("0".into(), json!("Ann"));
+        prompt.answers.insert("1".into(), json!("3"));
+        let answer = build_answer(&form, &prompt.answers).unwrap();
+        assert_eq!(answer["name"], "Ann");
+        assert_eq!(answer["n"], 3);
+
+        prompt.kind = "permission".into();
+        prompt.payload["item"] = json!({ "action": "bash", "resources": ["rm -rf build"] });
+        let message = permission_message(&prompt, "");
+        let all = serde_json::to_string(&message).unwrap();
+        assert!(all.contains("osb:tok:decide") && all.contains("\"value\":\"always\""));
+        assert!(!all.contains("osb:tok:once"), "no buttons");
+        let closed = closed_message(&prompt, "✅ Allowed once by <@1>");
+        assert_eq!(closed["flags"], 1 << 15);
+        assert!(!serde_json::to_string(&closed)
+            .unwrap()
+            .contains("custom_id"));
     }
 
     #[test]
@@ -1951,17 +2193,25 @@ mod tests {
             answers: Map::new(),
         };
         let message = form_message(&prompt, None);
-        let text = message["embeds"][0]["description"].as_str().unwrap();
-        assert!(text.contains("**Allow OpenCode to search the web for up-to-date information?** *"));
-        assert!(!text.contains("choice"));
-        assert!(text.contains("• Disable web search"));
-        assert_eq!(message["embeds"][0]["title"], "❓ Web Search");
-        let options = &message["components"][0]["components"][0]["options"];
-        assert_eq!(options.as_array().unwrap().len(), 3);
+        let inner = message["components"][0]["components"].as_array().unwrap();
+        let all = serde_json::to_string(&message).unwrap();
+        assert!(inner[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("❓ Web Search"));
+        assert!(all.contains("**Allow OpenCode to search the web for up-to-date information?** *"));
+        assert!(!all.contains("**choice"));
+        let select = inner
+            .iter()
+            .find(|c| c["type"] == 1 && c["components"][0]["type"] == 3)
+            .map(|c| &c["components"][0])
+            .unwrap();
+        assert_eq!(select["options"].as_array().unwrap().len(), 3);
         assert_eq!(
-            message["components"][0]["components"][0]["placeholder"],
+            select["placeholder"],
             "Allow OpenCode to search the web for up-to-date information?"
         );
+        assert!(!all.contains(":submit"), "one choice: picking answers");
     }
 
     #[test]

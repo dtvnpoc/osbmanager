@@ -15,8 +15,10 @@ import {
   Empty,
   ICON,
   ICON_SMALL,
+  LoadFailed,
   Notice,
   Page,
+  SkeletonRows,
   Spinner,
   StatusDot,
   Tag,
@@ -249,6 +251,9 @@ export function HomePage({
   onSandboxAction,
   sessionStatus,
   me,
+  sessionsLoad,
+  sessionsRefreshing,
+  onRetrySessions,
 }: ManagerViewProps & {
   query: string
   onQuery: (value: string) => void
@@ -410,6 +415,11 @@ export function HomePage({
             ) : (
               <span className="osb-group-count">{visible.length}</span>
             )}
+            {sessionsRefreshing && sessionsLoad?.state === 'ready' ? (
+              <span title="Refreshing" aria-label="Refreshing sessions">
+                <Spinner />
+              </span>
+            ) : null}
           </div>
           <div className="osb-session-list-actions">
             {onOpenImport ? (
@@ -428,7 +438,11 @@ export function HomePage({
           </div>
         </div>
 
-        {sessions.length === 0 ? (
+        {sessions.length === 0 && sessionsLoad?.state === 'loading' ? (
+          <SkeletonRows count={6} label="Loading sessions" />
+        ) : sessions.length === 0 && sessionsLoad?.state === 'error' ? (
+          <LoadFailed what="sessions" error={sessionsLoad.error} onRetry={onRetrySessions} />
+        ) : sessions.length === 0 ? (
           <Empty>
             {offline ? 'No sessions available while offline.' : 'No sessions on this client.'}
           </Empty>

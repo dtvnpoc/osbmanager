@@ -580,3 +580,68 @@ export function Picker({
     </Popup>
   )
 }
+
+/* ---------- loading placeholders ---------- */
+
+/** Grey rows with a soft shimmer, shown while a list loads for the first time. */
+export function SkeletonRows({
+  count = 5,
+  variant = 'row',
+  label = 'Loading',
+}: {
+  count?: number
+  /** `row`: session rows; `side`: sidebar items; `bubble`: transcript messages. */
+  variant?: 'row' | 'side' | 'bubble'
+  label?: string
+}) {
+  return (
+    <div className={'osb-skel osb-skel-' + variant} role="status" aria-label={label}>
+      {Array.from({ length: count }, (_, i) => (
+        <div key={i} className="osb-skel-item" style={{ ['--i' as string]: i }}>
+          {variant === 'bubble' ? (
+            <span
+              className="osb-skel-bar"
+              style={{ width: `${[62, 88, 40, 76, 54, 70][i % 6]}%` }}
+            />
+          ) : (
+            <>
+              <span className="osb-skel-dot" />
+              <span
+                className="osb-skel-bar"
+                style={{ width: `${[58, 72, 46, 64, 52, 68][i % 6]}%` }}
+              />
+              {variant === 'row' ? <span className="osb-skel-bar osb-skel-time" /> : null}
+            </>
+          )}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** Inline "Couldn't load …" with a Retry button. */
+export function LoadFailed({
+  what,
+  error,
+  onRetry,
+  compact,
+}: {
+  what: string
+  error?: string
+  onRetry?: () => void
+  compact?: boolean
+}) {
+  return (
+    <div className={'osb-load-failed' + (compact ? ' is-compact' : '')} role="alert">
+      <span className="osb-load-failed-text">
+        <strong>Couldn’t load {what}</strong>
+        {error ? <small>{error}</small> : null}
+      </span>
+      {onRetry ? (
+        <Btn size="xs" variant="outline" onClick={onRetry}>
+          Retry
+        </Btn>
+      ) : null}
+    </div>
+  )
+}

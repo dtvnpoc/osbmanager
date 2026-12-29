@@ -51,9 +51,11 @@ import {
   ICON,
   ICON_SMALL,
   IconBtn,
+  LoadFailed,
   Notice,
   Page,
   Picker,
+  SkeletonRows,
   StatusDot,
   type PickItem,
 } from './ui'
@@ -739,6 +741,9 @@ export function ManagerView(props: ManagerViewProps) {
           onCloseTab={(tab) => closeTab(tab.clientId, tab.id)}
           bindSession={sessionMenu.bind}
           email={email}
+          serverVersion={props.serverVersion}
+          clientsLoad={props.clientsLoad}
+          onRetryClients={props.onRetryClients}
           busy={busy}
           onRefresh={onRefresh}
           onLogout={onLogout}
@@ -1132,6 +1137,33 @@ function NavItem({
   )
 }
 
+/** `0.2.0+16bb746` → `OSB Manager 0.2.0 · 16bb746`, the commit linked to GitHub. */
+function ServerVersion({ version }: { version?: string }) {
+  if (!version) return null
+  const [release, commit = ''] = version.split('+')
+  const sha = /^[0-9a-f]{7,40}$/i.test(commit) ? commit : ''
+  return (
+    <div className="osb-side-version" title={`OSB Manager ${version}`}>
+      <span>OSB Manager {release}</span>
+      {sha ? (
+        <>
+          {' · '}
+          <a
+            href={`https://github.com/dtvnpoc/osbmanager/commit/${sha}`}
+            target="_blank"
+            rel="noreferrer"
+            title="View this commit on GitHub"
+          >
+            {sha.slice(0, 7)}
+          </a>
+        </>
+      ) : commit ? (
+        <span>{` · ${commit}`}</span>
+      ) : null}
+    </div>
+  )
+}
+
 function Sidebar({
   open,
   view,
@@ -1145,6 +1177,9 @@ function Sidebar({
   onOpenTab,
   onCloseTab,
   email,
+  serverVersion,
+  clientsLoad,
+  onRetryClients,
   busy,
   onRefresh,
   onLogout,
@@ -1167,6 +1202,9 @@ function Sidebar({
   onOpenTab: (tab: Tab) => void
   onCloseTab: (tab: Tab) => void
   email: string
+  serverVersion?: string
+  clientsLoad?: ManagerViewProps['clientsLoad']
+  onRetryClients?: () => void
   busy: boolean
   onRefresh: () => void
   onLogout: () => void
@@ -1239,7 +1277,11 @@ function Sidebar({
           <span>Clients</span>
         </div>
 
-        {clients.length === 0 ? (
+        {clients.length === 0 && clientsLoad?.state === 'loading' ? (
+          <SkeletonRows count={3} variant="side" label="Loading clients" />
+        ) : clients.length === 0 && clientsLoad?.state === 'error' ? (
+          <LoadFailed compact what="clients" onRetry={onRetryClients} />
+        ) : clients.length === 0 ? (
           <p className="osb-side-empty">No clients yet. Use “Connect a client” above.</p>
         ) : (
           clients.map((c) => (
@@ -1338,6 +1380,7 @@ function Sidebar({
           </Btn>
         </div>
       </div>
+      <ServerVersion version={serverVersion} />
     </aside>
   )
 }

@@ -14,7 +14,7 @@ import { formatBytes, type Pending } from './attachments'
 import { filterCommands, type SlashCommand } from './commands'
 import type { Delivery } from './types'
 import { PluginSlot } from './plugins/PluginViews'
-import { ICON, ICON_SMALL, OptionList, StatusDot, type PickItem } from './ui'
+import { ICON, ICON_SMALL, OptionList, Spinner, StatusDot, type PickItem } from './ui'
 
 const SLASH_ONLY = /^\/\S*$/
 
@@ -28,6 +28,8 @@ export type ComposerProps = {
   running: boolean
   /** A request from this composer is still in flight. */
   sending: boolean
+  /** The stop request is on its way. */
+  stopping?: boolean
   delivery: Delivery
   onDelivery: (value: Delivery) => void
   commands: SlashCommand[]
@@ -69,6 +71,7 @@ export function Composer(props: ComposerProps) {
     disabled,
     running,
     sending,
+    stopping = false,
     delivery,
     onDelivery,
     commands,
@@ -349,8 +352,9 @@ export function Composer(props: ComposerProps) {
         }
         onSubmit={(event) => {
           event.preventDefault()
-          if (stopMode) onStop()
-          else onSubmit()
+          if (stopMode) {
+            if (!stopping) onStop()
+          } else onSubmit()
         }}
         onDragEnter={(event) => {
           if (!onAttach || disabled || !event.dataTransfer.types.includes('Files')) return
@@ -551,12 +555,47 @@ export function Composer(props: ComposerProps) {
 
           <button
             type="submit"
-            className={'osb-send' + (stopMode ? ' is-stop' : '')}
-            title={stopMode ? 'Stop' : shellMode ? 'Run command (Enter)' : 'Send (Enter)'}
-            aria-label={stopMode ? 'Stop' : shellMode ? 'Run command' : 'Send'}
-            disabled={stopMode ? disabled : !canSend}
+            className={
+              'osb-send' +
+              (stopMode ? ' is-stop' : '') +
+              ((stopMode && stopping) || (!stopMode && sending) ? ' is-busy' : '')
+            }
+            title={
+              stopMode
+                ? stopping
+                  ? 'Stopping…'
+                  : 'Stop'
+                : sending
+                  ? 'Sending…'
+                  : shellMode
+                    ? 'Run command (Enter)'
+                    : 'Send (Enter)'
+            }
+            aria-label={
+              stopMode
+                ? stopping
+                  ? 'Stopping'
+                  : 'Stop'
+                : sending
+                  ? 'Sending'
+                  : shellMode
+                    ? 'Run command'
+                    : 'Send'
+            }
+            aria-busy={(stopMode && stopping) || (!stopMode && sending)}
+            disabled={stopMode ? disabled || stopping : !canSend}
           >
-            {stopMode ? <LuSquare {...ICON_SMALL} /> : <LuArrowUp {...ICON} />}
+            {stopMode ? (
+              stopping ? (
+                <Spinner />
+              ) : (
+                <LuSquare {...ICON_SMALL} />
+              )
+            ) : sending ? (
+              <Spinner />
+            ) : (
+              <LuArrowUp {...ICON} />
+            )}
           </button>
         </div>
       </form>

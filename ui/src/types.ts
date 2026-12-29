@@ -321,9 +321,24 @@ export const NO_CAPABILITIES: Capabilities = {
   all_clients: false,
 }
 
+/** A list that loads: skeleton while 'loading', inline Retry on 'error'. */
+export type ListLoad = { state: 'loading' } | { state: 'ready' } | { state: 'error'; error: string }
+
 export type ManagerViewProps = {
   terminalToken?: string
   email: string
+  /** The manager's build from /api/setup, e.g. `0.2.0+16bb746`. */
+  serverVersion?: string
+  /** The open session's transcript has not arrived yet (show a skeleton, not "No messages"). */
+  messagesLoading?: boolean
+  /** The selected computer's session list: loading until the first answer. */
+  sessionsLoad?: ListLoad
+  /** A later refetch of the session list is running. */
+  sessionsRefreshing?: boolean
+  onRetrySessions?: () => void
+  /** The computers list. */
+  clientsLoad?: ListLoad
+  onRetryClients?: () => void
   /** The signed-in user; null while loading. */
   me: Me | null
   clients: Client[]
@@ -367,8 +382,13 @@ export type ManagerViewProps = {
   /** Resolves to true when the prompt was accepted, so the composer only clears on success. */
   onPrompt: (text: string, delivery?: Delivery, extra?: PromptExtra) => Promise<boolean>
   /** Stops the run; with resume it goes on with waiting steering messages (plugin 0.2.123+). */
-  onAbort: (resume?: boolean) => void
-  onPermission: (requestID: string, decision: 'once' | 'always' | 'reject') => void
+  /** Resolves when the stop request finished (the Stop button spins until then). */
+  onAbort: (resume?: boolean) => void | Promise<void>
+  /** Resolves when the answer went through (the card's buttons spin until then). */
+  onPermission: (
+    requestID: string,
+    decision: 'once' | 'always' | 'reject',
+  ) => void | Promise<void | boolean>
   syncApi: SyncApi
   onSettings: (settings: Settings) => void
   onSync: (id: string) => void

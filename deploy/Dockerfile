@@ -29,7 +29,10 @@ RUN npm run build && npm run build:vscode
 FROM rust:1-alpine3.25 AS server
 RUN apk add --no-cache build-base
 ARG CARGO_BUILD_JOBS=2
+# The commit shown in the UI footer (docker.yml passes the git revision).
+ARG OSB_BUILD_COMMIT=
 ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS} \
+    OSB_BUILD_COMMIT=${OSB_BUILD_COMMIT} \
     RUSTFLAGS="-C target-feature=-crt-static"
 WORKDIR /src/server
 COPY Cargo.toml Cargo.lock build.rs ./

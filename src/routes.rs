@@ -93,7 +93,21 @@ struct SessionResponse {
 }
 
 async fn setup_status(State(state): State<AppState>) -> Result<Json<Value>> {
-    Ok(Json(json!({ "required": state.setup_required()? })))
+    Ok(Json(
+        json!({ "required": state.setup_required()?, "version": version() }),
+    ))
+}
+
+/// `0.2.0+abc1234`: the crate version and the commit it was built from
+/// (OSB_BUILD_COMMIT at build time; Docker sets it from the git revision).
+pub fn version() -> String {
+    let commit = option_env!("OSB_BUILD_COMMIT").unwrap_or("").trim();
+    let short: String = commit.chars().take(7).collect();
+    if short.is_empty() {
+        env!("CARGO_PKG_VERSION").to_owned()
+    } else {
+        format!("{}+{short}", env!("CARGO_PKG_VERSION"))
+    }
 }
 
 async fn setup(

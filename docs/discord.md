@@ -25,15 +25,15 @@ connection is opened, so nothing has to stay online besides the manager.
 | `session.done` | The session and all of its subagents are idle, with nothing waiting on a person |
 | `subagents.done` | Every subagent under a session is idle |
 | `session.idle_subagents_running` | The session's own reply ended while its subagents still run |
-| `permission.asked` | A permission request: **Allow once**, **Always allow**, **Deny** buttons |
-| `form.created` | A question: select menus (up to 4 multiple-choice questions) and **Submit**, or **Answer…** opening a Discord form for text answers (up to 5 questions). Larger forms link to the web UI |
+| `permission.asked` | A permission request with a menu: **Allow once**, **Always allow**, **Deny** |
+| `form.created` | A question: a menu per choice question (up to 8). One choice question answers as soon as you pick; more need **Submit**. Questions that take your own answer get an **Other…** entry that opens a popup; text and number questions use **✏️ Answer…** (up to 5 in one popup). Larger forms link to the web UI |
 | `session.idle` / `session.failed` / `session.interrupted` / `session.busy` | Run state changes |
 
 Permission requests and questions from subagents are always sent (they wait on a person);
 `session.*` run events of subagents only when the rule includes subagents.
 
-Every message links to the session. Once a request is answered, from Discord or anywhere else,
-its messages lose their buttons and say who answered. Failed answers are reported only to the
+Messages use Discord Components V2 (one coloured container, no embeds). Every message links to the session. Once a request is answered, from Discord or anywhere else,
+its messages keep the question, lose their menus and buttons, and say who answered. Failed answers are reported only to the
 person who clicked. Unanswered requests are forgotten after 7 days.
 
 ## Security

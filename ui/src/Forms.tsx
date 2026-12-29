@@ -203,11 +203,14 @@ function FieldInput({
 export function FormCard({
   form,
   busy,
+  sending = false,
   onReply,
   onCancel,
 }: {
   form: PendingForm
   busy: boolean
+  /** The answer (or dismissal) is on its way: Submit spins. */
+  sending?: boolean
   onReply: (answer: FormAnswer) => void
   onCancel: () => void
 }) {
@@ -266,7 +269,7 @@ export function FormCard({
     const typing = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA'
     if (event.key === 'Escape') {
       event.preventDefault()
-      onCancel()
+      if (!busy) onCancel()
       return
     }
     if (event.key === 'Enter' && !event.shiftKey && (!typing || target.tagName === 'INPUT')) {
@@ -343,10 +346,11 @@ export function FormCard({
         <Btn
           size="xs"
           variant="primary"
+          loading={sending}
           disabled={busy || blocked(field) || (last && missing)}
           onClick={next}
         >
-          {last ? 'Submit' : 'Next'}
+          {sending ? 'Sending…' : last ? 'Submit' : 'Next'}
         </Btn>
       </div>
     </div>

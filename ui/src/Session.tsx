@@ -77,6 +77,7 @@ import {
   ICON_SMALL,
   Picker,
   Popup,
+  SkeletonRows,
   Spinner,
   StatusDot,
   type PickItem,
@@ -151,6 +152,85 @@ function useNarrow() {
   return narrow
 }
 
+/* ---------- prompts on their way ---------- */
+
+/** A prompt sent from this composer that the transcript does not show yet. */
+type Outgoing = {
+  key: number
+  sessionID: string
+  text: string
+  delivery?: Delivery
+  extra?: PromptExtra
+  attachments: Pending[]
+  state: 'sending' | 'sent' | 'failed'
+  /** Still pending after 3 s. */
+  slow: boolean
+  sentAt?: number
+  /** User messages already in the transcript when it was sent. */
+  knownUsers: Set<string>
+}
+
+/** The dimmed bubble for an outgoing prompt: Sending…, Still sending…, or Not sent with Retry. */
+function PendingBubble({
+  item,
+  onRetry,
+  onDismiss,
+  retryDisabled,
+}: {
+  item: Outgoing
+  onRetry: () => void
+  onDismiss: () => void
+  retryDisabled?: boolean
+}) {
+  const failed = item.state === 'failed'
+  const files = item.attachments.length
+  return (
+    <div
+      className={'osb-msg-user-wrap osb-outgoing' + (failed ? ' is-failed' : '')}
+      aria-live="polite"
+    >
+      <div className={'osb-msg osb-msg-user' + (item.delivery === 'steer' ? ' is-steer' : '')}>
+        <div className="osb-msg-user-body">
+          <div className="osb-msg-user-text">
+            {splitUserText({ text: item.text }).text || item.text}
+          </div>
+          {files ? (
+            <div className="osb-outgoing-files">
+              {files} file{files === 1 ? '' : 's'} attached
+            </div>
+          ) : null}
+        </div>
+      </div>
+      <div className="osb-outgoing-status">
+        {failed ? (
+          <>
+            <span className="osb-outgoing-failed">Not sent</span>
+            <Btn size="xs" variant="outline" disabled={retryDisabled} onClick={onRetry}>
+              Retry
+            </Btn>
+            <Btn size="xs" variant="ghost" onClick={onDismiss}>
+              Dismiss
+            </Btn>
+          </>
+        ) : item.state === 'sent' ? (
+          <>
+            <Spinner />
+            <span>Sent, waiting for it to show…</span>
+          </>
+        ) : (
+          <>
+            <Spinner />
+            <span>
+              {item.slow ? 'Still sending… slow connection' : 'Sending…'}
+              {item.delivery === 'steer' ? ' (steer)' : item.delivery === 'queue' ? ' (queued)' : ''}
+            </span>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
 /* ---------- permission request ---------- */
 
 function PermissionCard({
@@ -162,8 +242,19 @@ function PermissionCard({
   onPermission: ManagerViewProps['onPermission']
   fromSubagent?: boolean
 }) {
+  // Which answer is on its way: its button spins, the others wait.
+  const [pending, setPending] = useState<'' | 'once' | 'always' | 'reject'>('')
+  const answer = async (decision: 'once' | 'always' | 'reject') => {
+    if (pending) return
+    setPending(decision)
+    try {
+      await onPermission(permission.id, decision)
+    } finally {
+      setPending('')
+    }
+  }
   return (
-    <div className="osb-perm" role="alert">
+    <div className={'osb-perm' + (pending ? ' is-pending' : '')} role="alert" aria-busy={!!pending}>
       <div className="osb-perm-head">
         <span className="osb-perm-label">
           {fromSubagent ? 'Subagent asks for permission' : 'Permission requested'}
@@ -182,18 +273,38 @@ function PermissionCard({
         </ul>
       ) : null}
       <div className="osb-perm-actions">
-        <Btn size="xs" variant="primary" onClick={() => onPermission(permission.id, 'once')}>
+        <Btn
+          size="xs"
+          variant="primary"
+          loading={pending === 'once'}
+          disabled={!!pending}
+          onClick={() => void answer('once')}
+        >
           Allow once
         </Btn>
-        <ConfirmButton
-          label="Always"
-          confirmLabel="Yes, always allow"
-          tone="primary"
-          onConfirm={() => onPermission(permission.id, 'always')}
-        />
-        <Btn size="xs" variant="outline" onClick={() => onPermission(permission.id, 'reject')}>
+        {pending === 'always' ? (
+          <Btn size="xs" variant="primary" loading>
+            Always
+          </Btn>
+        ) : (
+          <ConfirmButton
+            label="Always"
+            confirmLabel="Yes, always allow"
+            tone="primary"
+            disabled={!!pending}
+            onConfirm={() => void answer('always')}
+          />
+        )}
+        <Btn
+          size="xs"
+          variant="outline"
+          loading={pending === 'reject'}
+          disabled={!!pending}
+          onClick={() => void answer('reject')}
+        >
           Reject
         </Btn>
+        {pending ? <span className="osb-perm-sending">Sending…</span> : null}
       </div>
     </div>
   )
@@ -487,6 +598,11 @@ export function SessionPage(
   // A new default from Settings applies right away; a per-message choice still overrides.
   useEffect(() => setDelivery(prefs.delivery), [prefs.delivery, selectedSession])
   const [sending, setSending] = useState(false)
+  /** Prompts sent from here that the transcript does not show yet (see PendingBubble). */
+  const [outbox, setOutbox] = useState<Outgoing[]>([])
+  const [stopping, setStopping] = useState(false)
+  /** The form whose answer (or dismissal) is on its way. */
+  const [formPending, setFormPending] = useState('')
   const [working, setWorking] = useState('')
   const [popup, setPopup] = useState<PopupKind>(null)
   // Older plugins send no catalog frames: opening the model picker refetches a stale catalog.
@@ -516,6 +632,7 @@ export function SessionPage(
   const listRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true)
   const cardId = useRef(0)
+  const outboxKey = useRef(0)
 
   const plugins = usePlugins()
   const commands = useMemo(
@@ -677,12 +794,53 @@ export function SessionPage(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedSession])
 
+  /* ----- outgoing prompts: drop the bubble once the real message shows ----- */
+
+  const sameText = (a: string, b: string) => {
+    const norm = (v: string) => splitUserText({ text: v }).text.replace(/\s+/g, ' ').trim()
+    return norm(a) === norm(b)
+  }
+  useEffect(() => {
+    if (!outbox.length) return
+    const fresh = messages.filter((m) => m.role === 'user' && !m.delivery)
+    const inbox = inboxItems.filter((i) => i.type === 'user')
+    setOutbox((current) => {
+      const next = current.filter((item) => {
+        if (item.state !== 'sent') return true
+        if (item.sessionID !== selectedSession) return false
+        const shown =
+          fresh.some((m) => !item.knownUsers.has(m.id) && sameText(m.text, item.text)) ||
+          inbox.some((i) => sameText(i.text ?? '', item.text))
+        return !shown
+      })
+      return next.length === current.length ? current : next
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [messages, inboxItems, selectedSession])
+  // Fallback: a sent prompt that never matched (changed by a plugin, …) goes after a while.
+  const sentCount = outbox.filter((o) => o.state === 'sent').length
+  useEffect(() => {
+    if (!sentCount) return
+    const timer = window.setInterval(() => {
+      const now = Date.now()
+      setOutbox((current) => {
+        const next = current.filter((o) => o.state !== 'sent' || now - (o.sentAt ?? now) < 15_000)
+        return next.length === current.length ? current : next
+      })
+    }, 2000)
+    return () => window.clearInterval(timer)
+  }, [sentCount])
+
+  const mine = outbox.filter((o) => o.sessionID === selectedSession)
+  const queueOutbox = mine.filter((o) => o.delivery === 'queue')
+  const threadOutbox = mine.filter((o) => o.delivery !== 'queue')
+
   /* ----- follow new messages unless the reader scrolled up ----- */
 
   useEffect(() => {
     const el = listRef.current
     if (el && stickRef.current) el.scrollTop = el.scrollHeight
-  }, [messages, permissions, forms, cards, steered.length])
+  }, [messages, permissions, forms, cards, steered.length, outbox.length])
 
   /* ----- cards and commands ----- */
 
@@ -889,19 +1047,82 @@ export function SessionPage(
       return
     }
 
-    const ok = await onPrompt(value, running ? delivery : undefined, extra)
+    // Shown at once: the box empties and a dimmed bubble says it is on its way.
+    const item: Outgoing = {
+      key: ++outboxKey.current,
+      sessionID: selectedSession,
+      text: value,
+      delivery: running ? delivery : undefined,
+      extra,
+      attachments: attachRef.current,
+      state: 'sending',
+      slow: false,
+      knownUsers: new Set(messages.filter((m) => m.role === 'user').map((m) => m.id)),
+    }
+    stickRef.current = true
+    setText('')
+    setAttachments([])
+    setAttachError('')
+    setOutbox((current) => [...current, item])
+    await deliver(item)
+  }
 
+  /** Sends one outbox prompt; on failure the text and files go back into the composer. */
+  const deliver = async (item: Outgoing) => {
+    const patch = (next: Partial<Outgoing>) =>
+      setOutbox((current) => current.map((o) => (o.key === item.key ? { ...o, ...next } : o)))
+    patch({ state: 'sending', slow: false, sentAt: undefined })
+    setSending(true)
+    const slow = window.setTimeout(() => patch({ slow: true }), 3000)
+    const ok = await onPrompt(item.text, item.delivery, item.extra)
+    window.clearTimeout(slow)
     setSending(false)
     if (ok) {
-      stickRef.current = true
-      setText('')
-      clearAttachments()
-      // Refresh inbox immediately if supported
+      patch({ state: 'sent', sentAt: Date.now() })
       if (supportsNew && props.onInboxList) {
         props.onInboxList().then(setInboxItems).catch(() => {})
       }
+      return
+    }
+    patch({ state: 'failed', slow: false })
+    // Back into the composer unless something new was typed meanwhile.
+    setText((current) => (current.trim() ? current : item.text))
+    if (!attachRef.current.length && item.attachments.length) setAttachments(item.attachments)
+  }
+
+  const retry = (item: Outgoing) => {
+    if (sending) return
+    // The failed text was put back in the box; sending it again takes it out.
+    if (text.trim() === item.text) {
+      setText('')
+      if (attachRef.current.length === item.attachments.length) setAttachments([])
+    }
+    stickRef.current = true
+    void deliver(item)
+  }
+
+  const stop = async () => {
+    if (stopping) return
+    setStopping(true)
+    try {
+      await onAbort(steered.length > 0)
+    } finally {
+      setStopping(false)
     }
   }
+
+  const sendForm = async (formID: string, action: () => Promise<boolean>) => {
+    if (formPending) return
+    setFormPending(formID)
+    try {
+      await action()
+    } finally {
+      setFormPending('')
+    }
+  }
+
+  const dismiss = (item: Outgoing) =>
+    setOutbox((current) => current.filter((o) => o.key !== item.key))
 
   const pickCommand = (command: SlashCommand) => {
     const immediate = command.arg === 'none' || (command.arg === 'optional' && !command.hint)
@@ -1619,7 +1840,9 @@ export function SessionPage(
         <div className="osb-thread">
           {!hasSession ? (
             <Empty>Select a session from the sidebar.</Empty>
-          ) : messages.length === 0 && steered.length === 0 ? (
+          ) : messages.length === 0 && props.messagesLoading ? (
+            <SkeletonRows count={4} variant="bubble" label="Loading messages" />
+          ) : messages.length === 0 && steered.length === 0 && !threadOutbox.length ? (
             <Empty>No messages yet. Ask anything, or type / for commands.</Empty>
           ) : (
             <ShellJobsProvider value={shellJobs}>
@@ -1650,6 +1873,15 @@ export function SessionPage(
                     ? actionsFor(message.id)
                     : undefined
                 }
+              />
+            ))}
+            {threadOutbox.map((item) => (
+              <PendingBubble
+                key={item.key}
+                item={item}
+                retryDisabled={sending}
+                onRetry={() => retry(item)}
+                onDismiss={() => dismiss(item)}
               />
             ))}
             </ShellJobsProvider>
@@ -1758,7 +1990,7 @@ export function SessionPage(
             ) : null}
           </div>
         ) : null}
-        {queued.length > 0 ? (
+        {queued.length > 0 || queueOutbox.length > 0 ? (
           <div className="osb-queue" aria-label="Queued messages">
             <div className="osb-queue-head">
               <LuListOrdered {...ICON_SMALL} /> Queued
@@ -1793,6 +2025,15 @@ export function SessionPage(
                 </li>
               ))}
             </ul>
+            {queueOutbox.map((item) => (
+              <PendingBubble
+                key={item.key}
+                item={item}
+                retryDisabled={sending}
+                onRetry={() => retry(item)}
+                onDismiss={() => dismiss(item)}
+              />
+            ))}
           </div>
         ) : null}
         {cards.map((card) => {
@@ -1864,9 +2105,10 @@ export function SessionPage(
               <FormCard
                 key={form.id}
                 form={form}
-                busy={busy}
-                onReply={(answer) => void onFormReply(form.id, answer)}
-                onCancel={() => void onFormCancel(form.id)}
+                busy={busy || formPending === form.id}
+                sending={formPending === form.id}
+                onReply={(answer) => void sendForm(form.id, () => onFormReply(form.id, answer))}
+                onCancel={() => void sendForm(form.id, () => onFormCancel(form.id))}
               />
             ))}
           </div>
@@ -1895,7 +2137,8 @@ export function SessionPage(
           subagents={catalog?.subagents}
           onFilesFind={props.onFilesFind}
           onSubmit={() => void submit()}
-          onStop={() => onAbort(steered.length > 0)}
+          stopping={stopping}
+          onStop={() => void stop()}
           onPickCommand={pickCommand}
           onPlus={() => setPopup(popup === 'plus' ? null : 'plus')}
           agentLabel={agentName}

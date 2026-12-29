@@ -1,0 +1,727 @@
+//! Agent network (docs/agent-network.md): an agent on one computer runs a
+//! session on another. Computers never talk to each other; the manager relays
+//! every call and checks the admin's grant for that direction each time.
+//!
+//! The caller is the computer whose control socket sent the frame (never a
+//! field of the request). The target only needs OpenCode's HTTP API
+//! (`api.request`), so any OSB plugin version works there.
+
+use crate::{ApiError, AppState, Result};
+use axum::{extract::State, http::HeaderMap, routing::get, Json, Router};
+use duckdb::{params, OptionalExt};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::time::Duration;
+
+pub const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS network_grants (
+    id INTEGER PRIMARY KEY,
+    body TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS network_tasks (
+    id TEXT PRIMARY KEY,
+    from_client TEXT NOT NULL,
+    to_client TEXT NOT NULL,
+    session TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    status TEXT NOT NULL,
+    result TEXT,
+    since BIGINT NOT NULL DEFAULT 0,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL
+);
+"#;
+
+const MAX_GRANTS: usize = 200;
+const MAX_PROMPT: usize = 64 * 1024;
+const MAX_RESULT: usize = 32 * 1024;
+/// Longest a waiting call stays open (the plugin's tool waits as long).
+const WAIT: Duration = Duration::from_secs(30 * 60);
+/// How often a waiting call checks the target.
+const POLL: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Grant {
+    pub from_client: String,
+    pub to_client: String,
+    /// Agents the caller may pick; empty: the target's default agent only.
+    pub agents: Vec<String>,
+    pub edit: bool,
+    pub shell: bool,
+    /// Folder the remote session works in; empty: the target's default.
+    pub directory: String,
+    pub enabled: bool,
+    /// Shown to the calling agent, e.g. "Production server for the shop".
+    pub note: String,
+}
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/network/grants", get(get_grants).put(put_grants))
+        .route("/api/network/tasks", get(get_tasks))
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or_default()
+}
+
+fn line_ok(value: &str, max: usize) -> bool {
+    value.len() <= max && !value.chars().any(char::is_control)
+}
+
+fn load(state: &AppState) -> Result<Vec<Grant>> {
+    let conn = state.db.lock()?;
+    let body: Option<String> = conn
+        .query_row("SELECT body FROM network_grants WHERE id = 1", [], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    Ok(body
+        .and_then(|b| serde_json::from_str(&b).ok())
+        .unwrap_or_default())
+}
+
+fn validate(grants: &mut [Grant]) -> Result<()> {
+    let bad = |m: String| Err(ApiError::bad_request(m));
+    if grants.len() > MAX_GRANTS {
+        return bad(format!("At most {MAX_GRANTS} links"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for grant in grants.iter_mut() {
+        grant.from_client = grant.from_client.trim().to_owned();
+        grant.to_client = grant.to_client.trim().to_owned();
+        grant.directory = grant.directory.trim().to_owned();
+        grant.note = grant.note.trim().to_owned();
+        grant.agents = grant
+            .agents
+            .iter()
+            .map(|a| a.trim().to_owned())
+            .filter(|a| !a.is_empty())
+            .collect();
+        if grant.from_client.is_empty() || grant.to_client.is_empty() {
+            return bad("Pick both computers".into());
+        }
+        if grant.from_client == grant.to_client {
+            return bad("A computer can't link to itself".into());
+        }
+        if !line_ok(&grant.from_client, 64) || !line_ok(&grant.to_client, 64) {
+            return bad("Invalid computer".into());
+        }
+        if !seen.insert((grant.from_client.clone(), grant.to_client.clone())) {
+            return bad("Each direction can be linked once".into());
+        }
+        if grant.agents.len() > 20 || grant.agents.iter().any(|a| !line_ok(a, 64)) {
+            return bad("Up to 20 agent names".into());
+        }
+        if !line_ok(&grant.directory, 4096)
+            || (!grant.directory.is_empty() && !grant.directory.starts_with('/'))
+        {
+            return bad("The folder must be an absolute path".into());
+        }
+        if !line_ok(&grant.note, 300) {
+            return bad("The note is up to 300 characters".into());
+        }
+    }
+    Ok(())
+}
+
+async fn get_grants(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
+    state.authorize_admin(&headers)?;
+    Ok(Json(json!({ "grants": load(&state)? })))
+}
+
+async fn put_grants(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>> {
+    state.authorize_admin(&headers)?;
+    let mut grants: Vec<Grant> = serde_json::from_value(body["grants"].clone())
+        .map_err(|_| ApiError::bad_request("Invalid links"))?;
+    validate(&mut grants)?;
+    {
+        let conn = state.db.lock()?;
+        conn.execute(
+            "INSERT INTO network_grants (id, body) VALUES (1, ?1)
+             ON CONFLICT (id) DO UPDATE SET body = excluded.body",
+            [serde_json::to_string(&grants).unwrap_or_default()],
+        )?;
+    }
+    Ok(Json(json!({ "grants": grants })))
+}
+
+async fn get_tasks(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
+    state.authorize_admin(&headers)?;
+    let conn = state.db.lock()?;
+    let mut statement = conn.prepare(
+        "SELECT id, from_client, to_client, session, agent, prompt, status, result, created_at, updated_at
+         FROM network_tasks ORDER BY created_at DESC LIMIT 100",
+    )?;
+    let rows = statement
+        .query_map([], |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?, "from_client": r.get::<_, String>(1)?,
+                "to_client": r.get::<_, String>(2)?, "session": r.get::<_, String>(3)?,
+                "agent": r.get::<_, String>(4)?,
+                "prompt": cut(&r.get::<_, String>(5)?, 300),
+                "status": r.get::<_, String>(6)?,
+                "result": r.get::<_, Option<String>>(7)?.map(|t| cut(&t, 600)),
+                "created_at": r.get::<_, i64>(8)?, "updated_at": r.get::<_, i64>(9)?,
+            }))
+        })?
+        .collect::<duckdb::Result<Vec<_>>>()?;
+    Ok(Json(json!({ "tasks": rows })))
+}
+
+fn cut(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/* ---------- permissions for the remote session ---------- */
+
+/// Session rules from a grant: edits and shell are denied unless granted.
+/// Evaluated after the agent's own rules; the last matching rule wins.
+pub fn session_rules(grant: &Grant) -> Vec<Value> {
+    let mut rules = Vec::new();
+    if !grant.edit {
+        for action in ["edit", "write", "patch", "apply_patch", "multiedit"] {
+            rules.push(json!({ "action": action, "resource": "*", "effect": "deny" }));
+        }
+    }
+    if !grant.shell {
+        for action in ["bash", "shell"] {
+            rules.push(json!({ "action": action, "resource": "*", "effect": "deny" }));
+        }
+    }
+    rules
+}
+
+/// The grant for `from` → `to`, enabled.
+fn grant_for(state: &AppState, from: &str, to: &str) -> std::result::Result<Grant, String> {
+    load(state)
+        .map_err(|e| e.message().to_owned())?
+        .into_iter()
+        .find(|g| g.from_client == from && g.to_client == to && g.enabled)
+        .ok_or_else(|| "This computer has no access to that device".to_owned())
+}
+
+/* ---------- calls from a computer's control socket ---------- */
+
+/// A `network.*` request frame from computer `from`. Answers on its socket.
+pub fn handle_frame(state: &AppState, from: &str, generation: &str, frame: &Value) {
+    let Some(id) = frame["id"].as_str().map(str::to_owned) else {
+        return;
+    };
+    let method = frame["method"].as_str().unwrap_or_default().to_owned();
+    let params = frame["params"].clone();
+    let state = state.clone();
+    let from = from.to_owned();
+    let generation = generation.to_owned();
+    tokio::spawn(async move {
+        let result = match method.as_str() {
+            "network.devices" => devices(&state, &from),
+            "network.task" => task(&state, &from, &params).await,
+            "network.status" => status(&state, &from, &params).await,
+            _ => Err("Unknown network call".to_owned()),
+        };
+        let reply = match result {
+            Ok(value) => json!({ "type": "network.reply", "id": id, "result": value }),
+            Err(error) => json!({ "type": "network.reply", "id": id, "error": error }),
+        };
+        let _ = state.bridge.send_frame(&from, &generation, reply);
+    });
+}
+
+fn devices(state: &AppState, from: &str) -> std::result::Result<Value, String> {
+    let grants = load(state).map_err(|e| e.message().to_owned())?;
+    let clients = state.list_clients().map_err(|e| e.message().to_owned())?;
+    let list: Vec<Value> = grants
+        .iter()
+        .filter(|g| g.from_client == from && g.enabled)
+        .filter_map(|g| {
+            let client = clients.iter().find(|c| c.id == g.to_client)?;
+            Some(json!({
+                "device": client.name, "id": client.id, "online": client.online,
+                "agents": g.agents, "edit": g.edit, "shell": g.shell,
+                "directory": g.directory, "note": g.note,
+            }))
+        })
+        .collect();
+    Ok(json!(list))
+}
+
+/// Finds the target by id or (unique) name among this computer's grants.
+fn target(
+    state: &AppState,
+    from: &str,
+    device: &str,
+) -> std::result::Result<(String, Grant), String> {
+    let grants = load(state).map_err(|e| e.message().to_owned())?;
+    let clients = state.list_clients().map_err(|e| e.message().to_owned())?;
+    let mine: Vec<&Grant> = grants
+        .iter()
+        .filter(|g| g.from_client == from && g.enabled)
+        .collect();
+    let matches: Vec<&&Grant> = mine
+        .iter()
+        .filter(|g| {
+            g.to_client == device
+                || clients
+                    .iter()
+                    .any(|c| c.id == g.to_client && c.name.eq_ignore_ascii_case(device))
+        })
+        .collect();
+    match matches.as_slice() {
+        [grant] => Ok((grant.to_client.clone(), (**grant).clone())),
+        [] => Err(format!(
+            "No access to “{}”. Call osb_devices for the devices you can use.",
+            cut(device, 80)
+        )),
+        _ => Err("Several devices have that name; use its id".into()),
+    }
+}
+
+/// OpenCode's HTTP API on `client` through `api.request`.
+async fn api(
+    state: &AppState,
+    client: &str,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    directory: &str,
+) -> std::result::Result<Value, String> {
+    let mut params = json!({ "method": method, "path": path });
+    if let Some(body) = body {
+        params["body"] = body;
+    }
+    if !directory.is_empty() {
+        params["directory"] = json!(directory);
+    }
+    crate::bridge::validate_rpc("api.request", &params).map_err(|e| e.message().to_owned())?;
+    let response = state
+        .bridge
+        .call(client, "api.request".into(), params)
+        .await
+        .map_err(|e| e.message().to_owned())?;
+    let status = response["status"].as_u64().unwrap_or(0);
+    if !(200..300).contains(&status) {
+        let detail = response["data"]["error"]["message"]
+            .as_str()
+            .or(response["data"]["message"].as_str())
+            .or(response["text"].as_str())
+            .unwrap_or("");
+        return Err(format!(
+            "The device's OpenCode answered {status} {}",
+            cut(detail, 200)
+        ));
+    }
+    // OpenCode wraps results as `{ "data": … }` (lists add a cursor).
+    let body = &response["data"];
+    Ok(body.get("data").cloned().unwrap_or_else(|| body.clone()))
+}
+
+fn new_id() -> String {
+    format!("rt_{}", uuid::Uuid::new_v4().simple())
+}
+
+fn save_task(state: &AppState, row: &TaskRow) {
+    if let Ok(conn) = state.db.lock() {
+        let _ = conn.execute(
+            "INSERT INTO network_tasks
+             (id, from_client, to_client, session, agent, prompt, status, result, since, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT (id) DO UPDATE SET status = excluded.status, result = excluded.result,
+               prompt = excluded.prompt, since = excluded.since, updated_at = excluded.updated_at",
+            params![
+                row.id,
+                row.from,
+                row.to,
+                row.session,
+                row.agent,
+                row.prompt,
+                row.status,
+                row.result,
+                row.since,
+                row.created,
+                now_ms()
+            ],
+        );
+    }
+}
+
+#[derive(Clone, Debug)]
+struct TaskRow {
+    id: String,
+    from: String,
+    to: String,
+    session: String,
+    agent: String,
+    prompt: String,
+    status: String,
+    result: Option<String>,
+    created: i64,
+    /// The session's `time.idle` before this prompt: done means a newer idle.
+    since: i64,
+}
+
+fn load_task(state: &AppState, id: &str) -> Option<TaskRow> {
+    let conn = state.db.lock().ok()?;
+    conn.query_row(
+        "SELECT id, from_client, to_client, session, agent, prompt, status, result, created_at, since
+         FROM network_tasks WHERE id = ?1",
+        [id],
+        |r| {
+            Ok(TaskRow {
+                id: r.get(0)?,
+                from: r.get(1)?,
+                to: r.get(2)?,
+                session: r.get(3)?,
+                agent: r.get(4)?,
+                prompt: r.get(5)?,
+                status: r.get(6)?,
+                result: r.get(7)?,
+                created: r.get(8)?,
+                since: r.get(9)?,
+            })
+        },
+    )
+    .optional()
+    .ok()
+    .flatten()
+}
+
+/// `{device, prompt, agent?, background?, task?}`: a new remote session, or a
+/// follow-up prompt in an earlier task's session.
+async fn task(state: &AppState, from: &str, params: &Value) -> std::result::Result<Value, String> {
+    let prompt = params["prompt"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    if prompt.is_empty() || prompt.len() > MAX_PROMPT {
+        return Err("Write the prompt (up to 64 KiB)".into());
+    }
+    let background = params["background"].as_bool().unwrap_or(false);
+    let mut row = if let Some(id) = params["task"].as_str().filter(|t| !t.is_empty()) {
+        // Follow-up: the same session, still under a valid grant.
+        let row = load_task(state, id)
+            .filter(|r| r.from == from)
+            .ok_or("Unknown task")?;
+        grant_for(state, from, &row.to)?;
+        TaskRow {
+            prompt: prompt.clone(),
+            status: "running".into(),
+            result: None,
+            ..row
+        }
+    } else {
+        let device = params["device"].as_str().unwrap_or_default();
+        let (to, grant) = target(state, from, device)?;
+        let agent = params["agent"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        if !agent.is_empty() && !grant.agents.iter().any(|a| a == &agent) {
+            return Err(if grant.agents.is_empty() {
+                "This link only allows the device's default agent".into()
+            } else {
+                format!("Allowed agents here: {}", grant.agents.join(", "))
+            });
+        }
+        let agent = if agent.is_empty() {
+            grant.agents.first().cloned().unwrap_or_default()
+        } else {
+            agent
+        };
+        let caller = state.client_name(from).unwrap_or_else(|_| from.to_owned());
+        let mut body = json!({
+            "title": cut(&format!("From {caller}: {prompt}"), 120),
+            "permissions": session_rules(&grant),
+            "metadata": { "osb": { "network": true, "from": from } },
+        });
+        if !agent.is_empty() {
+            body["agent"] = json!(agent);
+        }
+        if !grant.directory.is_empty() {
+            body["location"] = json!({ "directory": grant.directory });
+        }
+        let created = api(
+            state,
+            &to,
+            "POST",
+            "/api/session",
+            Some(body),
+            &grant.directory,
+        )
+        .await?;
+        let session = created["id"]
+            .as_str()
+            .ok_or("The device did not create a session")?
+            .to_owned();
+        TaskRow {
+            id: new_id(),
+            from: from.to_owned(),
+            to,
+            session,
+            agent,
+            prompt: prompt.clone(),
+            status: "running".into(),
+            result: None,
+            created: now_ms(),
+            since: 0,
+        }
+    };
+    if let Ok(info) = api(
+        state,
+        &row.to,
+        "GET",
+        &format!("/api/session/{}", row.session),
+        None,
+        "",
+    )
+    .await
+    {
+        row.since = info["time"]["idle"].as_i64().unwrap_or(0);
+    }
+    api(
+        state,
+        &row.to,
+        "POST",
+        &format!("/api/session/{}/prompt", row.session),
+        Some(json!({ "text": prompt, "delivery": "queue" })),
+        "",
+    )
+    .await?;
+    save_task(state, &row);
+    if background {
+        return Ok(describe(state, &row));
+    }
+    wait(state, &mut row).await;
+    Ok(describe(state, &row))
+}
+
+fn describe(state: &AppState, row: &TaskRow) -> Value {
+    let base = state.config.public_url.trim_end_matches('/');
+    json!({
+        "task": row.id,
+        "device": state.client_name(&row.to).unwrap_or_else(|_| row.to.clone()),
+        "agent": row.agent,
+        "status": row.status,
+        "result": row.result,
+        "link": format!("{base}/c/{}/s/{}", row.to, row.session),
+    })
+}
+
+/// Waits (up to 30 min) until the remote session is idle, then stores the
+/// last assistant reply.
+async fn wait(state: &AppState, row: &mut TaskRow) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    // Let the prompt start before the first idle check.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    loop {
+        match check(state, row).await {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(error) => {
+                row.status = "failed".into();
+                row.result = Some(error);
+                save_task(state, row);
+                return;
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            row.status = "running".into();
+            row.result =
+                Some("Still running after 30 minutes. Check later with osb_remote_status.".into());
+            return;
+        }
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// One look at the remote session: done (with the reply stored) or not.
+async fn check(state: &AppState, row: &mut TaskRow) -> std::result::Result<bool, String> {
+    let info = api(
+        state,
+        &row.to,
+        "GET",
+        &format!("/api/session/{}", row.session),
+        None,
+        "",
+    )
+    .await
+    .map_err(|_| "The remote session is gone".to_owned())?;
+    let active = api(state, &row.to, "GET", "/api/session/active", None, "").await?;
+    let idle = info["time"]["idle"].as_i64().unwrap_or(0);
+    if busy(&info, &active, &row.session) || idle <= row.since {
+        return Ok(false);
+    }
+    let messages = api(
+        state,
+        &row.to,
+        "GET",
+        &format!("/api/session/{}/message", row.session),
+        None,
+        "",
+    )
+    .await?;
+    let (status, text) = last_reply(&messages);
+    row.status = status.into();
+    row.result = Some(cut(&text, MAX_RESULT));
+    save_task(state, row);
+    Ok(true)
+}
+
+/// Running: listed as active, or started (`time.busy`) after it last went idle.
+fn busy(session: &Value, active: &Value, id: &str) -> bool {
+    let started = session["time"]["busy"].as_i64();
+    let idle = session["time"]["idle"].as_i64();
+    active.as_object().is_some_and(|map| map.contains_key(id))
+        || matches!((started, idle), (Some(b), Some(i)) if b > i)
+        || (started.is_some() && idle.is_none())
+}
+
+/// The final assistant text of a message list (OpenCode's `/message`: newest first).
+fn last_reply(messages: &Value) -> (&'static str, String) {
+    let Some(list) = messages.as_array() else {
+        return ("done", String::new());
+    };
+    for message in list {
+        let kind = message["type"].as_str().unwrap_or("");
+        if kind == "user" {
+            // Nothing after the prompt: no reply.
+            break;
+        }
+        if kind != "assistant" {
+            continue;
+        }
+        if let Some(error) = message["error"]["message"].as_str() {
+            return ("failed", error.to_owned());
+        }
+        let mut text = String::new();
+        collect_text(&message["content"], &mut text);
+        if !text.trim().is_empty() {
+            return ("done", text.trim().to_owned());
+        }
+    }
+    ("done", String::new())
+}
+
+fn collect_text(node: &Value, out: &mut String) {
+    match node {
+        Value::Array(list) => list.iter().for_each(|v| collect_text(v, out)),
+        Value::Object(map) if map.get("type").and_then(Value::as_str) == Some("text") => {
+            if let Some(text) = map.get("text").and_then(Value::as_str) {
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(text);
+            }
+        }
+        _ => {}
+    }
+}
+
+async fn status(
+    state: &AppState,
+    from: &str,
+    params: &Value,
+) -> std::result::Result<Value, String> {
+    let id = params["task"].as_str().unwrap_or_default();
+    let mut row = load_task(state, id)
+        .filter(|r| r.from == from)
+        .ok_or("Unknown task")?;
+    if row.status == "running" {
+        check(state, &mut row).await?;
+    }
+    Ok(describe(state, &row))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grant(from: &str, to: &str) -> Grant {
+        Grant {
+            from_client: from.into(),
+            to_client: to.into(),
+            enabled: true,
+            ..Grant::default()
+        }
+    }
+
+    #[test]
+    fn grants_are_checked() {
+        let mut ok = vec![grant("a", "b"), grant("b", "a")];
+        assert!(validate(&mut ok).is_ok(), "both directions are separate");
+        assert!(validate(&mut [grant("a", "a")]).is_err(), "itself");
+        assert!(
+            validate(&mut [grant("a", "b"), grant("a", "b")]).is_err(),
+            "twice"
+        );
+        let mut relative = grant("a", "b");
+        relative.directory = "srv/app".into();
+        assert!(validate(&mut [relative]).is_err());
+        let mut agents = grant("a", "b");
+        agents.agents = vec![" explore ".into(), "".into()];
+        let mut list = [agents];
+        validate(&mut list).unwrap();
+        assert_eq!(list[0].agents, ["explore"]);
+    }
+
+    #[test]
+    fn rules_deny_what_the_grant_does_not_allow() {
+        let mut g = grant("a", "b");
+        let actions = |g: &Grant| -> Vec<String> {
+            session_rules(g)
+                .iter()
+                .map(|r| r["action"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert!(actions(&g).contains(&"edit".into()) && actions(&g).contains(&"bash".into()));
+        g.edit = true;
+        assert!(!actions(&g).contains(&"edit".into()) && actions(&g).contains(&"bash".into()));
+        g.shell = true;
+        assert!(actions(&g).is_empty());
+    }
+
+    #[test]
+    fn the_last_assistant_text_is_the_result() {
+        // Real shape: newest first, an idle marker before the reply.
+        let messages = json!([
+            { "type": "idle", "outcome": "succeeded" },
+            { "type": "assistant", "content": [{ "type": "text", "text": "Deployed v2" }, { "type": "tool" }] },
+            { "type": "assistant", "content": [{ "type": "text", "text": "older" }] },
+            { "type": "user", "text": "deploy" },
+        ]);
+        assert_eq!(last_reply(&messages), ("done", "Deployed v2".into()));
+        let failed = json!([{ "type": "assistant", "error": { "message": "rate limited" } }]);
+        assert_eq!(last_reply(&failed).0, "failed");
+        let none = json!([{ "type": "user", "text": "x" }, { "type": "assistant", "content": [{ "type": "text", "text": "previous task" }] }]);
+        assert_eq!(last_reply(&none).1, "", "a reply from before this prompt");
+    }
+
+    #[test]
+    fn busy_follows_the_session_times() {
+        let s = |busy: i64, idle: i64| json!({ "time": { "busy": busy, "idle": idle } });
+        assert!(busy(&s(20, 10), &json!({}), "x"));
+        assert!(!busy(&s(10, 20), &json!({}), "x"));
+        assert!(busy(
+            &s(10, 20),
+            &json!({ "x": { "type": "running" } }),
+            "x"
+        ));
+        assert!(!busy(&json!({ "time": {} }), &json!({}), "x"), "never ran");
+    }
+}

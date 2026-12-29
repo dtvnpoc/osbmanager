@@ -63,6 +63,7 @@ pub fn router() -> Router<AppState> {
         .merge(crate::discord::routes())
         .merge(crate::automations::routes())
         .merge(crate::plugin_updates::routes())
+        .merge(crate::network::routes())
         .merge(crate::sandbox::routes())
         .merge(crate::code::routes())
         .merge(crate::vscode_profile::routes())
@@ -938,11 +939,19 @@ async fn events_socket(
 }
 
 /// Browser live updates; authenticated by the first frame, never the URL.
-async fn ui_socket(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
+async fn ui_socket(
+    State(state): State<AppState>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    // `?compress=zlib`: every frame to the browser is the next chunk of one zlib stream.
+    let zlib = query
+        .as_deref()
+        .is_some_and(|q| q.split('&').any(|p| p == "compress=zlib"));
     // RPC frames carry prompts with attachments, so the same limit as the RPC route.
     upgrade
         .max_message_size(compression::MAX_MESSAGE_BYTES)
-        .on_upgrade(move |socket| crate::live::run_browser(state, socket))
+        .on_upgrade(move |socket| crate::live::run_browser(state, socket, zlib))
         .into_response()
 }
 
@@ -966,6 +975,12 @@ fn handle_client_frame(
                 crate::discord::dispatch(state, &transitions);
                 crate::automations::dispatch(state, &transitions);
                 crate::webhooks::dispatch(state, transitions);
+            }
+        }
+        // Agent network calls from this computer (plugin 0.2.126+).
+        Some("network.request") => {
+            if state.bridge.current_generation(client_id).as_deref() == Some(generation) {
+                crate::network::handle_frame(state, client_id, generation, &frame);
             }
         }
         Some("catalog") => {

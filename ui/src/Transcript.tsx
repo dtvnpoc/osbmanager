@@ -1,5 +1,5 @@
 import { usePrefs } from './prefs'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Markdown } from './Markdown'
 import './message-extras.css'
@@ -630,7 +630,8 @@ function UserMessage({
   )
 }
 
-export function MessageView({
+/** One transcript row. Memoized: rows only re-render when their own message or props change. */
+export const MessageView = memo(function MessageView({
   message,
   actions,
   reverted,
@@ -730,4 +731,4 @@ export function MessageView({
       ) : null}
     </div>
   )
-}
+})

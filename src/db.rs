@@ -94,6 +94,7 @@ impl Database {
         connection.execute_batch(crate::discord::SCHEMA)?;
         connection.execute_batch(crate::automations::SCHEMA)?;
         connection.execute_batch(crate::plugin_updates::SCHEMA)?;
+        connection.execute_batch(crate::network::SCHEMA)?;
         connection.execute_batch(crate::apps::SCHEMA)?;
         connection.execute_batch(crate::unified::SCHEMA)?;
         connection.execute_batch(crate::git_profile::SCHEMA)?;

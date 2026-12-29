@@ -15,9 +15,29 @@
   display: flex;
   flex-direction: column;
   width: min(420px, 100vw);
-  border-left: 1px solid #2c2c2c;
-  background: #161616;
+  border-left: 1px solid var(--line);
+  background: #121212;
   box-shadow: -12px 0 32px rgba(0, 0, 0, 0.45);
+}
+
+/* Wide screens: a solid block beside the chat (same frame as the changes panel), no scrim. */
+.osb-btw.is-docked {
+  position: relative;
+  inset: auto;
+  z-index: auto;
+  flex: none;
+  width: clamp(340px, 30%, 460px);
+  min-height: 0;
+  box-shadow: none;
+  animation: osb-sp-in 0.18s ease-out;
+}
+
+/* Code in this panel uses the neutral palette, not the cyan and blue of the chat theme. */
+.osb-btw .osb-md :where(.hljs-attr, .hljs-attribute, .hljs-property, .hljs-variable, .hljs-template-variable, .hljs-title, .hljs-title.function_) {
+  color: #d4d4d4;
+}
+.osb-btw .osb-md :where(.hljs-string) {
+  color: #a7d7b5;
 }
 
 .osb-btw-head {
@@ -26,11 +46,13 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  padding: 12px 12px 10px 14px;
+  height: 40px;
+  padding: 0 8px 0 12px;
   border-bottom: 1px solid var(--line);
 }
 
 .osb-btw-title {
+  flex: none;
   font-weight: 600;
 }
 
@@ -134,7 +156,7 @@
   min-width: 0;
   height: 36px;
   padding: 0 12px;
-  border: 1px solid #2c2c2c;
+  border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--pill);
   color: var(--text);
@@ -169,12 +191,16 @@
 }
 
 @media (max-width: 768px) {
-  .osb-btw {
+  .osb-btw,
+  .osb-btw.is-docked {
+    position: fixed;
+    inset: auto 0 0 0;
+    z-index: 61;
     top: auto;
     left: 0;
     width: 100%;
     height: min(80dvh, 640px);
-    border-top: 1px solid #2c2c2c;
+    border-top: 1px solid var(--line);
     border-left: 0;
     border-radius: 14px 14px 0 0;
     box-shadow: 0 -12px 32px rgba(0, 0, 0, 0.5);

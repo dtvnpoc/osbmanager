@@ -3767,3 +3767,41 @@ button.osb-pl-pill {
   color: var(--faint);
   font-size: 11.5px;
 }
+
+/* ---------- composer: long text counter ---------- */
+
+.osb-composer-count {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px 10px;
+  padding: 0 10px 4px;
+  color: var(--faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.osb-composer-count.is-near {
+  color: var(--warn);
+}
+.osb-composer-count.is-over {
+  justify-content: space-between;
+  color: var(--bad);
+}
+.osb-composer-asfile {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid #5a2a2a;
+  border-radius: 6px;
+  background: #2a1616;
+  color: #fca5a5;
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.osb-composer-asfile:hover:not(:disabled) {
+  background: #3a1d1d;
+}

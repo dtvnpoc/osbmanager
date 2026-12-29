@@ -604,9 +604,41 @@ pub fn validate_rpc(method: &str, params: &Value) -> Result<()> {
 
     if valid {
         Ok(())
+    } else if method == "sessions.prompt" {
+        Err(ApiError::bad_request(prompt_problem(&rules)))
     } else {
         Err(ApiError::bad_request("Invalid or unsupported RPC"))
     }
+}
+
+/// Why a prompt was refused, in words the person sending it can act on.
+fn prompt_problem(rules: &RpcParams) -> String {
+    let text = rules
+        .params
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if text.len() > PROMPT {
+        return format!(
+            "The message is {} KB; the limit is {} KB. Send the text as a file attachment.",
+            text.len().div_ceil(1024),
+            PROMPT / 1024
+        );
+    }
+    for field in ["files", "agents", "skills"] {
+        if rules
+            .params
+            .get(field)
+            .and_then(Value::as_array)
+            .is_some_and(|items| items.len() > 20)
+        {
+            return format!("At most 20 {field} can be mentioned in one message");
+        }
+    }
+    if !rules.attachments("attachments") {
+        return "The attachments are too big or not supported".into();
+    }
+    "Invalid message (mentions or options)".into()
 }
 
 struct RpcParams<'a> {
@@ -796,6 +828,11 @@ mod tests {
         assert!(validate_rpc("sessions.list", &json!({})).is_ok());
         assert!(validate_rpc("sessions.prompt", &json!({"sessionID": "s", "text": "hi"})).is_ok());
         assert!(validate_rpc("shell.exec", &json!({})).is_err());
+        let long = validate_rpc(
+            "sessions.prompt",
+            &json!({"sessionID": "s", "text": "x".repeat(PROMPT + 1)}),
+        );
+        assert!(long.unwrap_err().message().contains("the limit is 64 KB"));
         assert!(validate_rpc("sessions.list", &json!({"directory": "/"})).is_err());
         let ok = |m: &str, p: Value| validate_rpc(m, &p).is_ok();
         assert!(ok("transfer.export", json!({"sessionID": "s"})));

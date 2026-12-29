@@ -59,6 +59,23 @@ function downloadJson(name: string, data: unknown) {
 }
 
 /** Older plugins may leave fields out; make sure the UI always sees a string. */
+/**
+ * The manager answers any prompt it won't relay with one generic 400. Name the usual causes
+ * so the user knows what to change; other errors keep the server's own words.
+ */
+function explainPromptError(caught: unknown): unknown {
+  if (!(caught instanceof HttpError)) return caught
+  // Older managers give no reason; newer ones say exactly what is wrong.
+  if (caught.status === 400 && /invalid or unsupported rpc/i.test(caught.message))
+    return new HttpError(
+      'The manager refused this message: it may be over 64 KB, mention more than 20 files, agents or skills, or attach files that are too big. Shorten it or send the text as a file attachment.',
+      caught.status,
+    )
+  if (caught.status === 413)
+    return new HttpError('The message is too large to send. Send the text as a file attachment instead.', 413)
+  return caught
+}
+
 function normalizeMessages(messages: Message[]): Message[] {
   return messages.map((message) => ({
     ...message,
@@ -255,9 +272,7 @@ export default function App() {
 
   const rpc = useCallback(
     async <T,>(clientId: string, method: string, params: Record<string, unknown> = {}) => {
-      // Over the live socket when it's up: one connection instead of a POST per call.
-      const viaSocket = live.rpc<T>(clientId, method, params, 35_000)
-      if (viaSocket) return viaSocket
+      // Plain HTTP: calls run in parallel and never queue behind live updates.
       const response = await api<{ result: T }>(
         `/api/clients/${encodeURIComponent(clientId)}/rpc`,
         'POST',
@@ -953,7 +968,7 @@ export default function App() {
   async function sessionCall<T>(
     method: string,
     params: Record<string, unknown> = {},
-    options: { long?: boolean; onResult?: (result: T) => void } = {},
+    options: { long?: boolean; onResult?: (result: T) => void; prompt?: boolean } = {},
   ): Promise<boolean> {
     const requestToken = tokenRef.current
     const clientId = clientRef.current
@@ -973,7 +988,7 @@ export default function App() {
       }
       return true
     } catch (caught) {
-      handleError(caught, requestToken)
+      handleError(options.prompt ? explainPromptError(caught) : caught, requestToken)
       return false
     }
   }
@@ -1414,10 +1429,12 @@ export default function App() {
         }}
         onPrompt={async (text: string, delivery?: Delivery, extra?: PromptExtra) => {
           if (actionRef.current) {
+            // Said out loud: a silent false looked like "sending does nothing".
+            setError('Another action is still running. Wait a moment, then press Retry.')
             return false
           }
           const params = { text, ...(delivery ? { delivery } : {}), ...(extra ?? {}) }
-          const ok = await sessionCall('sessions.prompt', params)
+          const ok = await sessionCall('sessions.prompt', params, { prompt: true })
           if (ok) {
             setNotice('Prompt sent')
             void refreshSession()

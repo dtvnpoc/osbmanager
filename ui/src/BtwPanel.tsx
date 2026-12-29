@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { LuCopy, LuMessageCircleQuestion, LuSendHorizontal, LuX } from 'react-icons/lu'
+import { LuCopy, LuMessageCircleQuestion, LuSendHorizontal, LuTrash2, LuX } from 'react-icons/lu'
 import { Markdown } from './Markdown'
 import { ICON_SMALL, Spinner } from './ui'
 import { formatCost } from './format'
@@ -19,7 +19,9 @@ export type BtwEntry = {
  * question asked in this session, newest last. Answers are one-shot and never added
  * to the conversation.
  */
-export function BtwPanel({ entries, onAsk, onClose, onClear }: {
+export function BtwPanel({ docked = false, entries, onAsk, onClose, onClear }: {
+  /** Wide screens: a block beside the chat. Otherwise a bottom sheet over it. */
+  docked?: boolean
   entries: BtwEntry[]
   onAsk: (question: string) => void
   onClose: () => void
@@ -61,14 +63,16 @@ export function BtwPanel({ entries, onAsk, onClose, onClear }: {
 
   return (
     <>
-      <div className="osb-btw-backdrop" onMouseDown={onClose} />
-      <aside className="osb-btw" role="dialog" aria-label="Side questions">
+      {docked ? null : <div className="osb-btw-backdrop" onMouseDown={onClose} />}
+      <aside className={'osb-btw' + (docked ? ' is-docked' : '')} aria-label="Side questions">
         <header className="osb-btw-head">
           <LuMessageCircleQuestion {...ICON_SMALL} />
           <span className="osb-btw-title">By the way</span>
           <span className="osb-btw-sub">not added to the conversation</span>
           {entries.length > 1 ? (
-            <button type="button" className="osb-btw-link" onClick={onClear}>Clear</button>
+            <button type="button" className="osb-pop-close" aria-label="Clear questions" title="Clear" onClick={onClear}>
+              <LuTrash2 {...ICON_SMALL} />
+            </button>
           ) : null}
           <button type="button" className="osb-pop-close" aria-label="Close" onClick={onClose}>
             <LuX {...ICON_SMALL} />

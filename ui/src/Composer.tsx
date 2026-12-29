@@ -1,5 +1,16 @@
 import { getPrefs } from './prefs'
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import {
+  forwardRef,
+  memo,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react'
 import {
   LuArrowUp,
   LuChevronDown,
@@ -18,9 +29,29 @@ import { ICON, ICON_SMALL, OptionList, Spinner, StatusDot, type PickItem } from 
 
 const SLASH_ONLY = /^\/\S*$/
 
+/** The draft lives here, not in the session page, so typing doesn't re-render the transcript. */
+export type ComposerHandle = {
+  get: () => string
+  set: (value: string) => void
+  /** Like setState with a function; `at` is the caret when the box has focus. */
+  update: (fn: (current: string, at: number) => string) => void
+}
+
+/** The manager refuses prompts over 64 KiB (UTF-8 bytes). */
+export const PROMPT_LIMIT = 64 * 1024
+const COUNTER_FROM = 8000
+const encoder = new TextEncoder()
+const byteLength = (text: string) =>
+  // ASCII-only text (the common paste) needs no encoding pass.
+  /^[\x00-\x7f]*$/.test(text) ? text.length : encoder.encode(text).length
+
 export type ComposerProps = {
-  text: string
-  onText: (value: string) => void
+  /** Text the composer starts with (a new key resets it). */
+  initialText?: string
+  /** Called only when the box goes from empty to not empty and back. */
+  onEmptyChange?: (empty: boolean) => void
+  /** Too long to send as a prompt: offered instead of sending. */
+  onSendAsFile?: (text: string) => void
   placeholder: string
   /** No session, or the client is offline. */
   disabled: boolean
@@ -63,10 +94,12 @@ export type ComposerProps = {
   shellEnabled?: boolean
 }
 
-export function Composer(props: ComposerProps) {
+export const Composer = memo(
+  forwardRef<ComposerHandle, ComposerProps>(function Composer(props, handle) {
   const {
-    text,
-    onText,
+    initialText = '',
+    onEmptyChange,
+    onSendAsFile,
     placeholder,
     disabled,
     running,
@@ -100,6 +133,43 @@ export function Composer(props: ComposerProps) {
     attachError,
     shellEnabled,
   } = props
+
+  const [text, setTextState] = useState(initialText)
+  const textRef = useRef(text)
+  textRef.current = text
+  const onText = (value: string) => {
+    textRef.current = value
+    setTextState(value)
+  }
+  const emptyRef = useRef(!text.trim())
+  useEffect(() => {
+    const empty = !text.trim()
+    if (empty !== emptyRef.current) {
+      emptyRef.current = empty
+      onEmptyChange?.(empty)
+    }
+  }, [text, onEmptyChange])
+  useImperativeHandle(
+    handle,
+    () => ({
+      get: () => textRef.current,
+      set: (value) => {
+        textRef.current = value
+        setTextState(value)
+      },
+      update: (fn) => {
+        const el = textareaRef.current
+        const at =
+          el && document.activeElement === el
+            ? (el.selectionStart ?? textRef.current.length)
+            : textRef.current.length
+        const next = fn(textRef.current, at)
+        textRef.current = next
+        setTextState(next)
+      },
+    }),
+    [textareaRef],
+  )
 
   const fileRef = useRef<HTMLInputElement>(null)
   const [dragging, setDragging] = useState(false)
@@ -139,11 +209,13 @@ export function Composer(props: ComposerProps) {
       return
     }
     const pos = el.selectionStart ?? text.length
-    const textBefore = text.slice(0, pos)
-    const match = textBefore.match(/@([^\s@]*)$/)
-    if (match) {
+    // Only the word at the caret matters; never scan a long paste from the start.
+    const from = Math.max(0, pos - 200)
+    const textBefore = text.slice(from, pos)
+    const match = textBefore.match(/(?:^|\s)@([^\s@]*)$/)
+    if (match && (from === 0 || match.index! > 0 || /\s/.test(textBefore[0]))) {
       setAtQuery(match[1])
-      setAtId(match.index!)
+      setAtId(from + match.index! + (match[0].startsWith('@') ? 0 : 1))
     } else {
       setAtQuery(null)
     }
@@ -230,14 +302,29 @@ export function Composer(props: ComposerProps) {
     setIndex(0)
   }, [query, atQuery])
 
-  // Grow from one line to six, then scroll.
-  useEffect(() => {
+  // Grow from one line to six, then scroll. One measure per frame, and none once the box is at
+  // its tallest and still growing (a big paste): reading scrollHeight forces a layout.
+  const sizeRef = useRef({ frame: 0, max: 0, full: false, length: 0 })
+  useLayoutEffect(() => {
     const el = textareaRef.current
     if (!el) return
-    el.style.height = 'auto'
-    const line = parseFloat(getComputedStyle(el).lineHeight) || 20
-    el.style.height = Math.min(el.scrollHeight, line * 6 + 4) + 'px'
+    const state = sizeRef.current
+    const grew = text.length >= state.length
+    state.length = text.length
+    if (state.full && grew) return
+    cancelAnimationFrame(state.frame)
+    state.frame = requestAnimationFrame(() => {
+      if (!state.max) state.max = (parseFloat(getComputedStyle(el).lineHeight) || 20) * 6 + 4
+      el.style.height = 'auto'
+      const height = Math.min(el.scrollHeight, state.max)
+      el.style.height = height + 'px'
+      state.full = height >= state.max
+    })
   }, [text, textareaRef])
+  useEffect(() => () => cancelAnimationFrame(sizeRef.current.frame), [])
+
+  const bytes = text.length > COUNTER_FROM ? byteLength(text) : text.length
+  const tooLong = bytes > PROMPT_LIMIT
 
   const items: PickItem[] = matches.map((command) => ({
     id: command.name,
@@ -304,14 +391,14 @@ export function Composer(props: ComposerProps) {
       const send = getPrefs().sendKey === 'enter' ? !event.shiftKey && !mod : mod
       if (send || (getPrefs().sendKey === 'enter' && mod)) {
         event.preventDefault()
-        onSubmit()
+        if (!tooLong) onSubmit()
       }
     }
   }
 
   const hasContent = shellMode ? !!text.slice(1).trim() : !!text.trim()
-  const stopMode = running && !text.trim() && attachments.length === 0
-  const canSend = !disabled && !sending && hasContent
+  const stopMode = running && !hasContent && attachments.length === 0
+  const canSend = !disabled && !sending && hasContent && !tooLong
 
   const takeFiles = (list: FileList | File[] | null | undefined) => {
     const files = Array.from(list ?? [])
@@ -354,7 +441,7 @@ export function Composer(props: ComposerProps) {
           event.preventDefault()
           if (stopMode) {
             if (!stopping) onStop()
-          } else onSubmit()
+          } else if (!tooLong) onSubmit()
         }}
         onDragEnter={(event) => {
           if (!onAttach || disabled || !event.dataTransfer.types.includes('Files')) return
@@ -457,6 +544,31 @@ export function Composer(props: ComposerProps) {
             }}
           />
         </div>
+        {text.length > COUNTER_FROM ? (
+          <div
+            className={
+              'osb-composer-count' +
+              (tooLong ? ' is-over' : bytes > PROMPT_LIMIT * 0.85 ? ' is-near' : '')
+            }
+            role={tooLong ? 'alert' : undefined}
+          >
+            <span>
+              {tooLong
+                ? `Too long to send as a message: ${formatBytes(bytes)} of ${formatBytes(PROMPT_LIMIT)}.`
+                : `${text.length.toLocaleString()} characters · ${formatBytes(bytes)} of ${formatBytes(PROMPT_LIMIT)}`}
+            </span>
+            {tooLong && onSendAsFile ? (
+              <button
+                type="button"
+                className="osb-composer-asfile"
+                disabled={disabled}
+                onClick={() => onSendAsFile(textRef.current)}
+              >
+                <LuPaperclip size={12} /> Send as file attachment
+              </button>
+            ) : null}
+          </div>
+        ) : null}
 
         <div className="osb-composer-row">
           <button
@@ -601,4 +713,5 @@ export function Composer(props: ComposerProps) {
       </form>
     </div>
   )
-}
+  }),
+)

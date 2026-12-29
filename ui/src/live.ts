@@ -74,12 +74,7 @@ class LiveManager {
   private vscodeListeners = new Set<(revision: number) => void>()
   private statusListeners = new Set<(client: string, entries: StatusEntry[], removed: string[], full: boolean) => void>()
   private snapshot: LiveSnapshot = { connection: 'off', status: new Map() }
-  private nextCall = 0
-  private socketRpc = false
-  private calls = new Map<
-    string,
-    { resolve: (value: unknown) => void; reject: (error: unknown) => void; timer: number }
-  >()
+  private inflate: Inflater | null = null
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -114,7 +109,6 @@ class LiveManager {
       }
     }
     this.sent.clear()
-    this.failCalls()
     this.update({ connection: 'off', status: new Map() })
   }
 
@@ -130,7 +124,11 @@ class LiveManager {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
     let ws: WebSocket
     try {
-      ws = new WebSocket(`${proto}//${window.location.host}/ws/ui`)
+      // zlib-stream: the manager compresses every frame into one shared stream.
+      const zlib = typeof DecompressionStream === 'function'
+      ws = new WebSocket(`${proto}//${window.location.host}/ws/ui${zlib ? '?compress=zlib' : ''}`)
+      ws.binaryType = 'arraybuffer'
+      this.inflate = zlib ? new Inflater((frame) => this.ws === ws && this.handle(frame)) : null
     } catch {
       this.scheduleRetry()
       return
@@ -141,6 +139,10 @@ class LiveManager {
 
     ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token: this.token }))
     ws.onmessage = (message) => {
+      if (message.data instanceof ArrayBuffer) {
+        this.inflate?.push(new Uint8Array(message.data))
+        return
+      }
       let frame: unknown
       try {
         frame = JSON.parse(String(message.data))
@@ -152,8 +154,9 @@ class LiveManager {
     ws.onclose = (event) => {
       if (this.ws !== ws) return
       this.ws = null
+      this.inflate?.close()
+      this.inflate = null
       this.sent.clear()
-      this.failCalls()
       if (event.code === 4401) {
         this.update({ ...this.snapshot, connection: 'unauthorized' })
         return
@@ -190,8 +193,6 @@ class LiveManager {
     switch (frame.type) {
       case 'ready': {
         this.attempt = 0
-        // Older managers ignore RPC frames: only use the socket when it says it runs them.
-        this.socketRpc = frame.rpc === true
         this.update({ ...this.snapshot, connection: 'live' })
         for (const client of this.watches.keys()) this.dirty.add(client)
         this.flush()
@@ -256,15 +257,6 @@ class LiveManager {
         }
         return
       }
-      case 'rpc': {
-        const call = this.calls.get(String(frame.id))
-        if (!call) return
-        this.calls.delete(String(frame.id))
-        window.clearTimeout(call.timer)
-        if ('result' in frame) call.resolve(frame.result)
-        else call.reject(new HttpError(String(frame.error ?? 'Request failed'), Number(frame.status ?? 500)))
-        return
-      }
       case 'gap': {
         const client = String(frame.client ?? '')
         const session = typeof frame.session === 'string' ? frame.session : ''
@@ -322,42 +314,6 @@ class LiveManager {
       }
     }
     this.dirty.clear()
-  }
-
-  /* ----- RPC over the socket ----- */
-
-  /**
-   * Runs a client RPC over the live socket instead of a POST each time. Resolves to
-   * `undefined`-free result like `POST /api/clients/{id}/rpc`; returns null when the
-   * socket isn't live, so the caller uses HTTP instead.
-   */
-  rpc<T>(client: string, method: string, params: Record<string, unknown>, timeoutMs: number): Promise<T> | null {
-    const ws = this.ws
-    if (!this.socketRpc || !ws || ws.readyState !== WebSocket.OPEN || this.snapshot.connection !== 'live') return null
-    const id = String(++this.nextCall)
-    return new Promise<T>((resolve, reject) => {
-      const timer = window.setTimeout(() => {
-        this.calls.delete(id)
-        reject(new HttpError('The client did not answer in time', 504))
-      }, timeoutMs)
-      this.calls.set(id, { resolve: resolve as (value: unknown) => void, reject, timer })
-      try {
-        ws.send(JSON.stringify({ type: 'rpc', id, client, method, params }))
-      } catch (caught) {
-        window.clearTimeout(timer)
-        this.calls.delete(id)
-        reject(caught)
-      }
-    })
-  }
-
-  /** The socket went away: calls in flight can't be answered on it any more. */
-  private failCalls() {
-    for (const [id, call] of this.calls) {
-      window.clearTimeout(call.timer)
-      call.reject(new HttpError('Connection to the manager was lost', 503))
-      this.calls.delete(id)
-    }
   }
 
   /** Receives events (and gap notices) for one session. Does not watch by itself. */
@@ -421,4 +377,58 @@ export const live = new LiveManager()
 /** Needs-you count for a status entry. */
 export function needsYou(entry: StatusEntry | undefined) {
   return entry ? entry.pending.permissions + entry.pending.forms : 0
+}
+
+/**
+ * One zlib stream for a whole connection (`/ws/ui?compress=zlib`): each binary
+ * frame is the next chunk; the output is 4-byte big-endian length + JSON.
+ */
+class Inflater {
+  private writer: WritableStreamDefaultWriter<BufferSource>
+  private buffer = new Uint8Array(0)
+  private closed = false
+
+  constructor(private readonly onFrame: (frame: Record<string, unknown>) => void) {
+    const stream = new DecompressionStream('deflate')
+    this.writer = stream.writable.getWriter()
+    void this.read(stream.readable.getReader())
+  }
+
+  push(chunk: Uint8Array<ArrayBuffer>) {
+    if (!this.closed) this.writer.write(chunk).catch(() => this.close())
+  }
+
+  close() {
+    if (this.closed) return
+    this.closed = true
+    this.writer.abort().catch(() => undefined)
+  }
+
+  private async read(reader: ReadableStreamDefaultReader<Uint8Array>) {
+    const decoder = new TextDecoder()
+    try {
+      for (;;) {
+        const { value, done } = await reader.read()
+        if (done || this.closed) return
+        const joined = new Uint8Array(this.buffer.length + value.length)
+        joined.set(this.buffer)
+        joined.set(value, this.buffer.length)
+        let at = 0
+        while (joined.length - at >= 4) {
+          const size = new DataView(joined.buffer, at, 4).getUint32(0)
+          if (joined.length - at - 4 < size) break
+          const text = decoder.decode(joined.subarray(at + 4, at + 4 + size))
+          at += 4 + size
+          try {
+            this.onFrame(JSON.parse(text) as Record<string, unknown>)
+          } catch {
+            /* one bad frame */
+          }
+        }
+        this.buffer = joined.slice(at)
+      }
+    } catch {
+      /* closed */
+    }
+  }
 }

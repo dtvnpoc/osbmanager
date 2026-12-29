@@ -1,5 +1,4 @@
 import { HttpError } from './api'
-import { live } from './live'
 
 /** Wall-clock budget for the slow RPCs (/btw, /rename without a title, /compact, commands). */
 export const LONG_RPC_MS = 125_000
@@ -15,8 +14,6 @@ export async function longRpc<T>(
   params: Record<string, unknown> = {},
   timeoutMs = LONG_RPC_MS,
 ): Promise<T> {
-  const viaSocket = live.rpc<T>(clientId, method, params, timeoutMs)
-  if (viaSocket) return viaSocket
   const response = await fetch(`/api/clients/${encodeURIComponent(clientId)}/rpc`, {
     method: 'POST',
     headers: {

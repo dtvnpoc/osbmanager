@@ -813,7 +813,8 @@ fn tree_transitions(
 /* ---------- browser socket ---------- */
 
 /// Runs one `/ws/ui` connection: auth frame, then watch requests and pushes.
-pub async fn run_browser(state: AppState, mut socket: WebSocket) {
+pub async fn run_browser(state: AppState, mut socket: WebSocket, zlib: bool) {
+    let mut out = BrowserOut::new(zlib);
     let authed = time::timeout(Duration::from_secs(5), socket.recv()).await;
     let token = match authed {
         Ok(Some(Ok(Message::Text(text)))) => serde_json::from_str::<Value>(&text)
@@ -875,10 +876,10 @@ pub async fn run_browser(state: AppState, mut socket: WebSocket) {
                     }
                     continue;
                 }
-                if !send_browser(&mut socket, Message::Text(frame.to_string().into())).await { break }
+                if !out.send(&mut socket, &frame).await { break }
             }
             Some(reply) = replies.recv() => {
-                if !send_browser(&mut socket, Message::Text(reply.to_string().into())).await { break }
+                if !out.send(&mut socket, &reply).await { break }
             }
             inbound = socket.recv() => {
                 let Some(Ok(message)) = inbound else { break };
@@ -1003,6 +1004,42 @@ fn recheck(state: &AppState, hub: &LiveHub, browser: u64, token: &str) -> Rechec
     }
 }
 
+/// Frames to one browser. With zlib, each JSON message (a 4-byte big-endian
+/// length, then the JSON) is the next sync-flushed chunk of one zlib stream,
+/// so keys repeated across frames cost almost nothing. Every frame is binary
+/// then, keeping them in order for the browser's single decompressor.
+struct BrowserOut {
+    zlib: Option<flate2::write::ZlibEncoder<Vec<u8>>>,
+}
+
+impl BrowserOut {
+    fn new(zlib: bool) -> Self {
+        Self {
+            zlib: zlib
+                .then(|| flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast())),
+        }
+    }
+
+    fn encode(&mut self, frame: &Value) -> Option<Message> {
+        let text = frame.to_string();
+        let Some(encoder) = &mut self.zlib else {
+            return Some(Message::Text(text.into()));
+        };
+        use std::io::Write;
+        encoder.write_all(&(text.len() as u32).to_be_bytes()).ok()?;
+        encoder.write_all(text.as_bytes()).ok()?;
+        encoder.flush().ok()?;
+        Some(Message::Binary(std::mem::take(encoder.get_mut()).into()))
+    }
+
+    async fn send(&mut self, socket: &mut WebSocket, frame: &Value) -> bool {
+        match self.encode(frame) {
+            Some(message) => send_browser(socket, message).await,
+            None => false,
+        }
+    }
+}
+
 async fn send_browser(socket: &mut WebSocket, message: Message) -> bool {
     matches!(
         time::timeout(Duration::from_secs(10), socket.send(message)).await,
@@ -1018,6 +1055,35 @@ pub fn token_shape_ok(token: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_frames_share_one_zlib_stream() {
+        use std::io::Write;
+        let mut out = BrowserOut::new(true);
+        let frame = json!({ "type": "status", "client": "c1", "session": "ses_x", "status": { "type": "busy" } });
+        let mut decoder = flate2::write::ZlibDecoder::new(Vec::new());
+        let mut sizes = Vec::new();
+        for _ in 0..3 {
+            let Some(Message::Binary(chunk)) = out.encode(&frame) else {
+                panic!("binary")
+            };
+            sizes.push(chunk.len());
+            decoder.write_all(&chunk).unwrap();
+            decoder.flush().unwrap();
+        }
+        let text = frame.to_string();
+        let mut expected = Vec::new();
+        for _ in 0..3 {
+            expected.extend_from_slice(&(text.len() as u32).to_be_bytes());
+            expected.extend_from_slice(text.as_bytes());
+        }
+        assert_eq!(decoder.get_ref(), &expected);
+        assert!(sizes[2] < sizes[0] / 2, "repeats compress: {sizes:?}");
+        assert!(matches!(
+            BrowserOut::new(false).encode(&frame),
+            Some(Message::Text(_))
+        ));
+    }
 
     #[test]
     fn status_transitions_feed_webhooks() {

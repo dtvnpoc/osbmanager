@@ -38,7 +38,7 @@ import {
 import { useContextMenu, type MenuItem } from './ContextMenu'
 import { addFiles, mentionOffsets, releasePreviews, type Pending } from './attachments'
 import { buildCommands, parseSlash, type SlashCommand } from './commands'
-import { Composer } from './Composer'
+import { Composer, type ComposerHandle } from './Composer'
 import { SessionSidePanel } from './SidePanel'
 import { FormCard } from './Forms'
 import {
@@ -592,7 +592,17 @@ export function SessionPage(
     }
   }, [mcpOpen])
 
-  const [text, setText] = useState('')
+  // The draft lives in the Composer (typing must not re-render the transcript). The page reads
+  // it on submit and sets it through the handle; it only re-renders when empty <-> not empty.
+  const composerRef = useRef<ComposerHandle>(null)
+  const [composerEmpty, setComposerEmpty] = useState(true)
+  const getText = () => composerRef.current?.get() ?? ''
+  const setText = useCallback((next: string | ((current: string) => string)) => {
+    const handle = composerRef.current
+    if (!handle) return
+    if (typeof next === 'function') handle.update((current) => next(current))
+    else handle.set(next)
+  }, [])
   const prefs = usePrefs()
   const [delivery, setDelivery] = useState<Delivery>(() => getPrefs().delivery)
   // A new default from Settings applies right away; a per-message choice still overrides.
@@ -711,6 +721,30 @@ export function SessionPage(
         return value
       })
     }
+  }
+  /** Too long for a prompt: the text becomes a file attachment and the box keeps a short note. */
+  const sendAsFile = async (value: string) => {
+    const trimmed = value.trim()
+    const json = /^[[{]/.test(trimmed) && (() => {
+      try {
+        JSON.parse(trimmed)
+        return true
+      } catch {
+        return false
+      }
+    })()
+    const markdown = !json && /^(#{1,6} |\s*[-*] |\s*\d+\. |```)/m.test(trimmed)
+    const ext = json ? 'json' : markdown ? 'md' : 'txt'
+    const mime = json ? 'application/json' : markdown ? 'text/markdown' : 'text/plain'
+    const file = new File([value], `pasted-text.${ext}`, { type: mime })
+    const before = attachRef.current
+    const { next, error } = await addFiles(before, [file])
+    setAttachments(next)
+    setAttachError(error)
+    const added = next.find((item) => !before.includes(item))
+    if (!added) return
+    setText(`See the attached file @${added.name} `)
+    window.setTimeout(() => areaRef.current?.focus(), 0)
   }
   const removeAttachment = (id: string) => {
     const item = attachRef.current.find((entry) => entry.id === id)
@@ -967,7 +1001,7 @@ export function SessionPage(
   }
 
   const submit = async () => {
-    const value = text.trim()
+    const value = getText().trim()
     if (!value || disabled || sending) return
 
     // `!command` runs in the session's shell, like OpenCode's shell mode.
@@ -998,13 +1032,18 @@ export function SessionPage(
       const inlineStarts = new Set(inline.map((m) => m.start))
       // Match @tokens like @path/to/file, @agentName, @skillId
       // Let's find all @tokens in value
-      const regex = /@([^\s@]+)/g
+      // A mention starts a word: "pkg@latest", "\"@scope/name\"" or an e-mail in a
+      // pasted config are text, not mentions. Trailing punctuation is not part of it.
+      const regex = /(^|\s)@([^\s@"'`,;:()[\]{}<>]+)/g
       let match
       while ((match = regex.exec(value)) !== null) {
-        const tokenStr = match[1]
-        const start = match.index
-        const end = start + match[0].length
+        const tokenStr = match[2].replace(/[.!?]+$/, '')
+        if (!tokenStr) continue
+        const start = match.index + match[1].length
+        const end = start + 1 + tokenStr.length
         if (inlineStarts.has(start)) continue
+        // The manager takes at most 20 of each kind; the rest stay plain text.
+        if (files.length + agentsList.length + skillsList.length >= 20) break
         // Check if tokenStr matches a known agent or skill
         const matchedAgent = agents.find((a) => a.name.toLowerCase() === tokenStr.toLowerCase() || a.id.toLowerCase() === tokenStr.toLowerCase())
         const subagentsList: { id: string; name: string; description?: string }[] = (catalog?.subagents || []).map(s => ({ id: s.name, name: s.name, description: s.description }))
@@ -1093,7 +1132,7 @@ export function SessionPage(
   const retry = (item: Outgoing) => {
     if (sending) return
     // The failed text was put back in the box; sending it again takes it out.
-    if (text.trim() === item.text) {
+    if (getText().trim() === item.text) {
       setText('')
       if (attachRef.current.length === item.attachments.length) setAttachments([])
     }
@@ -1577,6 +1616,40 @@ export function SessionPage(
     </>
   )
 
+  // Stable callbacks for the memoized Composer: always call the latest version.
+  const fresh = {
+    submit: () => void submit(),
+    stop: () => void stop(),
+    pickCommand: (command: SlashCommand) => pickCommand(command),
+    plus: () => setPopup(popup === 'plus' ? null : 'plus'),
+    agentChip: () => setPopup('agent'),
+    modelChip: () => {
+      setVariantFor(null)
+      setPopup('model')
+    },
+    attach: (files: File[]) => void attach(files),
+    removeAttachment: (id: string) => removeAttachment(id),
+    sendAsFile: (value: string) => void sendAsFile(value),
+    fork: (messageID: string) => void fork(messageID),
+    revert: (messageID: string) => void stageRevert(messageID),
+  }
+  const latest = useRef(fresh)
+  latest.current = fresh
+  const stable = useMemo(
+    () => ({
+      submit: () => latest.current.submit(),
+      stop: () => latest.current.stop(),
+      pickCommand: (command: SlashCommand) => latest.current.pickCommand(command),
+      plus: () => latest.current.plus(),
+      agentChip: () => latest.current.agentChip(),
+      modelChip: () => latest.current.modelChip(),
+      attach: (files: File[]) => latest.current.attach(files),
+      removeAttachment: (id: string) => latest.current.removeAttachment(id),
+      sendAsFile: (value: string) => latest.current.sendAsFile(value),
+    }),
+    [],
+  )
+
   const stageRevert = async (messageID: string) => {
     if (!props.onRevert) return
     setRevertBusy(true)
@@ -1586,7 +1659,7 @@ export function SessionPage(
       setStaged(messageID)
       // Put the reverted prompt back in the composer, like OpenCode does.
       const message = messages.find((item) => item.id === messageID)
-      if (message?.text && !text.trim()) setText(splitUserText(message).text)
+      if (message?.text && !getText().trim()) setText(splitUserText(message).text)
     }
   }
 
@@ -1617,8 +1690,17 @@ export function SessionPage(
         : revertBusy
           ? 'A revert is in progress'
           : undefined
-  // Order follows OpenCode: Copy (added by the message), Fork, Undo.
+  // Order follows OpenCode: Copy (added by the message), Fork, Undo. Cached per message so
+  // memoized rows keep the same props while typing or while another message streams.
+  const canFork = !!props.onFork
+  const canRevert = !!props.onRevert
+  const actionCache = useMemo(
+    () => new Map<string, MessageAction[]>(),
+    [blockedReason, canFork, canRevert],
+  )
   const actionsFor = (messageID: string): MessageAction[] => {
+    const cached = actionCache.get(messageID)
+    if (cached) return cached
     const list: MessageAction[] = []
     if (props.onFork)
       list.push({
@@ -1627,7 +1709,7 @@ export function SessionPage(
         hint: 'New session with the conversation before this message',
         icon: <LuGitFork {...ICON_SMALL} />,
         disabledReason: blockedReason,
-        onSelect: () => void fork(messageID),
+        onSelect: () => latest.current.fork(messageID),
       })
     if (props.onRevert)
       list.push({
@@ -1636,8 +1718,9 @@ export function SessionPage(
         hint: 'Undo this message, its replies and their file changes',
         icon: <LuUndo2 {...ICON_SMALL} />,
         disabledReason: blockedReason,
-        onSelect: () => void stageRevert(messageID),
+        onSelect: () => latest.current.revert(messageID),
       })
+    actionCache.set(messageID, list)
     return list
   }
 
@@ -1909,14 +1992,6 @@ export function SessionPage(
             directory={terminalDirectory} persistentSessionID={hasSession && atLeast(clientVersion, '0.2.103') ? selectedSession : undefined} rpc={props.clientRpc} onClose={() => setTerminalOpen(false)} />
         </Suspense>
       ) : null}
-      {btwOpen && hasSession ? (
-        <BtwPanel
-          entries={btwEntries}
-          onAsk={startBtw}
-          onClose={() => setBtwOpen(false)}
-          onClear={() => setBtw({ key: btwKey, entries: btwEntries.filter((e) => e.status === 'loading') })}
-        />
-      ) : null}
       <div className={'osb-dock' + (drafting ? ' osb-draft-center' : '')}>
         {contextMenu.menu}
         {btwEntries.length && !btwOpen && hasSession ? (
@@ -2115,8 +2190,9 @@ export function SessionPage(
         ) : null}
 
         <Composer
-          text={text}
-          onText={setText}
+          ref={composerRef}
+          onEmptyChange={setComposerEmpty}
+          onSendAsFile={supportsNew ? stable.sendAsFile : undefined}
           placeholder={
             offline
               ? 'Client is offline'
@@ -2136,11 +2212,11 @@ export function SessionPage(
           skills={catalog?.skills}
           subagents={catalog?.subagents}
           onFilesFind={props.onFilesFind}
-          onSubmit={() => void submit()}
+          onSubmit={stable.submit}
           stopping={stopping}
-          onStop={() => void stop()}
-          onPickCommand={pickCommand}
-          onPlus={() => setPopup(popup === 'plus' ? null : 'plus')}
+          onStop={stable.stop}
+          onPickCommand={stable.pickCommand}
+          onPlus={stable.plus}
           agentLabel={agentName}
           modelLabel={modelLabel}
           modelVariant={modelRef?.variant ? variantLabel(modelRef.variant) : ''}
@@ -2148,16 +2224,13 @@ export function SessionPage(
           modelFree={modelFree}
           clientName={client ? client.name || shortId(client.id) : ''}
           clientOnline={!!client?.online}
-          onAgentChip={() => setPopup('agent')}
-          onModelChip={() => {
-            setVariantFor(null)
-            setPopup('model')
-          }}
+          onAgentChip={stable.agentChip}
+          onModelChip={stable.modelChip}
           popups={popups}
           textareaRef={areaRef}
           attachments={supportsNew ? attachments : undefined}
-          onAttach={supportsNew ? (files) => void attach(files) : undefined}
-          onRemoveAttachment={removeAttachment}
+          onAttach={supportsNew ? stable.attach : undefined}
+          onRemoveAttachment={stable.removeAttachment}
           attachError={attachError}
           shellEnabled={supportsNew && !!props.onShell}
         />
@@ -2170,6 +2243,15 @@ export function SessionPage(
         </p>
       </div>
     </div>
+    {btwOpen && hasSession ? (
+      <BtwPanel
+        docked={wide}
+        entries={btwEntries}
+        onAsk={startBtw}
+        onClose={() => setBtwOpen(false)}
+        onClear={() => setBtw({ key: btwKey, entries: btwEntries.filter((e) => e.status === 'loading') })}
+      />
+    ) : null}
     {panelShown && props.clientRpc ? (
       <SessionSidePanel
         clientId={selectedClient}

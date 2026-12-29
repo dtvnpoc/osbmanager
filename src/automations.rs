@@ -575,14 +575,20 @@ pub fn dispatch(state: &AppState, transitions: &[Transition]) {
         if !session_event(transition.event) {
             continue;
         }
-        fire(
-            state,
-            Event {
-                name: transition.event.to_owned(),
-                client: Some(transition.client.clone()),
-                session: Some(transition.session.clone()),
-            },
-        );
+        let state = state.clone();
+        let transition = transition.clone();
+        tokio::spawn(async move {
+            let session =
+                crate::live::with_title(&state, &transition.client, &transition.session).await;
+            fire(
+                &state,
+                Event {
+                    name: transition.event.to_owned(),
+                    client: Some(transition.client.clone()),
+                    session: Some(session),
+                },
+            );
+        });
     }
 }
 

@@ -1332,12 +1332,14 @@ pub fn dispatch(state: &AppState, transitions: &[Transition]) {
             continue;
         }
         let state = state.clone();
-        let transition = transition.clone();
+        let mut transition = transition.clone();
         let token = token.clone();
         tokio::spawn(async move {
             let Ok(_permit) = state.discord.sends.clone().acquire_owned().await else {
                 return;
             };
+            transition.session =
+                crate::live::with_title(&state, &transition.client, &transition.session).await;
             if is_request {
                 post_requests(&state, &token, &transition, &targets).await;
             } else {

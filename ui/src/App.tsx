@@ -994,15 +994,29 @@ export default function App() {
     [rpc, handleError],
   )
 
-  async function abortSession(resume = false) {
+  /**
+   * With steering messages waiting, Stop interrupts with resume so OpenCode goes
+   * on with them. Older plugins have no resume field: interrupting again with
+   * ?resume=true once the run has stopped starts the waiting steers too.
+   */
+  async function abortSession(steering = false) {
     const clientId = clientRef.current
     const sessionID = sessionRef.current
     setError('')
-    // Older plugins reject the resume field.
-    const withResume = resume && atLeast(version, '0.2.123')
+    const native = atLeast(version, '0.2.123')
     try {
-      await rpc(clientId, 'sessions.abort', withResume ? { sessionID, resume: true } : { sessionID })
-      setNotice(withResume ? 'Stopped; continuing with your steering message' : 'Stop requested')
+      await rpc(
+        clientId,
+        'sessions.abort',
+        native && steering ? { sessionID, resume: true } : { sessionID },
+      )
+      if (steering && !native)
+        await rpc(clientId, 'api.request', {
+          method: 'POST',
+          path: `/api/session/${encodeURIComponent(sessionID)}/interrupt`,
+          query: { resume: 'true' },
+        }).catch(() => undefined)
+      setNotice(steering ? 'Stopped; continuing with your steering message' : 'Stop requested')
     } catch (caught) {
       handleError(caught, tokenRef.current)
     }

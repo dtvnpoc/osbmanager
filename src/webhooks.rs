@@ -340,7 +340,7 @@ fn dispatch_loaded(state: &AppState, transitions: Vec<Transition>) {
             let Ok(permit) = state.webhooks.deliveries.clone().try_acquire_owned() else {
                 return;
             };
-            let body = json!({
+            let mut body = json!({
                 "event": transition.event,
                 "client": { "id": transition.client, "name": name },
                 "session": {
@@ -350,6 +350,8 @@ fn dispatch_loaded(state: &AppState, transitions: Vec<Transition>) {
                 },
                 "time": now_ms(),
             });
+            let client = transition.client.clone();
+            let session = transition.session.clone();
             let hook = Hook {
                 id: hook.id.clone(),
                 url: hook.url.clone(),
@@ -362,6 +364,9 @@ fn dispatch_loaded(state: &AppState, transitions: Vec<Transition>) {
             let event = transition.event;
             tokio::spawn(async move {
                 let _permit = permit;
+                let named = crate::live::with_title(&state, &client, &session).await;
+                body["session"]["title"] = named["title"].clone();
+                body["session"]["directory"] = named["directory"].clone();
                 let delivery = uuid::Uuid::new_v4();
                 let mut result = deliver_once(&hook, event, &body, delivery).await;
                 for delay in RETRY {

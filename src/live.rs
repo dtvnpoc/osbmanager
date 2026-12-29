@@ -704,6 +704,31 @@ fn ancestors(map: &HashMap<String, Value>, id: &str) -> Vec<String> {
     out
 }
 
+/// The status feed only knows titles from create/rename events: sessions from
+/// before the plugin started (or auto-titled) come without one. Asks the
+/// computer then, so notifications never say "Untitled session".
+pub async fn with_title(state: &crate::AppState, client: &str, session: &Value) -> Value {
+    if session["title"].as_str().is_some_and(|t| !t.is_empty()) {
+        return session.clone();
+    }
+    let Some(id) = session["id"].as_str() else {
+        return session.clone();
+    };
+    let mut session = session.clone();
+    if let Ok(info) = state
+        .bridge
+        .call(client, "sessions.get".into(), json!({ "sessionID": id }))
+        .await
+    {
+        for key in ["title", "directory"] {
+            if session[key].as_str().is_none_or(str::is_empty) && info[key].is_string() {
+                session[key] = info[key].clone();
+            }
+        }
+    }
+    session
+}
+
 /// Not running and not waiting on a person.
 fn quiet(session: &Value) -> bool {
     session["state"] != "busy"

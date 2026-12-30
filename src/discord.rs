@@ -72,7 +72,8 @@ pub struct Rule {
     pub id: String,
     pub name: String,
     pub events: Vec<String>,
-    /// Client ids; empty for every client.
+    /// Client ids; empty for every client; `!id` leaves one out (only
+    /// exclusions: every client but those, new ones included).
     pub clients: Vec<String>,
     pub channel_id: String,
     /// Put in front of the message, e.g. `@here` or `<@&role>`.
@@ -259,7 +260,7 @@ fn validate_rules(rules: &mut [Rule]) -> Result<()> {
             || !one_line(&rule.name, 80)
             || !one_line(&rule.mention, 200)
             || rule.clients.len() > 100
-            || rule.clients.iter().any(|c| !one_line(c, 64))
+            || rule.clients.iter().any(|c| !one_line(c, 65))
         {
             return Err(ApiError::bad_request("Invalid rule"));
         }
@@ -1385,7 +1386,7 @@ pub fn dispatch(state: &AppState, transitions: &[Transition]) {
         for rule in current.config.rules.iter().filter(|r| {
             r.enabled
                 && r.events.iter().any(|e| e == transition.event)
-                && (r.clients.is_empty() || r.clients.contains(&transition.client))
+                && crate::client_matches(&r.clients, &transition.client)
                 // Requests from subagents still need a person; run events are opt-in.
                 && (r.subagents || !subagent || is_request || transition.event.ends_with(".done"))
         }) {

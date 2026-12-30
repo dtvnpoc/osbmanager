@@ -81,10 +81,14 @@ impl Grant {
         self
     }
 
+    /// `id` names a computer, `*` any, `!id` excludes one. Only exclusions
+    /// (with or without `*`) means any computer except those.
     fn side(list: &[String], client: &str) -> Option<u8> {
-        if list.iter().any(|c| c == client) {
+        if list.iter().any(|c| c.strip_prefix('!') == Some(client)) {
+            None
+        } else if list.iter().any(|c| c == client) {
             Some(2)
-        } else if list.iter().any(|c| c == ANY) {
+        } else if list.iter().any(|c| c == ANY) || list.iter().all(|c| c.starts_with('!')) {
             Some(1)
         } else {
             None
@@ -161,9 +165,9 @@ fn validate(grants: &mut [Grant]) -> Result<()> {
             *c = c.trim().to_owned();
             !c.is_empty() && seen.insert(c.clone())
         });
-        // `*` already covers every named computer.
+        // `*` already covers every named computer; exclusions still apply.
         if list.iter().any(|c| c == ANY) {
-            list.retain(|c| c == ANY);
+            list.retain(|c| c == ANY || c.starts_with('!'));
         }
     };
     let mut seen = std::collections::HashSet::new();
@@ -821,6 +825,18 @@ mod tests {
         list[0].to = vec!["b".into(), "*".into(), " b ".into()];
         validate(&mut list).unwrap();
         assert_eq!(list[0].to, ["*"]);
+        let all_but = grant("main", "!thedt");
+        assert!(
+            rule_for(std::slice::from_ref(&all_but), "main", "thedt").is_none(),
+            "excluded"
+        );
+        assert!(
+            rule_for(std::slice::from_ref(&all_but), "main", "new-one").is_some(),
+            "every other, new ones too"
+        );
+        let mut any_but = grant("main", ANY);
+        any_but.to.push("!thedt".into());
+        assert!(rule_for(&[any_but], "main", "thedt").is_none());
     }
 
     #[test]

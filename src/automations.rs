@@ -228,7 +228,7 @@ fn validate(automation: &mut Automation) -> Result<()> {
     if !session_event(&trigger.event) && !OTHER_EVENTS.contains(&trigger.event.as_str()) {
         return bad("Unknown trigger");
     }
-    if trigger.clients.len() > 100 || trigger.clients.iter().any(|c| !line_ok(c, 64)) {
+    if trigger.clients.len() > 100 || trigger.clients.iter().any(|c| !line_ok(c, 65)) {
         return bad("Too many computers");
     }
     if !line_ok(&trigger.title, 200) || !line_ok(&trigger.directory, 4096) {
@@ -505,7 +505,7 @@ fn matches(automation: &Automation, event: &Event) -> bool {
         return false;
     }
     if let Some(client) = &event.client {
-        if !trigger.clients.is_empty() && !trigger.clients.contains(client) {
+        if !crate::client_matches(&trigger.clients, client) {
             return false;
         }
     }

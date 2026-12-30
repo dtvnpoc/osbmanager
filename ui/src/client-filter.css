@@ -1,0 +1,65 @@
+/* Computers filter: all / only these / all except. */
+.osb-cf {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.osb-cf-seg {
+  max-width: 420px;
+}
+.osb-cf-seg button {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.osb-cf-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
+  gap: 2px 16px;
+  min-width: 0;
+}
+.osb-cf .osb-cf-check {
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  min-width: 0;
+  min-height: 28px;
+  padding: 3px 0;
+  cursor: pointer;
+}
+.osb-cf-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.osb-cf-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.osb-cf-name em {
+  flex: none;
+  color: var(--bad);
+  font-size: 11px;
+  font-style: normal;
+  opacity: 0.85;
+}
+.osb-cf-check.is-left-out .osb-cf-text {
+  color: var(--faint);
+  text-decoration: line-through;
+  text-decoration-color: rgba(248, 113, 113, 0.7);
+}
+.osb-cf .osb-cf-summary {
+  margin: 0;
+  color: var(--faint);
+  font-size: 12px;
+  line-height: 1.45;
+}
+@media (max-width: 768px) {
+  .osb-cf-seg button {
+    height: 34px;
+    font-size: 12px;
+  }
+}

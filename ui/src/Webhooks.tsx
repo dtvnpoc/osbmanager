@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { LuPlus, LuSend, LuWebhook } from 'react-icons/lu'
 import type { Client, SyncApi } from './types'
+import { ClientFilter, clientsSummary } from './ClientFilter'
 import { Block, Btn, Check, ConfirmButton, Empty, ICON_SMALL, Notice, Spinner, Tag } from './ui'
 
 type Webhook = {
@@ -225,32 +226,11 @@ export function WebhooksSettings({ api, clients }: { api: SyncApi; clients: Clie
           {clients.length ? (
             <fieldset className="osb-hook-set">
               <legend>Computers</legend>
-              <div className="osb-hook-checks">
-                <Check
-                  className="osb-hook-check"
-                  checked={draft.clients.length === 0}
-                  onChange={() => setDraft({ ...draft, clients: [] })}
-                >
-                  All computers
-                </Check>
-                {clients.map((client) => (
-                  <Check
-                    key={client.id}
-                    className="osb-hook-check"
-                    checked={draft.clients.includes(client.id)}
-                    onChange={(c) =>
-                      setDraft({
-                        ...draft,
-                        clients: c
-                          ? [...draft.clients, client.id]
-                          : draft.clients.filter((id) => id !== client.id),
-                      })
-                    }
-                  >
-                    {client.name || client.id.slice(0, 8)}
-                  </Check>
-                ))}
-              </div>
+              <ClientFilter
+                value={draft.clients}
+                clients={clients}
+                onChange={(next) => setDraft({ ...draft, clients: next })}
+              />
             </fieldset>
           ) : null}
 
@@ -322,9 +302,7 @@ export function WebhooksSettings({ api, clients }: { api: SyncApi; clients: Clie
                       .join(' · ')}
                   </span>
                   <span className="osb-hook-events">
-                    {hook.clients.length
-                      ? hook.clients.map(clientName).join(', ')
-                      : 'All computers'}
+                    {clientsSummary(hook.clients, clientName)}
                   </span>
                 </div>
               </div>

@@ -113,7 +113,7 @@ fn validate(input: &Input) -> Result<()> {
         }
     }
     if let Some(clients) = &input.clients {
-        if clients.len() > 100 || clients.iter().any(|c| c.len() > 64) {
+        if clients.len() > 100 || clients.iter().any(|c| c.len() > 65) {
             return Err(ApiError::bad_request("Too many clients"));
         }
     }
@@ -335,7 +335,7 @@ fn dispatch_loaded(state: &AppState, transitions: Vec<Transition>) {
     for transition in transitions {
         for hook in hooks.iter().filter(|h| {
             h.events.iter().any(|e| e == transition.event)
-                && (h.clients.is_empty() || h.clients.contains(&transition.client))
+                && crate::client_matches(&h.clients, &transition.client)
         }) {
             let Ok(permit) = state.webhooks.deliveries.clone().try_acquire_owned() else {
                 return;

@@ -23,10 +23,9 @@ import {
   Tag,
 } from './ui'
 import { timeAgo } from './format'
+import { ANY, ClientFilter, excluded, isAny, named, reach } from './ClientFilter'
 import './network.css'
 
-/** "Any computer", also the ones added later. Same marker the server uses. */
-const ANY = '*'
 
 type Grant = {
   from: string[]
@@ -73,8 +72,11 @@ const blank = (from: string[] = [], to: string[] = []): Grant => ({
 const strings = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []
 
-/** The server collapses a list holding `*` to just `*`; do the same here. */
-const tidy = (ids: string[]) => (ids.includes(ANY) ? [ANY] : Array.from(new Set(ids)))
+/** `*` makes named computers pointless; `!id` exclusions stay (they win over everything). */
+const tidy = (ids: string[]) => {
+  const all = Array.from(new Set(ids))
+  return all.includes(ANY) ? [ANY, ...all.filter((v) => v.startsWith('!'))] : all
+}
 
 function normalize(raw: unknown): Grant {
   const g = (raw ?? {}) as Record<string, unknown>
@@ -107,8 +109,6 @@ const excerpt = (text: string, max = 140) => {
 const sameSet = (a: string[], b: string[]) =>
   a.length === b.length && [...a].sort().join('\n') === [...b].sort().join('\n')
 
-/** How closely a rule names one side: 2 named, 1 `*`, 0 not at all. */
-const side = (list: string[], id: string) => (list.includes(id) ? 2 : list.includes(ANY) ? 1 : 0)
 
 /**
  * The rule that decides `from` → `to`, like the server: enabled rules only, a computer never
@@ -121,8 +121,8 @@ function decide(grants: Grant[], from: string, to: string): number {
   let bestScore = 0
   grants.forEach((g, i) => {
     if (!g.enabled) return
-    const a = side(g.from, from)
-    const b = side(g.to, to)
+    const a = reach(g.from, from)
+    const b = reach(g.to, to)
     if (!a || !b) return
     if (a + b > bestScore) {
       best = i
@@ -175,8 +175,8 @@ export function NetworkSettings({ api, clients }: { api: SyncApi; clients: Clien
   const computers = useMemo(() => {
     const known = clients.map((c) => c.id)
     const extra = (grants ?? [])
-      .flatMap((g) => [...g.from, ...g.to])
-      .filter((id, i, all) => id !== ANY && !known.includes(id) && all.indexOf(id) === i)
+      .flatMap((g) => [...named(g.from), ...named(g.to), ...excluded(g.from), ...excluded(g.to)])
+      .filter((id, i, all) =>  !known.includes(id) && all.indexOf(id) === i)
     return [...known, ...extra]
   }, [clients, grants])
 
@@ -216,9 +216,8 @@ export function NetworkSettings({ api, clients }: { api: SyncApi; clients: Clien
   const problem = (() => {
     if (!draft) return ''
     if (!draft.from.length || !draft.to.length) return 'Pick the computers on both sides.'
-    const pool = (ids: string[]) => (ids.includes(ANY) ? computers : ids)
-    const callers = pool(draft.from)
-    const targets = pool(draft.to)
+    const callers = computers.filter((id) => reach(draft.from, id) > 0)
+    const targets = computers.filter((id) => reach(draft.to, id) > 0)
     if (!callers.some((a) => targets.some((b) => b !== a)))
       return 'A computer never calls itself, so this rule would match nothing.'
     const clash = rules.findIndex(
@@ -443,16 +442,19 @@ function Peers({
   name: (id: string) => string
   online: (id: string) => boolean
 }) {
-  if (ids.includes(ANY))
+  if (isAny(ids)) {
+    const left = excluded(ids)
     return (
       <span className="osb-net-any" title="Every computer, including ones added later">
-        <LuGlobe size={12} /> Any computer <small>(incl. new)</small>
+        <LuGlobe size={12} /> Any computer
+        {left.length ? <small>except {left.map(name).join(', ')}</small> : <small>(incl. new)</small>}
       </span>
     )
+  }
   if (!ids.length) return <span className="osb-net-muted">no computer</span>
   return (
     <span className="osb-net-peers">
-      {ids.map((id) => (
+      {named(ids).map((id) => (
         <span key={id} className="osb-net-peer">
           <StatusDot on={online(id)} />
           <span className="osb-net-name">{name(id)}</span>
@@ -526,16 +528,17 @@ function RuleEditor({
   onDelete: () => void
 }) {
   const set = (patch: Partial<Draft>) => onChange({ ...draft, ...patch })
-  const fromAny = draft.from.includes(ANY)
-  const toAny = draft.to.includes(ANY)
-  const overlap = fromAny || toAny ? [] : draft.from.filter((id) => draft.to.includes(id))
+  const toAny = isAny(draft.to)
+  const overlap = isAny(draft.from) || toAny ? [] : named(draft.from).filter((id) => named(draft.to).includes(id))
   const where = (ids: string[]) =>
-    ids.includes(ANY)
-      ? 'any computer, including computers added later'
+    isAny(ids)
+      ? excluded(ids).length
+        ? `any computer except ${list(excluded(ids).map(name))}, including computers added later`
+        : 'any computer, including computers added later'
       : ids.length
         ? list(ids.map(name))
         : '…'
-  const targets = toAny ? [] : draft.to
+  const targets = toAny ? [] : named(draft.to)
 
   return (
     <div className="osb-net-editor" aria-label="Rule editor">
@@ -551,25 +554,31 @@ function RuleEditor({
       </div>
 
       <div className="osb-net-route-pick">
-        <PeerPicker
-          title="From (calls)"
-          value={draft.from}
-          computers={computers}
-          name={name}
-          online={online}
-          onChange={(from) => set({ from })}
-        />
+        <div className="osb-net-field osb-net-peerpick">
+          <span>From (calls)</span>
+          <ClientFilter
+            label="From (calls)"
+            value={draft.from}
+            clients={computers.map((id) => ({ id, name: name(id), online: online(id) }))}
+            allValue={[ANY]}
+            allLabel="Any computer"
+            onChange={(from) => set({ from })}
+          />
+        </div>
         <span className="osb-net-oneway" aria-hidden>
           <LuArrowRight size={16} />
         </span>
-        <PeerPicker
-          title="To (runs the session)"
-          value={draft.to}
-          computers={computers}
-          name={name}
-          online={online}
-          onChange={(to) => set({ to })}
-        />
+        <div className="osb-net-field osb-net-peerpick">
+          <span>To (runs the session)</span>
+          <ClientFilter
+            label="To (runs the session)"
+            value={draft.to}
+            clients={computers.map((id) => ({ id, name: name(id), online: online(id) }))}
+            allValue={[ANY]}
+            allLabel="Any computer"
+            onChange={(to) => set({ to })}
+          />
+        </div>
       </div>
 
       {draft.from.length && draft.to.length ? (
@@ -687,95 +696,6 @@ function RuleEditor({
           {draft.index >= 0 ? 'Save' : 'Add rule'}
         </Btn>
       </div>
-    </div>
-  )
-}
-
-/** Multi-select of computers. "Any computer" replaces the named ones, and the other way round. */
-function PeerPicker({
-  title,
-  value,
-  computers,
-  name,
-  online,
-  onChange,
-}: {
-  title: string
-  value: string[]
-  computers: string[]
-  name: (id: string) => string
-  online: (id: string) => boolean
-  onChange: (v: string[]) => void
-}) {
-  const [open, setOpen] = useState(value.length === 0)
-  const any = value.includes(ANY)
-  const toggle = (id: string, on: boolean) => {
-    if (id === ANY) return onChange(on ? [ANY] : [])
-    const named = value.filter((v) => v !== ANY && v !== id)
-    onChange(on ? [...named, id] : named)
-  }
-  return (
-    <div className="osb-net-field osb-net-peerpick">
-      <span>{title}</span>
-      <div className="osb-net-chipbox">
-        {any ? (
-          <span className="osb-net-agent">
-            <LuGlobe size={11} /> <span>Any computer</span>
-            <button type="button" aria-label="Remove Any computer" onClick={() => onChange([])}>
-              <LuX size={11} />
-            </button>
-          </span>
-        ) : (
-          value.map((id) => (
-            <span key={id} className="osb-net-agent">
-              <StatusDot on={online(id)} />
-              <span className="osb-net-name">{name(id)}</span>
-              <button
-                type="button"
-                aria-label={`Remove ${name(id)}`}
-                onClick={() => toggle(id, false)}
-              >
-                <LuX size={11} />
-              </button>
-            </span>
-          ))
-        )}
-        <button
-          type="button"
-          className="osb-net-peer-add"
-          aria-expanded={open}
-          onClick={() => setOpen(!open)}
-        >
-          {value.length ? 'Change' : 'Choose computers'}
-          <LuChevronDown size={12} className={'osb-net-chev' + (open ? ' is-open' : '')} />
-        </button>
-      </div>
-      {open ? (
-        <div className="osb-net-peerlist" role="group" aria-label={title}>
-          <Check className="osb-net-check" checked={any} onChange={(c) => toggle(ANY, c)}>
-            <span className="osb-net-power">
-              <span>Any computer — also new ones</span>
-              <small className="osb-net-muted">
-                Includes computers you add later. No edits needed when one joins.
-              </small>
-            </span>
-          </Check>
-          {computers.map((id) => (
-            <Check
-              key={id}
-              className="osb-net-check"
-              checked={value.includes(id)}
-              onChange={(c) => toggle(id, c)}
-            >
-              <span className="osb-net-peerrow">
-                <StatusDot on={online(id)} />
-                <span className="osb-net-name">{name(id)}</span>
-                <small className="osb-net-muted">{online(id) ? 'online' : 'offline'}</small>
-              </span>
-            </Check>
-          ))}
-        </div>
-      ) : null}
     </div>
   )
 }

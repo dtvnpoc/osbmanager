@@ -23,6 +23,7 @@ import {
 } from 'react-icons/lu'
 import { SiDiscord } from 'react-icons/si'
 import type { Client, Sandbox, SyncApi } from './types'
+import { ClientFilter } from './ClientFilter'
 import { Block, Btn, Check, ConfirmButton, Empty, ICON_SMALL, Notice, Spinner, Tag } from './ui'
 import { Select, type SelectOption } from './Select'
 import { timeAgo } from './format'
@@ -709,25 +710,12 @@ function Editor({
         {(scope === 'session' || scope === 'client') && clients.length ? (
           <fieldset className="osb-au-set">
             <legend>Computers</legend>
-            <div className="osb-au-checks">
-              <Check
-                className="osb-au-check"
-                checked={!t.clients.length}
-                onChange={() => setTrigger({ clients: [] })}
-              >
-                Any computer
-              </Check>
-              {clients.map((c) => (
-                <Check
-                  key={c.id}
-                  className="osb-au-check"
-                  checked={t.clients.includes(c.id)}
-                  onChange={(on) => setTrigger({ clients: toggled(t.clients, c.id, on) })}
-                >
-                  {c.name || c.id.slice(0, 8)}
-                </Check>
-              ))}
-            </div>
+            <ClientFilter
+              value={t.clients}
+              clients={clients}
+              allLabel="Any computer"
+              onChange={(next) => setTrigger({ clients: next })}
+            />
           </fieldset>
         ) : null}
         {scope === 'session' ? (

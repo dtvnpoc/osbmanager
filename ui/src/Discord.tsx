@@ -24,6 +24,7 @@ import {
   Tag,
   type PickItem,
 } from './ui'
+import { ClientFilter, clientsSummary } from './ClientFilter'
 import { Select, type SelectOption } from './Select'
 
 /** Server errors may carry a Discord portal link: make it clickable. */
@@ -1207,29 +1208,11 @@ export function DiscordSettings({ api, clients }: { api: SyncApi; clients: Clien
                           {clients.length ? (
                             <fieldset className="osb-dc-set">
                               <legend>Computers</legend>
-                              <div className="osb-dc-checks">
-                                <Check
-                                  className="osb-dc-check"
-                                  checked={rule.clients.length === 0}
-                                  onChange={() => setRule(rule.key, { clients: [] })}
-                                >
-                                  All computers
-                                </Check>
-                                {clients.map((client) => (
-                                  <Check
-                                    key={client.id}
-                                    className="osb-dc-check"
-                                    checked={rule.clients.includes(client.id)}
-                                    onChange={(c) =>
-                                      setRule(rule.key, {
-                                        clients: toggled(rule.clients, client.id, c),
-                                      })
-                                    }
-                                  >
-                                    {clientName(client.id)}
-                                  </Check>
-                                ))}
-                              </div>
+                              <ClientFilter
+                                value={rule.clients}
+                                clients={clients}
+                                onChange={(next) => setRule(rule.key, { clients: next })}
+                              />
                             </fieldset>
                           ) : null}
 

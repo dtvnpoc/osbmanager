@@ -32,7 +32,7 @@ pub const LABEL_CLIENT: &str = "osb.client";
 /// Set on Docker-in-Docker sandboxes, so `sandbox_states` can report it.
 pub const LABEL_DOCKER: &str = "osb.docker";
 
-/// Image label: the image has openvscode-server.
+/// Image label: the image has VS Code Server.
 pub const LABEL_CODE: &str = "osb.code";
 /// Container label: the manager started this container with a VS Code token.
 pub const LABEL_CODE_PORT: &str = "osb.code.port";
@@ -1085,7 +1085,7 @@ mod tests {
         // The image label is merged in by the engine.
         assert!(!has_code(&labels));
         let mut merged = labels.clone();
-        merged.insert(LABEL_CODE.into(), "openvscode-server".into());
+        merged.insert(LABEL_CODE.into(), "vscode-server".into());
         assert!(has_code(&merged));
         // Older containers have the image label but no token.
         merged.remove(LABEL_CODE_PORT);

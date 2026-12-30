@@ -1,6 +1,10 @@
 # VS Code in sandboxes
 
-Sandboxes made from an image labelled `osb.code` run openvscode-server, served
+Sandboxes made from an image labelled `osb.code` run Microsoft's [VS Code
+Server](https://code.visualstudio.com/docs/remote/vscode-server) (web build,
+pinned by commit in `deploy/sandbox/Dockerfile`; extensions come from the
+official Marketplace). The entrypoint accepts its
+[license](https://aka.ms/vscode-server-license): one user per sandbox. It is served
 by the manager at `/sandbox/<id>/code/` (see `src/code.rs`). The image also
 ships a built-in extension, `deploy/sandbox/vscode-opencode`, that:
 
@@ -145,7 +149,7 @@ sockets (`/ws/ui`), so the Sandboxes page refreshes.
 
 ## How the extension syncs
 
-openvscode-server keeps user settings and keybindings in each browser
+VS Code Server keeps user settings and keybindings in each browser
 (IndexedDB, the workbench's `vscode-userdata:` files), so every browser or
 device that opens a sandbox syncs on its own. A fresh browser takes the
 shared profile, and a change made in one browser reaches the others within
@@ -164,7 +168,7 @@ with the last one it applied:
   themes) are sent back
   after a 2 s pause.
 - On a conflict the server wins, and the local file is first saved to
-  `~/.openvscode-server/osb-sync-backup-<time>.json`. A sandbox that never
+  `~/.vscode-server/osb-sync-backup-<time>.json`. A sandbox that never
   synced also counts as a conflict when it already has settings of its own.
 
 **OSB: Show Settings Sync Log** shows what it did, and **OSB: Sync VS Code

@@ -8,8 +8,6 @@ LABEL org.opencontainers.image.source="https://github.com/dtvnpoc/osbmanager"
 COPY --from=uv /uv /uvx /usr/local/bin/
 
 ARG OPENCODE_VERSION=2.6.7
-# VS Code in the browser (https://github.com/gitpod-io/openvscode-server).
-ARG OPENVSCODE_VERSION=1.109.5
 ARG TARGETARCH
 
 RUN apt-get update \
@@ -19,28 +17,32 @@ RUN apt-get update \
 RUN npm install -g "@opencode/cli@${OPENCODE_VERSION}" \
     && opencode --version
 
-ARG OPENVSCODE_SHA256_X64=b433bf4f0227321a7014d8460d10a8f958adc0f45aa79bd889e84e65e8f88363
-ARG OPENVSCODE_SHA256_ARM64=36d9c14036489b63de84ebace837fcacf7e60e669a0dc715802c5443684ea4dc
+# Microsoft's VS Code Server, web build (https://code.visualstudio.com/docs/remote/vscode-server):
+# the official Marketplace and Microsoft extensions. Pinned by commit; the
+# entrypoint accepts its license (https://aka.ms/vscode-server-license).
+ARG VSCODE_VERSION=1.151.1
+ARG VSCODE_COMMIT=5333c1dd678257d8b3d71cbd683e0923ad2d3d0d
+ARG VSCODE_SHA256_X64=d54029d76fc11a0763ba17dc1c687940ff0dcac6b953f43737269ab76ebca2ca
+ARG VSCODE_SHA256_ARM64=41b8b641b643b8b8663748895afba313733134b6fddbeefd38f27b70c943ca9d
 
 RUN case "${TARGETARCH:-amd64}" in \
-        amd64) arch=x64; sum="${OPENVSCODE_SHA256_X64}" ;; \
-        arm64) arch=arm64; sum="${OPENVSCODE_SHA256_ARM64}" ;; \
+        amd64) arch=x64; sum="${VSCODE_SHA256_X64}" ;; \
+        arm64) arch=arm64; sum="${VSCODE_SHA256_ARM64}" ;; \
         *) echo "unsupported architecture ${TARGETARCH}" >&2; exit 1 ;; \
     esac \
-    && name="openvscode-server-v${OPENVSCODE_VERSION}-linux-${arch}" \
-    && curl -fsSL -o /tmp/openvscode.tar.gz \
-        "https://github.com/gitpod-io/openvscode-server/releases/download/openvscode-server-v${OPENVSCODE_VERSION}/${name}.tar.gz" \
-    && echo "${sum}  /tmp/openvscode.tar.gz" | sha256sum -c - \
-    && tar -xzf /tmp/openvscode.tar.gz -C /opt \
-    && rm /tmp/openvscode.tar.gz \
-    && mv "/opt/${name}" /opt/openvscode-server \
-    && /opt/openvscode-server/bin/openvscode-server --version
+    && curl -fsSL -o /tmp/vscode-server.tar.gz \
+        "https://update.code.visualstudio.com/commit:${VSCODE_COMMIT}/server-linux-${arch}-web/stable" \
+    && echo "${sum}  /tmp/vscode-server.tar.gz" | sha256sum -c - \
+    && mkdir -p /opt/vscode-server \
+    && tar -xzf /tmp/vscode-server.tar.gz -C /opt/vscode-server --strip-components=1 \
+    && rm /tmp/vscode-server.tar.gz \
+    && /opt/vscode-server/bin/code-server --version
 
 # The manager only offers VS Code for containers made from an image with this label.
-LABEL osb.code="openvscode-server"
+LABEL osb.code="vscode-server"
 
 COPY osbplugin /opt/osbplugin
-COPY vscode-opencode /opt/openvscode-server/extensions/osb-opencode
+COPY vscode-opencode /opt/vscode-server/extensions/osb-opencode
 
 RUN mkdir -p /root/.config/opencode /root/.local/share/opencode
 

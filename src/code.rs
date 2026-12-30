@@ -1,6 +1,6 @@
 //! VS Code in the browser for sandboxes.
 //!
-//! Each sandbox container runs openvscode-server on its private bridge with
+//! Each sandbox container runs Microsoft's VS Code Server (web build) on its private bridge with
 //! the base path `/sandbox/<id>/code`. The manager forwards that path, HTTP
 //! and WebSocket, to the container. Access needs a short-lived, HttpOnly
 //! cookie that `POST /api/sandboxes/{id}/code` issues to the admin, scoped
@@ -65,7 +65,7 @@ pub fn routes() -> Router<AppState> {
         .route("/sandbox/{id}/code", any(add_slash))
         .route("/sandbox/{id}/code/", any(proxy))
         .route("/sandbox/{id}/code/{*rest}", any(proxy))
-        // openvscode-server sends its ~14 MB workbench uncompressed; over a
+        // VS Code Server sends its ~14 MB workbench uncompressed; over a
         // remote link that is most of the first load. Event streams, images
         // and small answers are left alone (the default predicate).
         .layer(
@@ -228,6 +228,22 @@ fn targets() -> &'static Mutex<HashMap<String, (CodeTarget, Instant)>> {
 
 /// Where the sandbox's VS Code listens. Looked up from the engine, then cached briefly.
 async fn resolve(state: &AppState, id: &str, fresh: bool) -> Result<CodeTarget> {
+    // Debug builds only: `OSB_TEST_CODE=<id>=<host:port>=<token>` stands in for
+    // a sandbox, so the proxy can be tested against a VS Code Server without Docker.
+    #[cfg(debug_assertions)]
+    if let Ok(spec) = std::env::var("OSB_TEST_CODE") {
+        let mut parts = spec.splitn(3, '=');
+        if let (Some(test_id), Some(address), Some(token)) =
+            (parts.next(), parts.next(), parts.next())
+        {
+            if test_id == id {
+                return Ok(CodeTarget {
+                    address: address.to_owned(),
+                    token: token.to_owned(),
+                });
+            }
+        }
+    }
     if !fresh {
         let cached = targets()
             .lock()
@@ -299,10 +315,6 @@ fn upstream_headers(headers: &HeaderMap, token: &str) -> HeaderMap {
 }
 
 /// `…/static/node_modules/vsda/…`: the closed-source module VS Code probes for.
-fn is_vsda(path: &str) -> bool {
-    path.contains("/node_modules/vsda/")
-}
-
 fn bad_gateway(message: &str) -> Response {
     ApiError::new(StatusCode::BAD_GATEWAY, message).into_response()
 }
@@ -347,21 +359,6 @@ async fn proxy(
         && origin.is_some_and(|o| o != state.config.public_url && o != "null")
     {
         return StatusCode::FORBIDDEN.into_response();
-    }
-
-    // VS Code's web client asks for Microsoft's closed `vsda` module on every
-    // load; openvscode-server doesn't ship it. Answer at once with an empty,
-    // cacheable 404 instead of a round trip to the sandbox that leaves the
-    // unread error body holding a connection.
-    if is_vsda(request.uri().path()) {
-        return (
-            StatusCode::NOT_FOUND,
-            [
-                (header::CACHE_CONTROL, "private, max-age=86400"),
-                (header::CONTENT_LENGTH, "0"),
-            ],
-        )
-            .into_response();
     }
 
     let target = match resolve(&state, &id, false).await {
@@ -583,16 +580,6 @@ mod tests {
         assert!(access_user("garbage", ID, now).is_none());
         // Too far in the future is refused even with a valid signature.
         assert!(access_user(&access_value(ID, "u1", now + 10 * ACCESS_SECONDS), ID, now).is_none());
-    }
-
-    #[test]
-    fn vsda_probe_is_answered_locally() {
-        assert!(is_vsda(&format!(
-            "/sandbox/{ID}/code/stable-0725/static/node_modules/vsda/rust/web/vsda_bg.wasm"
-        )));
-        assert!(!is_vsda(&format!(
-            "/sandbox/{ID}/code/stable-0725/static/out/vs/code/browser/workbench/workbench.js"
-        )));
     }
 
     #[test]

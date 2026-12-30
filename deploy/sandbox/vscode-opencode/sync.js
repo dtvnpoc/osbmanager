@@ -35,7 +35,7 @@ class SettingsSync {
     this.manager = { url: manager.url.replace(/\/+$/, ''), token: manager.token }
     this.log = vscode.window.createOutputChannel('OSB Sync')
     /**
-     * What was last applied or pushed here. In openvscode-server both the user settings and
+     * What was last applied or pushed here. In VS Code Server both the user settings and
      * `globalState` live in the browser (IndexedDB), so they stay consistent per browser.
      * @type {{ revision: number, key: string, extensions: string[] }}
      */
@@ -88,7 +88,7 @@ class SettingsSync {
   }
 
   /**
-   * Where user settings live. In openvscode-server they are in the browser (IndexedDB) behind
+   * Where user settings live. In VS Code Server they are in the browser (IndexedDB) behind
    * the workbench's `vscode-userdata:` file system, which this remote extension reaches
    * through `vscode.workspace.fs`; writes there apply in the page at once. A missing file is
    * fine (nothing customised yet). Only when that file system is absent do we fall back to the
@@ -113,7 +113,7 @@ class SettingsSync {
         where: 'browser user settings',
       }
     } else {
-      const user = path.join(os.homedir(), '.openvscode-server', 'data', 'User')
+      const user = path.join(os.homedir(), '.vscode-server', 'data', 'User')
       await vscode.workspace.fs.createDirectory(vscode.Uri.file(user))
       this.files = {
         settings: vscode.Uri.file(path.join(user, 'settings.json')),
@@ -151,7 +151,7 @@ class SettingsSync {
       .filter((e) => {
         if (e.id.toLowerCase() === SELF || e.packageJSON?.isBuiltin) return false
         const where = (e.extensionUri?.path || e.extensionPath || '').replace(/\\/g, '/')
-        return !where.startsWith('/opt/openvscode-server/')
+        return !where.startsWith('/opt/vscode-server/') && !where.startsWith('/opt/openvscode-server/')
       })
       .map((e) => e.id)
       .sort()
@@ -239,7 +239,7 @@ class SettingsSync {
 
   /** @param {Content} local */
   async backup(local) {
-    const file = path.join(os.homedir(), '.openvscode-server', `osb-sync-backup-${Date.now()}.json`)
+    const file = path.join(os.homedir(), '.vscode-server', `osb-sync-backup-${Date.now()}.json`)
     await vscode.workspace.fs.writeFile(vscode.Uri.file(file), Buffer.from(JSON.stringify(local, null, 2) + '\n'))
     this.note(`Saved local settings to ${file} before taking the shared profile`)
   }

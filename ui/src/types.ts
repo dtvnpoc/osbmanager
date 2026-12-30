@@ -78,7 +78,7 @@ export type Sandbox = {
   client_id: string | null
   /** Why creation, or an update of an existing sandbox, failed. */
   error?: string
-  /** The container has VS Code (openvscode-server), reachable at /sandbox/<id>/code/. */
+  /** The container has VS Code (Microsoft VS Code Server), reachable at /sandbox/<id>/code/. */
   code?: boolean
   /** Its VS Code follows the shared VS Code profile (settings sync). */
   vscode_sync?: boolean

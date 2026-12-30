@@ -68,7 +68,7 @@ OPENCODE_PID=$!
 # VS Code in the browser, reached only through the manager's proxy on the
 # sandbox's private bridge.
 CODE_PID=
-if [ -n "${TOKEN_FILE}" ] && [ -x /opt/openvscode-server/bin/openvscode-server ]; then
+if [ -n "${TOKEN_FILE}" ] && [ -x /opt/vscode-server/bin/code-server ]; then
   # Connection details for the built-in OpenCode extension (chat and settings
   # sync), readable by root only. VS Code itself starts without the secrets in
   # its environment, so its terminals don't inherit them.
@@ -85,7 +85,7 @@ if [ -n "${TOKEN_FILE}" ] && [ -x /opt/openvscode-server/bin/openvscode-server ]
 
   # First start: skip the Copilot sign-in and the welcome page. Settings the
   # user changes later are kept.
-  SETTINGS="${HOME}/.openvscode-server/data/Machine/settings.json"
+  SETTINGS="${HOME}/.vscode-server/data/Machine/settings.json"
   if [ ! -e "${SETTINGS}" ]; then
     mkdir -p "$(dirname "${SETTINGS}")"
     printf '%s\n' '{' \
@@ -99,7 +99,7 @@ if [ -n "${TOKEN_FILE}" ] && [ -x /opt/openvscode-server/bin/openvscode-server ]
   (
     cd "${WORKSPACE}"
     export OSB_VSCODE_CONFIG="/run/osb/vscode.json"
-    exec env -u OPENCODE_PASSWORD -u OSB_CLIENT_TOKEN /opt/openvscode-server/bin/openvscode-server \
+    exec env -u OPENCODE_PASSWORD -u OSB_CLIENT_TOKEN /opt/vscode-server/bin/code-server \
       --host 0.0.0.0 --port "${OSB_CODE_PORT:-3000}" \
       --connection-token-file "${TOKEN_FILE}" \
       --server-base-path "${OSB_CODE_BASE:-/}" \

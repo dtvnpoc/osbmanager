@@ -235,7 +235,7 @@ until dismissed with `DELETE`, which then only clears the error.
 
 #### VS Code
 
-`code: true` means the container runs openvscode-server. It listens on the
+`code: true` means the container runs Microsoft's VS Code Server (web build). It listens on the
 sandbox's own bridge, behind a connection token only the manager knows. The
 manager serves it at `/sandbox/{id}/code/`, HTTP and WebSocket, to browsers
 holding the access cookie from `POST /api/sandboxes/{id}/code` (admin auth,

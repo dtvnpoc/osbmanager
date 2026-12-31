@@ -13,6 +13,7 @@ pub mod live;
 mod logins;
 pub mod network;
 pub mod plugin_updates;
+pub mod push;
 pub mod routes;
 pub mod sandbox;
 pub mod settings;

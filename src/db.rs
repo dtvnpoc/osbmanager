@@ -96,6 +96,7 @@ impl Database {
         connection.execute_batch(crate::plugin_updates::SCHEMA)?;
         connection.execute_batch(crate::network::SCHEMA)?;
         connection.execute_batch(crate::apps::SCHEMA)?;
+        connection.execute_batch(crate::push::SCHEMA)?;
         connection.execute_batch(crate::unified::SCHEMA)?;
         connection.execute_batch(crate::git_profile::SCHEMA)?;
         // Last: it extends tables the others create.

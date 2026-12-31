@@ -974,6 +974,7 @@ fn handle_client_frame(
                 let transitions = state.live.apply_status(client_id, generation, &frame);
                 crate::discord::dispatch(state, &transitions);
                 crate::automations::dispatch(state, &transitions);
+                crate::push::dispatch(state, &transitions);
                 crate::webhooks::dispatch(state, transitions);
             }
         }

@@ -167,6 +167,14 @@ impl LiveHub {
         transitions
     }
 
+    /// The latest status of the top of `session`'s subagent tree.
+    pub fn root_session(&self, client: &str, session: &str) -> Option<Value> {
+        let inner = self.lock();
+        let map = inner.status.get(client)?;
+        let root = root_of(map, session);
+        map.get(&root).cloned()
+    }
+
     /// A user's access changed: every browser re-checks its user at once.
     pub fn access_changed(&self) {
         let mut inner = self.lock();

@@ -638,6 +638,45 @@ async fn dispatch(state: AppState, device: Device, request: Incoming, body: Body
         };
     }
 
+    // Phone notifications are the manager's own (src/push.rs): the push API
+    // and the iOS notify plugin's pairing never reach a computer.
+    let push_route = matches!(
+        request
+            .segments
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice(),
+        ["experimental", "push", ..] | ["rpc", "mobile-notifications", ..]
+    );
+    if push_route {
+        let bytes = match axum::body::to_bytes(body, MAX_JSON).await {
+            Ok(bytes) => bytes,
+            Err(_) => return invalid("Request body too large"),
+        };
+        return match crate::push::handle(
+            &state,
+            &device,
+            &request.method,
+            &request.segments,
+            &bytes,
+        )
+        .await
+        {
+            Some((204, _)) => StatusCode::NO_CONTENT.into_response(),
+            Some((code, value)) => (
+                StatusCode::from_u16(code).unwrap_or(StatusCode::OK),
+                Json(value),
+            )
+                .into_response(),
+            None => (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "_tag": "NotFound", "message": "Not found" })),
+            )
+                .into_response(),
+        };
+    }
+
     // A JSON body may name the computer (`location.directory`, `directory`,
     // `sessionID`, `projectID`), so read it before choosing.
     // `replay` is the body again for a second try on another computer (below);
@@ -648,6 +687,7 @@ async fn dispatch(state: AppState, device: Device, request: Incoming, body: Body
                 Ok(bytes) => bytes,
                 Err(_) => return invalid("Request body too large"),
             };
+            crate::push::note_request(&state, &request.method, &request.segments, &bytes);
             let hints = serde_json::from_slice::<Value>(&bytes)
                 .map(|v| body_hints(&v))
                 .unwrap_or_default();
@@ -680,6 +720,9 @@ async fn dispatch(state: AppState, device: Device, request: Incoming, body: Body
                 return reload(&state, &computer, &request, body).await;
             }
             let response = forward(&state, &computer, &request, body).await;
+            if request.is(Method::GET, &["plugin"]) {
+                return with_notify_plugin(response).await;
+            }
             if response.status() != StatusCode::NOT_FOUND {
                 return response;
             }
@@ -745,6 +788,35 @@ fn body_hints(value: &Value) -> BodyHints {
 }
 
 /* ---------- local answers ---------- */
+
+/// `GET /api/plugin` plus the manager's notify plugin, which the iOS app looks
+/// for before pairing (src/push.rs).
+async fn with_notify_plugin(response: Response) -> Response {
+    if !response.status().is_success() {
+        return response;
+    }
+    let (parts, body) = response.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, MAX_JSON).await else {
+        return StatusCode::BAD_GATEWAY.into_response();
+    };
+    let Ok(mut value) = serde_json::from_slice::<Value>(&bytes) else {
+        return Response::from_parts(parts, Body::from(bytes));
+    };
+    let list = if value["data"].is_array() {
+        value["data"].as_array_mut()
+    } else {
+        value.as_array_mut()
+    };
+    if let Some(list) = list {
+        if !list.iter().any(|p| p["id"] == crate::push::NOTIFY_PLUGIN) {
+            list.push(crate::push::plugin_entry());
+        }
+    }
+    let mut parts = parts;
+    parts.headers.remove(header::CONTENT_LENGTH);
+    parts.headers.remove(header::CONTENT_ENCODING);
+    Response::from_parts(parts, Body::from(value.to_string()))
+}
 
 async fn info(state: &AppState, online: &[Computer]) -> Response {
     Json(json!({

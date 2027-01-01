@@ -92,8 +92,6 @@ function DockerSwitch({
 
 /* ---------- Connect guide ---------- */
 
-/** osbplugin release whose installer the Connect page offers; matches OSBPLUGIN_REF in deploy/Dockerfile. */
-const SETUP_VERSION = '0.2.127'
 
 function isLocalUrl(url: string) {
   return /^https?:\/\/(localhost|127\.|\[::1\]|0\.0\.0\.0)/i.test(url)
@@ -130,9 +128,9 @@ export function ConnectGuide({ publicUrl, api }: { publicUrl: string; api?: Sync
   const left = setup ? Math.max(0, setup.expires - now) : 0
   const expired = !!setup && left === 0
 
-  // The npm installer of the release this manager was built for.
+  // The newest installer; it writes the plugin on its main branch, so Plugin updates keep it current.
   const command =
-    `npx --yes @thedtvn/osb-setup@${SETUP_VERSION} --host ${url || '<publicUrl>'} --sync` +
+    `npx --yes @thedtvn/osb-setup@latest --host ${url || '<publicUrl>'} --sync` +
     (setup && !expired ? ` --code ${setup.code}` : '')
   const insecure = url !== '' && !url.toLowerCase().startsWith('https://') && !isLocalUrl(url)
   const local = url !== '' && isLocalUrl(url)

@@ -35,6 +35,9 @@ pub struct Unified {
     tickets: Arc<Mutex<HashMap<String, Ticket>>>,
     /// Whether a computer runs persistent terminals (its `/api/info`).
     persistent_pty: Arc<Mutex<HashMap<String, bool>>>,
+    /// Session IDs found on more than one computer -> the copy apps see. Events
+    /// and routing for the other copies are dropped, or apps show it twice.
+    duplicates: Arc<Mutex<HashMap<String, String>>>,
 }
 
 const MAX_TICKETS: usize = 10_000;
@@ -113,6 +116,9 @@ impl Unified {
         if !(id.starts_with("ses") || id.starts_with("pty")) || id.len() > 203 {
             return;
         }
+        if self.shadowed(id, client) {
+            return;
+        }
         if let Ok(mut owners) = self.owners.lock() {
             if owners.len() >= MAX_OWNERS && !owners.contains_key(id) {
                 owners.clear();
@@ -121,7 +127,32 @@ impl Unified {
         }
     }
 
+    /// `id` is on several computers and apps see `client`'s copy.
+    pub(crate) fn pin(&self, id: &str, client: &str) {
+        if let Ok(mut map) = self.duplicates.lock() {
+            if map.len() >= MAX_OWNERS && !map.contains_key(id) {
+                map.clear();
+            }
+            map.insert(id.to_owned(), client.to_owned());
+        }
+        if let Ok(mut owners) = self.owners.lock() {
+            owners.insert(id.to_owned(), client.to_owned());
+        }
+    }
+
+    /// Whether `client` holds a copy of `id` that apps don't see.
+    pub(crate) fn shadowed(&self, id: &str, client: &str) -> bool {
+        self.duplicates
+            .lock()
+            .ok()
+            .and_then(|map| map.get(id).map(|pinned| pinned != client))
+            .unwrap_or(false)
+    }
+
     pub(crate) fn forget(&self, id: &str) {
+        if let Ok(mut map) = self.duplicates.lock() {
+            map.remove(id);
+        }
         if let Ok(mut owners) = self.owners.lock() {
             owners.remove(id);
         }

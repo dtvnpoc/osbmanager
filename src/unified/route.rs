@@ -1633,13 +1633,44 @@ async fn merged_sessions(
             order.reverse()
         }
     });
-    candidates.truncate(limit);
+    // The same session on two computers (moved or imported with its ID, the old
+    // copy left behind): apps key sessions by ID and break on duplicates, so only
+    // the most recently updated copy is listed and that ID is routed to it.
+    let keep = newest_copies(&candidates, |id| state.unified.owner(id));
+    let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (value, _) in &candidates {
+        if let Some(id) = value["id"].as_str() {
+            *seen.entry(id).or_default() += 1;
+        }
+    }
+    for &index in &keep {
+        let (value, client) = &candidates[index];
+        if let Some(id) = value["id"].as_str().filter(|id| seen.get(id) > Some(&1)) {
+            state.unified.pin(id, client);
+        }
+    }
+    let mut used: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut listed = Vec::new();
+    for (index, (value, client)) in candidates.into_iter().enumerate() {
+        if listed.len() == limit {
+            break;
+        }
+        // A dropped copy is used up too, so it doesn't come back on the next page.
+        *used.entry(client.clone()).or_default() += 1;
+        // A copy hidden on an earlier page stays hidden.
+        let hidden = value["id"]
+            .as_str()
+            .is_some_and(|id| state.unified.shadowed(id, &client));
+        if keep.contains(&index) && !hidden {
+            listed.push(value);
+        }
+    }
 
     // Advance each computer by what it contributed.
     let mut next_state: Map<String, Value> = Map::new();
     let mut more = false;
     for (client, progress, items, upstream_next) in &pages {
-        let used = candidates.iter().filter(|(_, c)| c == client).count();
+        let used = used.get(client).copied().unwrap_or(0);
         let consumed = progress.skip + used;
         let next = if consumed < items.len() {
             Progress {
@@ -1686,8 +1717,44 @@ async fn merged_sessions(
             c: Some(Value::Object(c)),
         })
     });
-    let data: Vec<Value> = candidates.into_iter().map(|(v, _)| v).collect();
-    Json(json!({ "data": data, "cursor": { "previous": null, "next": next } })).into_response()
+    Json(json!({ "data": listed, "cursor": { "previous": null, "next": next } })).into_response()
+}
+
+/// Indexes of the copies to list: one per session ID, the newest `time.updated`
+/// (on a tie, the computer the ID already routes to).
+fn newest_copies(
+    items: &[(Value, String)],
+    owner: impl Fn(&str) -> Option<String>,
+) -> std::collections::HashSet<usize> {
+    let updated = |v: &Value| v["time"]["updated"].as_f64().unwrap_or(0.0);
+    let mut best: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (index, (value, client)) in items.iter().enumerate() {
+        let Some(id) = value["id"].as_str() else {
+            continue;
+        };
+        match best.get(id).copied() {
+            None => {
+                best.insert(id.to_owned(), index);
+            }
+            Some(current) => {
+                let (held, holder) = (&items[current].0, &items[current].1);
+                let newer = updated(value) > updated(held)
+                    || (updated(value) == updated(held)
+                        && owner(id).as_deref() == Some(client.as_str())
+                        && holder != client);
+                if newer {
+                    best.insert(id.to_owned(), index);
+                }
+            }
+        }
+    }
+    (0..items.len())
+        .filter(|index| {
+            items[*index].0["id"]
+                .as_str()
+                .is_none_or(|id| best.get(id) == Some(index))
+        })
+        .collect()
 }
 
 /// (limit, ascending, query for each computer) of a merged list.
@@ -1906,6 +1973,17 @@ async fn follow_events(
                     joined = true;
                     return None;
                 }
+                let session = event["data"]["sessionID"]
+                    .as_str()
+                    .or_else(|| {
+                        event["data"]["info"]["id"]
+                            .as_str()
+                            .filter(|id| id.starts_with("ses"))
+                    })
+                    .or_else(|| event["data"]["form"]["sessionID"].as_str());
+                if session.is_some_and(|id| state.unified.shadowed(id, &computer.id)) {
+                    return None;
+                }
                 learn_owners(state, &computer.id, &event["data"]);
                 rewrite::to_virtual(&computer.rewrite(), &mut event);
                 Some(event)
@@ -1951,6 +2029,49 @@ mod tests {
             revoked: rx,
         };
         (device, tx)
+    }
+
+    #[test]
+    fn a_session_on_two_computers_is_listed_once_newest_copy() {
+        let item = |id: &str, updated: f64, client: &str| {
+            (
+                json!({ "id": id, "time": { "updated": updated } }),
+                client.to_owned(),
+            )
+        };
+        let items = vec![
+            item("ses_a", 30.0, "new"),
+            item("ses_b", 20.0, "one"),
+            item("ses_a", 10.0, "old"),
+            item("ses_c", 5.0, "one"),
+            item("ses_c", 5.0, "two"),
+        ];
+        let keep = newest_copies(&items, |id| (id == "ses_c").then(|| "two".to_owned()));
+        let mut keep: Vec<usize> = keep.into_iter().collect();
+        keep.sort();
+        assert_eq!(
+            keep,
+            [0, 1, 4],
+            "newest ses_a; tie goes to the routed computer"
+        );
+    }
+
+    #[test]
+    fn a_pinned_duplicate_hides_the_other_copy() {
+        let unified = super::super::Unified::default();
+        unified.learn("ses_a", "old");
+        unified.pin("ses_a", "new");
+        assert!(unified.shadowed("ses_a", "old"));
+        assert!(!unified.shadowed("ses_a", "new"));
+        assert!(!unified.shadowed("ses_b", "old"), "not duplicated");
+        unified.learn("ses_a", "old");
+        assert_eq!(
+            unified.owner("ses_a").as_deref(),
+            Some("new"),
+            "the hidden copy never takes over"
+        );
+        unified.forget("ses_a");
+        assert!(!unified.shadowed("ses_a", "old"));
     }
 
     #[test]

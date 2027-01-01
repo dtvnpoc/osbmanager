@@ -874,6 +874,11 @@ pub fn dispatch(state: &AppState, transitions: &[Transition]) {
         let _ = conn.execute("DELETE FROM push_sent WHERE created_at < ?1", [week]);
     }
     for transition in transitions {
+        if transition.event == "permission.asked"
+            && crate::network::agent_answers(state, &transition.client, &transition.session)
+        {
+            continue;
+        }
         let transition = transition.clone();
         let state = state.clone();
         tokio::spawn(async move { on_transition(&state, &transition).await });

@@ -1397,7 +1397,10 @@ pub fn dispatch(state: &AppState, transitions: &[Transition]) {
                 targets.push((rule.channel_id.clone(), rule.mention.clone()));
             }
         }
-        if targets.is_empty() {
+        if targets.is_empty()
+            || (transition.event == "permission.asked"
+                && crate::network::agent_answers(state, &transition.client, &transition.session))
+        {
             continue;
         }
         let state = state.clone();

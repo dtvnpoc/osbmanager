@@ -36,6 +36,17 @@ Links saved by 0.2.126 (`from_client`/`to_client`) are read as one-computer rule
   rule's folder and permissions and sends the prompt; waits for the final reply (up to 30 min), or with
   `background: true` returns a task id at once. `task` sends a follow-up into an earlier task's session.
 - `osb_remote_status {task}`: a task's state, and its final text once done.
+- `osb_remote_permission {task, request, decision, message?}` (0.2.129+): answers a permission
+  request of the remote task, `once` or `reject`.
+
+From plugin 0.2.129 on the calling computer, the manager posts into the calling session (OpenCode's
+`synthetic` message, which wakes the agent) when a background task ends, and when a waiting call ended
+early or lost its connection. This survives manager restarts and either computer going offline.
+
+Permission requests of the remote session and its subagents go to the calling agent: a waiting call
+returns with them, a background task posts them. Discord and phones are not asked meanwhile; the web UI
+still shows the request and a person may answer first. What the rule denies never asks, so the agent
+can't widen it. "Always allow" stays with people. Questions (forms) still go to people.
 
 The target needs no new plugin: the manager drives OpenCode's HTTP API there (`api.request`).
 Permission requests and questions on the target show as usual (web UI, Discord).

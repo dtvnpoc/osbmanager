@@ -11,7 +11,7 @@ use axum::{extract::State, http::HeaderMap, routing::get, Json, Router};
 use duckdb::{params, OptionalExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 pub const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS network_grants (
@@ -31,6 +31,9 @@ CREATE TABLE IF NOT EXISTS network_tasks (
     created_at BIGINT NOT NULL,
     updated_at BIGINT NOT NULL
 );
+ALTER TABLE network_tasks ADD COLUMN IF NOT EXISTS caller_session TEXT;
+ALTER TABLE network_tasks ADD COLUMN IF NOT EXISTS turn BIGINT DEFAULT 0;
+ALTER TABLE network_tasks ADD COLUMN IF NOT EXISTS notified BOOLEAN DEFAULT TRUE;
 "#;
 
 const MAX_GRANTS: usize = 200;
@@ -40,6 +43,10 @@ const MAX_RESULT: usize = 32 * 1024;
 const WAIT: Duration = Duration::from_secs(30 * 60);
 /// How often a waiting call checks the target.
 const POLL: Duration = Duration::from_secs(3);
+/// A watched task that never finishes is given up after this long.
+const WATCH_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+/// Failed looks in a row (target online) before a watched task counts as failed.
+const MAX_MISSES: u32 = 5;
 
 /// Matches every computer, including ones enrolled later.
 pub const ANY: &str = "*";
@@ -346,13 +353,30 @@ pub fn handle_frame(state: &AppState, from: &str, generation: &str, frame: &Valu
             "network.devices" => devices(&state, &from),
             "network.task" => task(&state, &from, &params).await,
             "network.status" => status(&state, &from, &params).await,
+            "network.permission" => permission(&state, &from, &params).await,
             _ => Err("Unknown network call".to_owned()),
         };
+        // The task this answer is about, when it has a session to report to.
+        let row = result
+            .as_ref()
+            .ok()
+            .and_then(|v| v["task"].as_str())
+            .and_then(|task| load_task(&state, task))
+            .filter(|row| row.caller.is_some() && !row.notified);
+        let shown = result.as_ref().map(request_ids).unwrap_or_default();
         let reply = match result {
             Ok(value) => json!({ "type": "network.reply", "id": id, "result": value }),
             Err(error) => json!({ "type": "network.reply", "id": id, "error": error }),
         };
-        let _ = state.bridge.send_frame(&from, &generation, reply);
+        let sent = state.bridge.send_frame(&from, &generation, reply).is_ok();
+        let Some(row) = row else { return };
+        if sent && row.status != "running" {
+            // The agent has the result from this answer.
+            set_notified(&state, &row);
+        } else if method == "network.task" {
+            // Still going, or the answer was lost: tell the session later.
+            watch(&state, row, if sent { shown } else { HashSet::new() });
+        }
     });
 }
 
@@ -443,10 +467,16 @@ fn save_task(state: &AppState, row: &TaskRow) {
     if let Ok(conn) = state.db.lock() {
         let _ = conn.execute(
             "INSERT INTO network_tasks
-             (id, from_client, to_client, session, agent, prompt, status, result, since, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             (id, from_client, to_client, session, agent, prompt, status, result, since, created_at, updated_at,
+              caller_session, turn, notified)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
              ON CONFLICT (id) DO UPDATE SET status = excluded.status, result = excluded.result,
-               prompt = excluded.prompt, since = excluded.since, updated_at = excluded.updated_at",
+               prompt = excluded.prompt, since = excluded.since, updated_at = excluded.updated_at,
+               caller_session = excluded.caller_session, turn = excluded.turn,
+               notified = CASE WHEN excluded.turn > coalesce(network_tasks.turn, 0) THEN excluded.notified
+                               ELSE network_tasks.notified OR excluded.notified END
+             -- A look at an earlier prompt must not undo a follow-up.
+             WHERE excluded.turn >= coalesce(network_tasks.turn, 0)",
             params![
                 row.id,
                 row.from,
@@ -458,7 +488,10 @@ fn save_task(state: &AppState, row: &TaskRow) {
                 row.result,
                 row.since,
                 row.created,
-                now_ms()
+                now_ms(),
+                row.caller,
+                row.turn,
+                row.notified
             ],
         );
     }
@@ -477,12 +510,20 @@ struct TaskRow {
     created: i64,
     /// The session's `time.idle` before this prompt: done means a newer idle.
     since: i64,
+    /// The calling agent's session, told when the task ends or needs a
+    /// permission. None: an older plugin, or an automation nobody waits on.
+    caller: Option<String>,
+    /// Counts prompts, so a watcher of an earlier prompt stops.
+    turn: i64,
+    /// The caller knows how this prompt ended.
+    notified: bool,
 }
 
 fn load_task(state: &AppState, id: &str) -> Option<TaskRow> {
     let conn = state.db.lock().ok()?;
     conn.query_row(
-        "SELECT id, from_client, to_client, session, agent, prompt, status, result, created_at, since
+        "SELECT id, from_client, to_client, session, agent, prompt, status, result, created_at, since,
+                caller_session, coalesce(turn, 0), coalesce(notified, TRUE)
          FROM network_tasks WHERE id = ?1",
         [id],
         |r| {
@@ -497,6 +538,9 @@ fn load_task(state: &AppState, id: &str) -> Option<TaskRow> {
                 result: r.get(7)?,
                 created: r.get(8)?,
                 since: r.get(9)?,
+                caller: r.get(10)?,
+                turn: r.get(11)?,
+                notified: r.get(12)?,
             })
         },
     )
@@ -517,6 +561,10 @@ async fn task(state: &AppState, from: &str, params: &Value) -> std::result::Resu
         return Err("Write the prompt (up to 64 KiB)".into());
     }
     let background = params["background"].as_bool().unwrap_or(false);
+    let caller = params["session"]
+        .as_str()
+        .filter(|s| session_id_ok(s))
+        .map(str::to_owned);
     let mut row = if let Some(id) = params["task"].as_str().filter(|t| !t.is_empty()) {
         // Follow-up: the same session, still under a valid grant.
         let row = load_task(state, id)
@@ -527,6 +575,9 @@ async fn task(state: &AppState, from: &str, params: &Value) -> std::result::Resu
             prompt: prompt.clone(),
             status: "running".into(),
             result: None,
+            notified: caller.is_none(),
+            caller,
+            turn: row.turn + 1,
             ..row
         }
     } else {
@@ -554,9 +605,9 @@ async fn task(state: &AppState, from: &str, params: &Value) -> std::result::Resu
         } else {
             agent
         };
-        let caller = state.client_name(from).unwrap_or_else(|_| from.to_owned());
+        let computer = state.client_name(from).unwrap_or_else(|_| from.to_owned());
         let mut body = json!({
-            "title": cut(&format!("From {caller}: {prompt}"), 120),
+            "title": cut(&format!("From {computer}: {prompt}"), 120),
             "permissions": session_rules(&grant),
             "metadata": { "osb": { "network": true, "from": from } },
         });
@@ -590,6 +641,9 @@ async fn task(state: &AppState, from: &str, params: &Value) -> std::result::Resu
             result: None,
             created: now_ms(),
             since: 0,
+            notified: caller.is_none(),
+            caller,
+            turn: 0,
         }
     };
     if let Ok(info) = api(
@@ -617,8 +671,10 @@ async fn task(state: &AppState, from: &str, params: &Value) -> std::result::Resu
     if background {
         return Ok(describe(state, &row));
     }
-    wait(state, &mut row).await;
-    Ok(describe(state, &row))
+    let requests = wait(state, &mut row).await;
+    let mut value = describe(state, &row);
+    value["permissions"] = json!(requests);
+    Ok(value)
 }
 
 fn describe(state: &AppState, row: &TaskRow) -> Value {
@@ -630,31 +686,37 @@ fn describe(state: &AppState, row: &TaskRow) -> Value {
         "status": row.status,
         "result": row.result,
         "link": format!("{base}/c/{}/s/{}", row.to, row.session),
+        // The calling session gets a message when this ends.
+        "notify": row.caller.is_some() && row.status == "running",
     })
 }
 
 /// Waits (up to 30 min) until the remote session is idle, then stores the
-/// last assistant reply.
-async fn wait(state: &AppState, row: &mut TaskRow) {
+/// last assistant reply. Returns early with the permission requests the
+/// calling agent has to answer.
+async fn wait(state: &AppState, row: &mut TaskRow) -> Vec<Value> {
     let deadline = tokio::time::Instant::now() + WAIT;
     // Let the prompt start before the first idle check.
     tokio::time::sleep(Duration::from_secs(2)).await;
     loop {
         match check(state, row).await {
-            Ok(true) => return,
+            Ok(true) => return Vec::new(),
             Ok(false) => {}
             Err(error) => {
                 row.status = "failed".into();
                 row.result = Some(error);
                 save_task(state, row);
-                return;
+                return Vec::new();
             }
+        }
+        let requests = pending(state, row).await;
+        if !requests.is_empty() {
+            return requests;
         }
         if tokio::time::Instant::now() >= deadline {
             row.status = "running".into();
-            row.result =
-                Some("Still running after 30 minutes. Check later with osb_remote_status.".into());
-            return;
+            row.result = Some("Still running after 30 minutes.".into());
+            return Vec::new();
         }
         tokio::time::sleep(POLL).await;
     }
@@ -755,7 +817,294 @@ async fn status(
     if row.status == "running" {
         check(state, &mut row).await?;
     }
-    Ok(describe(state, &row))
+    let mut value = describe(state, &row);
+    value["permissions"] = json!(pending(state, &row).await);
+    Ok(value)
+}
+
+/* ---------- telling the calling agent ---------- */
+
+fn session_id_ok(id: &str) -> bool {
+    id.len() <= 64
+        && id
+            .strip_prefix("ses_")
+            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+/// Permission requests of a running task (its subagents' too) that the calling
+/// agent answers. Empty when it can't: no session, or the rule is gone.
+async fn pending(state: &AppState, row: &TaskRow) -> Vec<Value> {
+    if row.status != "running"
+        || row.caller.is_none()
+        || grant_for(state, &row.from, &row.to).is_err()
+    {
+        return Vec::new();
+    }
+    state
+        .bridge
+        .call(
+            &row.to,
+            "permissions.list".into(),
+            json!({ "sessionID": row.session }),
+        )
+        .await
+        .ok()
+        .and_then(|list| list.as_array().cloned())
+        .unwrap_or_default()
+}
+
+fn request_ids(value: &Value) -> HashSet<String> {
+    value["permissions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["id"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// `{task, request, decision: once|reject, message?}`: the calling agent
+/// answers a permission request of its own task. What the rule denies never
+/// asks, so this can't widen the rule; "always" stays with people because it
+/// outlives the task.
+async fn permission(
+    state: &AppState,
+    from: &str,
+    params: &Value,
+) -> std::result::Result<Value, String> {
+    let id = params["task"].as_str().unwrap_or_default();
+    let row = load_task(state, id)
+        .filter(|r| r.from == from)
+        .ok_or("Unknown task")?;
+    grant_for(state, from, &row.to)?;
+    let decision = params["decision"].as_str().unwrap_or_default();
+    if !matches!(decision, "once" | "reject") {
+        return Err("The decision is once or reject".into());
+    }
+    let request = params["request"].as_str().unwrap_or_default();
+    // Only requests of this task's session tree.
+    let list = pending(state, &row).await;
+    let item = list
+        .iter()
+        .find(|r| r["id"].as_str() == Some(request))
+        .ok_or("That request is no longer pending; someone may have answered it")?;
+    let owner = item["sessionID"].as_str().unwrap_or(&row.session);
+    let mut body = json!({ "decision": decision });
+    if let Some(message) = params["message"].as_str().filter(|m| !m.trim().is_empty()) {
+        body["message"] = json!(cut(message, 2000));
+    }
+    api(
+        state,
+        &row.to,
+        "POST",
+        &format!("/api/session/{owner}/permission/{request}/reply"),
+        Some(body),
+        "",
+    )
+    .await?;
+    let mut value = describe(state, &row);
+    let left: Vec<&Value> = list
+        .iter()
+        .filter(|r| r["id"].as_str() != Some(request))
+        .collect();
+    value["permissions"] = json!(left);
+    Ok(value)
+}
+
+/// True when the calling agent, not a person, is asked about this session's
+/// permission requests: Discord and phones stay quiet then.
+pub fn agent_answers(state: &AppState, client: &str, session: &Value) -> bool {
+    [&session["id"], &session["parent"]]
+        .into_iter()
+        .filter_map(Value::as_str)
+        .any(|id| {
+            let from = state.db.lock().ok().and_then(|conn| {
+                conn.query_row(
+                    "SELECT from_client FROM network_tasks
+                     WHERE to_client = ?1 AND session = ?2 AND status = 'running'
+                       AND caller_session IS NOT NULL LIMIT 1",
+                    params![client, id],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+                .ok()
+                .flatten()
+            });
+            from.is_some_and(|from| {
+                state.bridge.is_online(&from) && grant_for(state, &from, client).is_ok()
+            })
+        })
+}
+
+fn set_notified(state: &AppState, row: &TaskRow) {
+    if let Ok(conn) = state.db.lock() {
+        let _ = conn.execute(
+            "UPDATE network_tasks SET notified = TRUE WHERE id = ?1 AND turn = ?2",
+            params![row.id, row.turn],
+        );
+    }
+}
+
+/// Picks up tasks whose caller was still waiting when the manager stopped.
+pub fn start(state: &AppState) {
+    let ids: Vec<String> = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|conn| {
+            let mut statement = conn
+                .prepare(
+                    "SELECT id FROM network_tasks
+                     WHERE caller_session IS NOT NULL AND notified = FALSE",
+                )
+                .ok()?;
+            let rows = statement.query_map([], |r| r.get(0)).ok()?;
+            Some(rows.flatten().collect())
+        })
+        .unwrap_or_default();
+    for row in ids.iter().filter_map(|id| load_task(state, id)) {
+        watch(state, row, HashSet::new());
+    }
+}
+
+/// Follows a task in the background and posts its permission requests and its
+/// end into the calling session, which wakes the agent there. `told`: requests
+/// the agent already knows.
+fn watch(state: &AppState, row: TaskRow, mut told: HashSet<String>) {
+    let state = state.clone();
+    tokio::spawn(async move {
+        let turn = row.turn;
+        let started = now_ms();
+        let mut misses = 0;
+        loop {
+            tokio::time::sleep(POLL).await;
+            let Some(mut row) = load_task(&state, &row.id) else {
+                return;
+            };
+            if row.turn != turn || row.notified {
+                return;
+            }
+            let expired = now_ms() - started > WATCH_MS;
+            if row.status == "running" && (expired || state.client_name(&row.to).is_err()) {
+                row.status = "failed".into();
+                row.result = Some("The remote computer never reported back".into());
+                save_task(&state, &row);
+            }
+            // An offline target may come back with the session still there.
+            if row.status == "running" && state.bridge.is_online(&row.to) {
+                match check(&state, &mut row).await {
+                    Ok(_) => misses = 0,
+                    Err(_) if !state.bridge.is_online(&row.to) => {}
+                    Err(error) => {
+                        misses += 1;
+                        if misses >= MAX_MISSES {
+                            row.status = "failed".into();
+                            row.result = Some(error);
+                            save_task(&state, &row);
+                        }
+                    }
+                }
+            }
+            if !state.bridge.is_online(&row.from) {
+                if expired {
+                    return;
+                }
+                continue;
+            }
+            if row.status != "running" {
+                let text = finished_text(&describe(&state, &row));
+                let label = format!("Remote task {}", row.status);
+                match tell(&state, &row, "end", &label, &text).await {
+                    Ok(()) => {
+                        set_notified(&state, &row);
+                        return;
+                    }
+                    // The calling session was deleted.
+                    Err(error) if expired || error.contains("answered 404") => {
+                        set_notified(&state, &row);
+                        return;
+                    }
+                    Err(_) => continue,
+                }
+            }
+            for request in pending(&state, &row).await {
+                let Some(id) = request["id"].as_str() else {
+                    continue;
+                };
+                if told.contains(id) {
+                    continue;
+                }
+                let text = permission_text(&describe(&state, &row), &request);
+                if tell(&state, &row, id, "Remote task needs permission", &text)
+                    .await
+                    .is_ok()
+                {
+                    told.insert(id.to_owned());
+                }
+            }
+        }
+    });
+}
+
+/// Adds a message to the calling session and wakes its agent. The ID is fixed
+/// per notice, so a retry never adds it twice.
+async fn tell(
+    state: &AppState,
+    row: &TaskRow,
+    key: &str,
+    label: &str,
+    text: &str,
+) -> std::result::Result<(), String> {
+    let Some(session) = &row.caller else {
+        return Ok(());
+    };
+    let key: String = key.chars().filter(char::is_ascii_alphanumeric).collect();
+    let task = row.id.trim_start_matches("rt_");
+    api(
+        state,
+        &row.from,
+        "POST",
+        &format!("/api/session/{session}/synthetic"),
+        Some(json!({
+            "id": format!("msg_{task}{}{key}", row.turn),
+            "text": text,
+            "description": label,
+            "metadata": { "osb": { "network": true, "task": row.id } },
+        })),
+        "",
+    )
+    .await
+    .map(|_| ())
+}
+
+fn finished_text(task: &Value) -> String {
+    let field = |key: &str| task[key].as_str().unwrap_or_default();
+    let result = match field("result") {
+        "" => "(no final reply)",
+        text => text,
+    };
+    format!(
+        "<background-result kind=\"remote-task\" task=\"{}\" status=\"{}\">\nThe task on {} ended.\nSession: {}\n\n{result}\n</background-result>",
+        field("task"), field("status"), field("device"), field("link"),
+    )
+}
+
+fn permission_text(task: &Value, request: &Value) -> String {
+    let field = |key: &str| task[key].as_str().unwrap_or_default();
+    let resources: Vec<&str> = request["resources"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    format!(
+        "<remote-permission task=\"{}\" request=\"{}\">\nThe task on {} is waiting for your permission.\nAction: {}\nResources: {}\n{}\n</remote-permission>\nAnswer with osb_remote_permission: allow it once only if the task you gave needs it, otherwise reject it and say why.",
+        field("task"),
+        request["id"].as_str().unwrap_or_default(),
+        field("device"),
+        request["action"].as_str().unwrap_or_default(),
+        cut(&resources.join("\n"), 4000),
+        request["message"].as_str().unwrap_or_default(),
+    )
 }
 
 #[cfg(test)]
@@ -768,6 +1117,14 @@ mod tests {
             to: vec![to.into()],
             enabled: true,
             ..Grant::default()
+        }
+    }
+
+    #[test]
+    fn caller_sessions_are_plain_ids() {
+        assert!(session_id_ok("ses_d63461903ffe1oFsqiaodmgSCV"));
+        for bad in ["", "ses_", "ses_a/../b", "ses_a?b", "msg_abc"] {
+            assert!(!session_id_ok(bad), "{bad}");
         }
     }
 

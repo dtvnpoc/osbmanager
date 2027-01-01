@@ -1805,9 +1805,14 @@ async fn fetch_json(state: &AppState, computer: &Computer, path: &str) -> Option
 async fn merge_data_objects(state: &AppState, online: &[Computer], path: &str) -> Response {
     let values = join_all(online.iter().map(|c| fetch_json(state, c, path))).await;
     let mut data = Map::new();
-    for value in values.into_iter().flatten() {
-        if let Some(Value::Object(map)) = value.get("data") {
-            data.extend(map.clone());
+    for (computer, value) in online.iter().zip(values) {
+        if let Some(Value::Object(map)) = value.as_ref().and_then(|v| v.get("data")) {
+            for (id, entry) in map {
+                // A hidden copy of a session on two computers doesn't count.
+                if !state.unified.shadowed(id, &computer.id) {
+                    data.insert(id.clone(), entry.clone());
+                }
+            }
         }
     }
     Json(json!({ "data": data })).into_response()

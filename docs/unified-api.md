@@ -294,7 +294,10 @@ IDs, starting at 1, never reused on one tunnel. Text messages are ignored.
   the chosen `sec-websocket-protocol`); any other status is the HTTP error,
   followed by DATA/END. After a 101 only WS_* frames, CREDIT and RESET flow.
 - Flow control: each direction of each stream may have 256 KiB of DATA
-  payload not yet credited. The receiver sends CREDIT once it has passed
+  payload not yet credited, or more when both ends say so: the plugin
+  (0.2.131+) dials with `x-osb-tunnel-window: <bytes>` and the manager puts
+  `window` in `tunnel.open`; the smaller of the two (2 MiB now) applies.
+  Socket messages always use 256 KiB. The receiver sends CREDIT once it has passed
   bytes on (to the HTTP client, the local request, or the local socket).
   Exceeding the window resets the stream (`flow_control`). Socket messages
   can be larger than the window (up to 1 MiB), so a sender may start a

@@ -199,6 +199,11 @@ struct Plugin {
 }
 
 async fn plugin(h: &Harness, token: &str) -> Plugin {
+    plugin_accepting(h, token, None).await
+}
+
+/// `window`: the DATA window the plugin names when it dials (0.2.131+).
+async fn plugin_accepting(h: &Harness, token: &str, window: Option<usize>) -> Plugin {
     let mut control = h.control(token, true).await;
     let (frames_tx, frames) = mpsc::unbounded_channel();
     let (send, mut outgoing) = mpsc::unbounded_channel::<Message>();
@@ -245,6 +250,9 @@ async fn plugin(h: &Harness, token: &str) -> Plugin {
             let headers = request.headers_mut();
             headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
             headers.insert("x-osb-ticket", ticket.parse().unwrap());
+            if let Some(window) = window {
+                headers.insert("x-osb-tunnel-window", window.into());
+            }
             let (socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
             let (mut sink, mut source) = socket.split();
             let frames_tx = frames_tx.clone();
@@ -371,6 +379,38 @@ async fn get_round_trip_and_one_shared_tunnel() {
     let mut ids: Vec<u32> = seen.iter().map(|(s, _)| *s).collect();
     ids.sort();
     assert_eq!(ids, [1, 2]);
+}
+
+#[tokio::test]
+async fn upload_uses_the_window_the_plugin_accepts() {
+    let big = 2 * 1024 * 1024;
+    // Never more than the manager's own limit.
+    for (asked, expected) in [(big, big), (big * 8, big), (1, WINDOW)] {
+        let h = Harness::start().await;
+        let (client, token) = h.enroll().await;
+        let mut p = plugin_accepting(&h, &token, Some(asked)).await;
+        let state = h.state.clone();
+        let task = tokio::spawn(async move {
+            tunnel::request(
+                &state,
+                &client,
+                TunnelRequest {
+                    method: Method::POST,
+                    path: "/api/experimental/fs/write".into(),
+                    headers: vec![],
+                    body: Some(Body::from(vec![7u8; big * 2])),
+                },
+            )
+            .await
+        });
+        p.next().await;
+        let mut received = 0;
+        while let Ok(Some(frame)) = timeout(Duration::from_millis(500), p.frames.recv()).await {
+            received += frame.payload.len();
+        }
+        assert_eq!(received, expected, "asked for {asked}");
+        task.abort();
+    }
 }
 
 #[tokio::test]

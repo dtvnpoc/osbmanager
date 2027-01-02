@@ -1429,11 +1429,12 @@ fn learn_owners(state: &AppState, client: &str, value: &Value) {
 /// Rewrites each `data:` frame of an event stream; comments pass through.
 fn rewrite_sse(body: Body, mut map: impl FnMut(Value) -> Option<Value> + Send + 'static) -> Body {
     let mut buffer: Vec<u8> = Vec::new();
+    let mut scanned = 0;
     let stream = body.into_data_stream().map(move |chunk| {
         let chunk = chunk.map_err(std::io::Error::other)?;
         buffer.extend_from_slice(&chunk);
         let mut out = Vec::new();
-        while let Some(end) = find_frame_end(&buffer) {
+        while let Some(end) = find_frame_end(&buffer, &mut scanned) {
             let frame: Vec<u8> = buffer.drain(..end + 2).collect();
             out.extend(rewrite_frame(&frame[..end], &mut map));
         }
@@ -1445,8 +1446,20 @@ fn rewrite_sse(body: Body, mut map: impl FnMut(Value) -> Option<Value> + Send + 
     Body::from_stream(stream)
 }
 
-fn find_frame_end(buffer: &[u8]) -> Option<usize> {
-    buffer.windows(2).position(|w| w == b"\n\n")
+/// The end of the first frame. `scanned` bytes are known to hold none, so an
+/// event of several MB (a message with photos) is read once, not once per chunk.
+fn find_frame_end(buffer: &[u8], scanned: &mut usize) -> Option<usize> {
+    let from = scanned.saturating_sub(1).min(buffer.len());
+    match buffer[from..].windows(2).position(|w| w == b"\n\n") {
+        Some(at) => {
+            *scanned = 0;
+            Some(from + at)
+        }
+        None => {
+            *scanned = buffer.len();
+            None
+        }
+    }
 }
 
 /// One SSE frame (without its blank line) → bytes to send, with the blank line.
@@ -1966,11 +1979,12 @@ async fn follow_events(
         return false;
     }
     let mut buffer: Vec<u8> = Vec::new();
+    let mut scanned = 0;
     let mut body = response.body.into_data_stream();
     let mut connected = false;
     while let Some(Ok(chunk)) = body.next().await {
         buffer.extend_from_slice(&chunk);
-        while let Some(end) = find_frame_end(&buffer) {
+        while let Some(end) = find_frame_end(&buffer, &mut scanned) {
             let frame: Vec<u8> = buffer.drain(..end + 2).collect();
             let mut joined = false;
             let out = rewrite_frame(&frame[..end], &mut |mut event: Value| {
@@ -2034,6 +2048,20 @@ mod tests {
             revoked: rx,
         };
         (device, tx)
+    }
+
+    #[test]
+    fn frames_are_found_across_chunks() {
+        let (mut buffer, mut scanned, mut frames) = (Vec::new(), 0, Vec::new());
+        for chunk in ["data: a", "b\n", "\ndata: c\n\nda", "ta: d\n\n"] {
+            buffer.extend_from_slice(chunk.as_bytes());
+            while let Some(end) = find_frame_end(&buffer, &mut scanned) {
+                let frame: Vec<u8> = buffer.drain(..end + 2).collect();
+                frames.push(String::from_utf8(frame).unwrap());
+            }
+        }
+        assert_eq!(frames, ["data: ab\n\n", "data: c\n\n", "data: d\n\n"]);
+        assert!(buffer.is_empty());
     }
 
     #[test]

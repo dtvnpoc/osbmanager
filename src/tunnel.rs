@@ -36,7 +36,13 @@ use tokio::{
     time::{self, Duration, Instant},
 };
 
+/// DATA a stream may have in flight without credit, unless both ends agree on
+/// more. Socket messages always use this one.
 const WINDOW: usize = 256 * 1024;
+/// What this end accepts and, at most, sends (plugin 0.2.131+). One window per
+/// round trip is the top speed of a stream, so 256 KiB made photos crawl on
+/// links with latency.
+const BIG_WINDOW: usize = 2 * 1024 * 1024;
 const CHUNK: usize = 64 * 1024;
 const MAX_MESSAGE: usize = (1 << 20) + 5;
 const MAX_STREAMS: usize = 64;
@@ -81,7 +87,8 @@ struct Pending {
     client: String,
     generation: String,
     expires: Instant,
-    socket: oneshot::Sender<WebSocket>,
+    /// The socket, and the DATA window the plugin accepts.
+    socket: oneshot::Sender<(WebSocket, usize)>,
 }
 
 struct Entry {
@@ -166,6 +173,8 @@ struct Tunnel {
     streams: Mutex<HashMap<u32, Entry>>,
     next: AtomicU32,
     closed: watch::Sender<bool>,
+    /// DATA window for requests and answers, both ways.
+    window: usize,
 }
 
 fn unavailable() -> ApiError {
@@ -303,11 +312,17 @@ async fn upgrade(
         }
         pending.remove(ticket).expect("ticket checked")
     };
+    // Plugins that send this also read `window` in `tunnel.open`.
+    let window = headers
+        .get("x-osb-tunnel-window")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<usize>().ok())
+        .map_or(WINDOW, |n| n.clamp(WINDOW, BIG_WINDOW));
     Ok(upgrade
         .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
         .on_upgrade(move |socket| async move {
-            let _ = pending.socket.send(socket);
+            let _ = pending.socket.send((socket, window));
         }))
 }
 
@@ -360,7 +375,7 @@ async fn tunnel_for(state: &AppState, client: &str) -> Result<Arc<Tunnel>> {
         .send_frame(
             client,
             &generation,
-            json!({ "type": "tunnel.open", "ticket": ticket }),
+            json!({ "type": "tunnel.open", "ticket": ticket, "window": BIG_WINDOW }),
         )
         .is_ok();
     let socket = if asked {
@@ -378,7 +393,7 @@ async fn tunnel_for(state: &AppState, client: &str) -> Result<Arc<Tunnel>> {
         .lock()
         .expect("tunnel pending lock")
         .remove(&ticket);
-    let socket = socket.ok_or_else(unavailable)?;
+    let (socket, window) = socket.ok_or_else(unavailable)?;
     if state.bridge.current_generation(client).as_deref() != Some(generation.as_str()) {
         return Err(unavailable());
     }
@@ -391,6 +406,7 @@ async fn tunnel_for(state: &AppState, client: &str) -> Result<Arc<Tunnel>> {
         streams: Mutex::new(HashMap::new()),
         next: AtomicU32::new(1),
         closed,
+        window,
     });
     let replaced = state
         .tunnels
@@ -561,7 +577,7 @@ fn handle(tunnel: &Tunnel, data: &[u8]) {
         }
         DATA if entry.head.is_none() && entry.body.is_some() && payload.len() <= CHUNK => {
             let before = entry.buffered.fetch_add(payload.len(), Ordering::SeqCst);
-            if before + payload.len() > WINDOW {
+            if before + payload.len() > tunnel.window {
                 Some("flow_control")
             } else {
                 let body = entry.body.as_ref().expect("body");
@@ -590,7 +606,7 @@ fn handle(tunnel: &Tunnel, data: &[u8]) {
         }
         CREDIT if payload.len() == 4 => {
             let n = u32::from_be_bytes(payload.try_into().expect("credit")) as usize;
-            if entry.window.available_permits().saturating_add(n) > WINDOW {
+            if entry.window.available_permits().saturating_add(n) > tunnel.window {
                 Some("flow_control")
             } else {
                 entry.window.add_permits(n);
@@ -683,7 +699,7 @@ pub async fn request_within(
     let (head_tx, head_rx) = oneshot::channel();
     let (body_tx, body_rx) = mpsc::unbounded_channel();
     let buffered = Arc::new(AtomicUsize::new(0));
-    let window = Arc::new(Semaphore::new(WINDOW));
+    let window = Arc::new(Semaphore::new(tunnel.window));
     {
         let mut streams = tunnel.streams.lock().expect("tunnel lock");
         // A wrapped ID that is still open (or a racing wrap) never overwrites it.
@@ -729,10 +745,23 @@ pub async fn request_within(
     {
         return Err(unavailable());
     }
+    let moved = Arc::new(Mutex::new(Instant::now()));
     if let Some(body) = request.body {
-        tokio::spawn(upload(tunnel.clone(), id, body, window));
+        tokio::spawn(upload(tunnel.clone(), id, body, window, moved.clone()));
     }
-    let (status, headers) = match time::timeout(head_timeout, head_rx).await {
+    // The wait starts over while the upload moves: a big one on a slow link is
+    // not a computer that doesn't answer.
+    let answered = async {
+        let mut head_rx = head_rx;
+        loop {
+            let until = *moved.lock().expect("upload clock") + head_timeout;
+            match time::timeout_at(until, &mut head_rx).await {
+                Err(_) if *moved.lock().expect("upload clock") + head_timeout > until => {}
+                result => break result,
+            }
+        }
+    };
+    let (status, headers) = match answered.await {
         Ok(Ok(Ok(head))) => head,
         Ok(Ok(Err(reason))) => {
             reader.done = true;
@@ -1017,7 +1046,13 @@ pub async fn socket(
 }
 
 /// Sends a request body as DATA frames within the plugin's window, then END.
-async fn upload(tunnel: Arc<Tunnel>, id: u32, body: Body, window: Arc<Semaphore>) {
+async fn upload(
+    tunnel: Arc<Tunnel>,
+    id: u32,
+    body: Body,
+    window: Arc<Semaphore>,
+    moved: Arc<Mutex<Instant>>,
+) {
     let mut chunks = body.into_data_stream();
     while let Some(item) = chunks.next().await {
         let Ok(bytes) = item else {
@@ -1034,6 +1069,7 @@ async fn upload(tunnel: Arc<Tunnel>, id: u32, body: Body, window: Arc<Semaphore>
                 tunnel.reset(id, "upload_failed");
                 return;
             }
+            *moved.lock().expect("upload clock") = Instant::now();
         }
     }
     if window.is_closed() {

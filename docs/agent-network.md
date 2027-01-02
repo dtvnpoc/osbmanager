@@ -48,6 +48,10 @@ returns with them, a background task posts them. Discord and phones are not aske
 still shows the request and a person may answer first. What the rule denies never asks, so the agent
 can't widen it. "Always allow" stays with people. Questions (forms) still go to people.
 
+From 0.2.130 the plugin also adds a short guide to the system prompt: the linked computers with their
+rights and notes, and the steps above. Only agents that have `osb_remote_task` on a computer with at
+least one link get it. Rule changes reach it within about a minute.
+
 The target needs no new plugin: the manager drives OpenCode's HTTP API there (`api.request`).
 Permission requests and questions on the target show as usual (web UI, Discord).
 
